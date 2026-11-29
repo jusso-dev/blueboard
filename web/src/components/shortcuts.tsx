@@ -280,6 +280,12 @@ function Palette({ onClose, isAdmin, pageCommands, onHelp }: { onClose: () => vo
     const pages: Item[] = [
       { id: "p-queue", group: "Pages", label: "Queue", hint: "g q", run: go("/") },
       { id: "p-approvals", group: "Pages", label: "Approvals", hint: "g a", run: go("/approvals") },
+      { id: "p-playbooks", group: "Pages", label: "Playbooks", run: go("/playbooks") },
+      { id: "p-schedules", group: "Pages", label: "Schedules", run: go("/schedules") },
+      { id: "p-watchlists", group: "Pages", label: "Watchlists", run: go("/watchlists") },
+      { id: "p-intel", group: "Pages", label: "Threat intel", run: go("/intel") },
+      { id: "p-exposure", group: "Pages", label: "Exposure", run: go("/exposure") },
+      { id: "p-memory", group: "Pages", label: "Shared memory", run: go("/memory") },
       { id: "p-search", group: "Pages", label: "Search", hint: "g s", run: go("/search") },
       ...(isAdmin ? [{ id: "p-reports", group: "Pages", label: "Reports", hint: "g r", run: go("/reports") }] : []),
       { id: "p-help", group: "Pages", label: "Keyboard shortcuts", hint: "?", run: onHelp },

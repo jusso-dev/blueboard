@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using Blueboard.Contracts;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -10,8 +12,8 @@ namespace Blueboard.Api.Board;
 
 public sealed record PlaybookStep(string Id, string Stage, string Title, string? Detail, string[] After, string? SuggestedAction);
 public sealed record PlaybookMatch(string[] Categories, string[] Titles, string[] Techniques, string[]? ServiceSources = null, string[]? Severities = null);
-/// <param name="Scope">incident (default): attaches to matching incidents. intel: runs from a threat intel finding (never auto-attaches).</param>
-public sealed record Playbook(string Id, string Title, string File, PlaybookMatch Match, IReadOnlyList<PlaybookStep> Steps, string Notes, int Priority = 0, string Scope = "incident");
+/// <param name="Scope">incident (default): attaches to matching incidents. intel: runs from a threat intel finding. scheduled / general: runs on demand or from /schedules into a channel.</param>
+public sealed record Playbook(string Id, string Title, string File, PlaybookMatch Match, IReadOnlyList<PlaybookStep> Steps, string Notes, int Priority = 0, string Scope = "incident", string ContentHash = "");
 public sealed record PlaybookProblem(string File, string Error);
 
 /// <summary>The playbooks loaded at startup, plus the files that were skipped and why.</summary>
@@ -37,7 +39,10 @@ public static partial class Playbooks
     public const string IncidentScope = "incident";
     /// <summary>Runs from a threat intel finding (Intel page, start_ti_playbook), not from an incident.</summary>
     public const string IntelScope = "intel";
-    public static readonly string[] Scopes = [IncidentScope, IntelScope];
+    /// <summary>Runs on demand or on a recurring schedule (/schedules) in a channel without requiring an incident.</summary>
+    public const string ScheduledScope = "scheduled";
+    public const string GeneralScope = "general";
+    public static readonly string[] Scopes = [IncidentScope, IntelScope, ScheduledScope, GeneralScope];
     private const int MaxSteps = 20;
 
     [GeneratedRegex("^[a-z0-9][a-z0-9-]{0,40}$")] private static partial Regex Slug();
@@ -94,7 +99,8 @@ public static partial class Playbooks
             [.. m.Techniques ?? []],
             [.. m.ServiceSources ?? []],
             [.. m.Severities ?? []]);
-        return (new Playbook(fm.Id!, fm.Title!.Trim(), file, match, steps, notes, fm.Priority ?? 0, fm.Scope ?? IncidentScope), null);
+        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+        return (new Playbook(fm.Id!, fm.Title!.Trim(), file, match, steps, notes, fm.Priority ?? 0, fm.Scope ?? IncidentScope, hash), null);
     }
 
     private static string? Validate(FrontMatter fm, string notes)
@@ -104,9 +110,9 @@ public static partial class Playbooks
         if (fm.Priority is < -100 or > 1000) return "priority must be between -100 and 1000";
         if (notes.Length > 4000) return "notes after the front matter must be under 4000 characters";
         if (fm.Scope is { } scope && !Scopes.Contains(scope)) return $"scope must be one of {string.Join(", ", Scopes)}";
-        var intel = fm.Scope == IntelScope;
-        var m = fm.Match ?? (intel ? new MatchDoc() : null);
-        if (m is null || (!intel && (m.Categories ?? []).Count + (m.Titles ?? []).Count + (m.Techniques ?? []).Count + (m.ServiceSources ?? []).Count == 0))
+        var nonIncident = fm.Scope is IntelScope or ScheduledScope or GeneralScope;
+        var m = fm.Match ?? (nonIncident ? new MatchDoc() : null);
+        if (m is null || (!nonIncident && (m.Categories ?? []).Count + (m.Titles ?? []).Count + (m.Techniques ?? []).Count + (m.ServiceSources ?? []).Count == 0))
             return "match needs at least one of categories, titles, techniques or service_sources";
         if ((m.Categories ?? []).Concat(m.Titles ?? []).Concat(m.ServiceSources ?? []).Concat(m.Severities ?? []).Any(s => s is not { Length: > 0 and <= 200 }))
             return "match entries must be 1-200 characters";

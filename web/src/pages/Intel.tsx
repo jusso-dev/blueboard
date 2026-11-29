@@ -698,10 +698,14 @@ function WatchList({ watches, canEdit }: { watches: WatchRow[]; canEdit: boolean
   return (
     <section aria-labelledby="watch-h" className="border-b border-rule px-6 py-4 max-sm:px-4">
       <h2 id="watch-h" className="label text-ink-2">
-        Tech stack &amp; watchlists
+        Tech stack &amp; TI watch rules
       </h2>
       <p className="pb-2.5 text-xs text-muted">
-        Configure the technologies, vendors, products, CVEs, and keywords your organisation runs. Threat intel bots read this list (<code className="font-mono">list_ti_watches</code>) and post matching findings into the table above; enabled pwn.watch and KEV items also match against it.
+        Configure the technologies, vendors, products, CVEs, and keywords your organisation runs. Threat intel bots read this list (<code className="font-mono">list_ti_watches</code>) and post matching findings into the table above. For Sentinel-style multi-column watchlists, CSV/JSON import and Sentinel workspace sync, open{" "}
+        <Link to="/watchlists" className="text-accent underline-offset-4 hover:underline">
+          Watchlists
+        </Link>
+        .
       </p>
       {canEdit && me && (
         <>

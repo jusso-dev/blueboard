@@ -86,6 +86,8 @@ public static class ServiceRegistration
         services.AddSingleton(sp => new TiFetcher(sp.GetRequiredService<IFetchCache>(), settings.Ti));
         services.AddSingleton<MicrosoftIntel>();
         services.AddSingleton<IntelService>();
+        services.AddSingleton<WatchlistService>();
+        services.AddSingleton<ScheduleService>();
         services.AddSingleton<DetectionService>();
         services.AddSingleton<ExposureService>();
         services.AddHostedService<MigrateOnStart>();

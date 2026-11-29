@@ -20,10 +20,10 @@ internal sealed class FakeBoard : IBoardTransport
     public bool OverBudget;
 
     public Message Add(string type, string body, string author = "analyst", string channel = "intel", string[]? mentions = null, Guid? parent = null, string kind = "human",
-        Guid? incident = null, DateTimeOffset? at = null)
+        Guid? incident = null, DateTimeOffset? at = null, JsonElement? payload = null)
     {
         var m = new Message(Guid.NewGuid(), (Feed.Count + 1).ToString(), channel, new Author(author, author, kind), parent, incident, null,
-            type, body, null, mentions ?? [], "open", null, null, at ?? DateTimeOffset.UtcNow, 0);
+            type, body, payload, mentions ?? [], "open", null, null, at ?? DateTimeOffset.UtcNow, 0);
         Feed.Add(m);
         return m;
     }
@@ -601,6 +601,26 @@ public class AgentLoopTests : IDisposable
         cts.CancelAfter(TimeSpan.FromMilliseconds(300));
         await BoardAgent.RunLoopAsync(board, Options with { BudgetBackoff = TimeSpan.FromSeconds(10), RescanInterval = null }, onQuestion: (_, _) => Task.CompletedTask, ct: cts.Token);
         Assert.Equal(1, fake.Count("read_feed") - before);
+    }
+
+    [Fact]
+    public async Task Scheduled_prompt_mention_from_system_wakes_and_claims_in_any_channel()
+    {
+        var fake = new FakeBoard();
+        var msg = fake.Add(
+            "question",
+            $"@{fake.Me} check emerging threats",
+            author: "board",
+            channel: "custom-ops",
+            mentions: [fake.Me],
+            kind: "system",
+            payload: JsonDocument.Parse("""{"state":"scheduled_prompt"}""").RootElement);
+
+        var handled = new List<Guid>();
+        await RunOnce(fake, null, (w, _) => { handled.Add(w.Message.Id); return Task.CompletedTask; });
+        Assert.Equal([msg.Id], handled);
+        Assert.Contains(fake.Calls, c => c.Tool == "claim_message" && c.Args["message_id"]!.ToString() == msg.Id.ToString());
+        Assert.Contains(fake.Calls, c => c.Tool == "complete_claim" && c.Args["message_id"]!.ToString() == msg.Id.ToString() && c.Args["outcome"]!.ToString() == "done");
     }
 
     private async Task RunOnce(FakeBoard fake, AgentHandler? onQuestion, AgentHandler? onMention)

@@ -5,6 +5,7 @@ using Blueboard.Api.Board;
 using Blueboard.Api.Core;
 using Blueboard.Api.Data;
 using Blueboard.Api.Graph;
+using Blueboard.Api.Intel;
 using Blueboard.Api.Ops;
 
 // blueboard migrate                 apply db/migrations (DATABASE_URL, or PGHOST + PG_ENTRA_AUTH=true; as
@@ -69,6 +70,7 @@ switch (cmd)
             return 1;
         }
         await Seed.PrincipalsAsync(db);
+        await Seed.OperationalDemoAsync(db);
         if (args.Contains("--sample"))
         {
             var audit = new Audit(db);
@@ -150,6 +152,61 @@ internal static class Seed
                 on conflict (handle) do update set roles = excluded.roles, display_name = excluded.display_name, description = excluded.description
                 """).With("h", p.Handle).With("n", p.Name).With("k", p.Kind).With("r", p.Roles).With("d", p.Description);
             await c.ExecuteNonQueryAsync();
+        }
+    }
+
+    public static async Task OperationalDemoAsync(Db db)
+    {
+        Guid? analystId;
+        await using (var ac = db.Command("select id from principals where handle = 'analyst'"))
+            analystId = await ac.ExecuteScalarAsync() as Guid?;
+
+        // Seed two Sentinel-style watchlists (idempotent) so /watchlists and incident watchlist chips light up immediately in demo mode.
+        foreach (var tpl in new[] { "vip-users", "high-value-assets" }.Select(WatchlistTemplates.Get).OfType<WatchlistTemplates.Template>())
+        {
+            var isSentinel = tpl.Alias == "vip-users";
+            await using var wcmd = db.Command("""
+                insert into watchlists (alias, name, description, entity_kind, search_key, columns, source_kind, source_config, row_count, last_synced_at, last_sync_status, created_by)
+                values (@a, @n, @d, @ek, @sk, @cols, @src, @cfg::jsonb, @cnt, now(), 'ok', @by)
+                on conflict (alias) do nothing
+                returning id
+                """).With("a", tpl.Alias).With("n", tpl.Name).With("d", tpl.Description).With("ek", tpl.EntityKind)
+                .With("sk", tpl.SearchKey).With("cols", tpl.Columns)
+                .With("src", isSentinel ? "sentinel_arm" : "template")
+                .With("cfg", isSentinel ? """{"sentinel_alias":"VIPUsers","source_mode":"auto"}""" : $"{{\"template_id\":\"{tpl.Id}\"}}")
+                .With("cnt", tpl.SampleRows.Count).With("by", analystId);
+            if (await wcmd.ExecuteScalarAsync() is Guid wlId)
+            {
+                foreach (var row in tpl.SampleRows)
+                {
+                    var keyRaw = row[tpl.SearchKey];
+                    var keyNorm = WatchlistCsv.NormaliseKey(keyRaw, tpl.EntityKind);
+                    await using var icmd = db.Command("""
+                        insert into watchlist_items (watchlist_id, search_key_norm, search_key_raw, data)
+                        values (@w, @kn, @kr, @d::jsonb) on conflict do nothing
+                        """).With("w", wlId).With("kn", keyNorm).With("kr", keyRaw).With("d", Json.Serialize(row));
+                    await icmd.ExecuteNonQueryAsync();
+                }
+            }
+        }
+
+        // Seed two realistic recurring schedules (idempotent by name) so /schedules is populated out of the box.
+        var demoSchedules = new (string Name, string Desc, string Kind, string Cron, string Tz, string Channel, string Config)[]
+        {
+            ("Morning SOC Threat & Exposure Brief", "Daily shift brief summarising open threat intel, top exposures and pending approvals.", "playbook", "0 21 * * *", "UTC (AEST +10)", "intel", """{"playbook_id":"scheduled-threat-brief","context":"Focus on CISA KEV additions and high-value assets."}"""),
+            ("Sync Sentinel VIP Users Watchlist", "Pulls latest VIP & executive user list from Microsoft Sentinel every 6 hours.", "watchlist_sync", "0 */6 * * *", "UTC (AEST +10)", "triage", """{"alias":"vip-users","post_summary":false}"""),
+        };
+        foreach (var s in demoSchedules)
+        {
+            await using var exists = db.Command("select 1 from schedules where name = @n").With("n", s.Name);
+            if (await exists.ExecuteScalarAsync() is not null) continue;
+            var next = CronSchedule.Parse(s.Cron).NextUtc(DateTimeOffset.UtcNow);
+            await using var scmd = db.Command("""
+                insert into schedules (name, description, kind, cron_expr, timezone, channel, config, enabled, next_run_at, created_by)
+                values (@n, @d, @k, @c, @tz, @ch, @cfg::jsonb, true, @next, @by)
+                """).With("n", s.Name).With("d", s.Desc).With("k", s.Kind).With("c", s.Cron).With("tz", s.Tz)
+                .With("ch", s.Channel).With("cfg", s.Config).With("next", next).With("by", analystId);
+            await scmd.ExecuteNonQueryAsync();
         }
     }
 

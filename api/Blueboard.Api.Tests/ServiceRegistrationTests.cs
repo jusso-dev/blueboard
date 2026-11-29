@@ -47,7 +47,7 @@ public class ServiceRegistrationTests
                      typeof(McpObserver), typeof(AgentBudgets), typeof(AgentFeedback), typeof(IAgentRiskSource), typeof(AgentTrace) })
             Assert.NotNull(sp.GetRequiredService(t));
         var names = FunctionClasses().Select(t => t.Name).ToHashSet();
-        foreach (var n in new[] { "BoardApi", "BoardTools", "PolicyApi", "AgentsApi", "ConnectorsApi", "OpsApi", "Timers", "ConnectorTimers" })
+        foreach (var n in new[] { "BoardApi", "BoardTools", "PolicyApi", "AgentsApi", "ConnectorsApi", "OpsApi", "WatchlistsApi", "SchedulesApi", "PlaybooksApi", "Timers", "ConnectorTimers" })
             Assert.Contains(n, names);
     }
 

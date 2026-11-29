@@ -109,6 +109,11 @@ public sealed class PlaybookRunner(Db db, BoardService board, SystemPrincipal sy
         await using (var r = await cmd.ExecuteReaderAsync(ct))
             while (await r.ReadAsync(ct)) runs.Add(r.GetGuid(0));
         foreach (var run in runs) posted += await UnlockRunAsync(run, ct);
+        var generalRuns = new List<Guid>();
+        await using (var cmd = db.Command("select id from playbook_runs where not all_posted order by started_at limit 500"))
+        await using (var r = await cmd.ExecuteReaderAsync(ct))
+            while (await r.ReadAsync(ct)) generalRuns.Add(r.GetGuid(0));
+        foreach (var run in generalRuns) posted += await UnlockGeneralRunAsync(run, ct);
         return posted;
     }
 
@@ -117,7 +122,102 @@ public sealed class PlaybookRunner(Db db, BoardService board, SystemPrincipal sy
     {
         if (m.ClaimState != "done" || !IsChecklist(m.Payload)) return;
         if (m.IncidentId is { } id) await UnlockAsync(id, ct);
+        else if (GeneralRunId(m.Payload) is { } grun) await UnlockGeneralRunAsync(grun, ct);
         else if (RunId(m.Payload) is { } run) await UnlockRunAsync(run, ct);
+    }
+
+    /// <summary>The general/scheduled playbook run a checklist step belongs to (payload.checklist.general_run), or null.</summary>
+    public static Guid? GeneralRunId(JsonElement? payload) =>
+        payload is { ValueKind: JsonValueKind.Object } p && p.TryGetProperty("checklist", out var c) && c.ValueKind == JsonValueKind.Object
+        && c.TryGetProperty("general_run", out var r) && r.ValueKind == JsonValueKind.String && Guid.TryParse(r.GetString(), out var g) ? g : null;
+
+    /// <summary>
+    /// Start a general or scheduled playbook (or any non-incident playbook) on demand or from /schedules in a board channel.
+    /// Posts a root status message and progressively unlocks checklist steps as claimable questions in that thread.
+    /// </summary>
+    public async Task<(Guid RunId, Guid RootMessageId, int StepsPosted, int TotalSteps)> StartGeneralAsync(
+        Principal? caller, string playbookId, string channel, string? titleOverride = null, string? context = null, Guid? scheduleId = null, CancellationToken ct = default)
+    {
+        caller?.Require(Roles.Poster);
+        var pb = playbooks.Get(playbookId) ?? throw BoardException.NotFound($"playbook '{playbookId}'");
+        await board.ResolveChannelAsync(channel, ct);
+        var runTitle = string.IsNullOrWhiteSpace(titleOverride) ? pb.Title : titleOverride.Trim();
+        if (runTitle.Length > 200) runTitle = runTitle[..200];
+
+        Guid runId;
+        await using (var ins = db.Command("""
+            insert into playbook_runs (playbook_id, channel, title, started_by, schedule_id)
+            values (@p, @c, @t, @by, @sched) returning id
+            """).With("p", pb.Id).With("c", channel).With("t", runTitle).With("by", caller?.Id).With("sched", scheduleId))
+            runId = (Guid)(await ins.ExecuteScalarAsync(ct))!;
+
+        var who = caller is not null ? $"@{caller.Handle}" : "a schedule";
+        var body = $"**{IncidentSummary.Md(runTitle)}** (`{pb.Id}`) started by {who}."
+                   + (!string.IsNullOrWhiteSpace(context) ? $"\n\n{context.Trim()}" : "")
+                   + "\n\nClaim each step below and mark it done. Playbook steps never run actions directly: any write action is requested and approved as usual.";
+        var root = await board.PostAsync(await system.GetAsync(ct), new PostInput(channel, body, "status",
+            Json.Element(new { state = "playbook_started", playbook = pb.Id, general_run = runId, schedule_id = scheduleId }), null, null), system: true, ct);
+
+        await using (var up = db.Command("update playbook_runs set root_message_id = @r where id = @id").With("r", root.Id).With("id", runId))
+            await up.ExecuteNonQueryAsync(ct);
+
+        await new Audit(db).WriteAsync(caller?.Id, "playbook.run_started", pb.Id, new { run_id = runId, channel, schedule_id = scheduleId }, ct);
+        var posted = await UnlockGeneralRunAsync(runId, ct);
+        return (runId, root.Id, posted, pb.Steps.Count);
+    }
+
+    /// <summary>Post every step of a general/scheduled playbook run whose prerequisites are done.</summary>
+    public async Task<int> UnlockGeneralRunAsync(Guid runId, CancellationToken ct = default)
+    {
+        string playbookId, channel;
+        Guid? root;
+        await using (var cmd = db.Command("select playbook_id, channel, root_message_id from playbook_runs where id = @i and not all_posted").With("i", runId))
+        await using (var r = await cmd.ExecuteReaderAsync(ct))
+        {
+            if (!await r.ReadAsync(ct)) return 0;
+            playbookId = r.GetString(0);
+            channel = r.GetString(1);
+            root = r.Get<Guid?>("root_message_id");
+        }
+        if (playbooks.Get(playbookId) is not { } pb) return 0;
+
+        var states = new Dictionary<string, string>();
+        await using (var cmd = db.Command("""
+            select m.payload #>> '{checklist,step}', m.claim_state from messages m join principals a on a.id = m.author_id
+            where m.incident_id is null and m.type = 'question' and m.payload #>> '{checklist,general_run}' = @run and a.handle = 'board'
+            """).With("run", runId.ToString()))
+        await using (var r = await cmd.ExecuteReaderAsync(ct))
+            while (await r.ReadAsync(ct)) states[r.GetString(0)] = r.GetString(1);
+
+        var posted = 0;
+        foreach (var step in Unlocked(pb, states))
+        {
+            var n = pb.Steps.ToList().IndexOf(step) + 1;
+            var body = $"**{pb.Title}**, step {n} of {pb.Steps.Count} ({step.Stage}): {step.Title}"
+                       + (step.Detail is { Length: > 0 } d ? $"\n\n{d}" : "")
+                       + (step.SuggestedAction is { } a ? $"\n\nSuggested action: `{a}`. The playbook doesn't run it: request it if the evidence supports it." : "")
+                       + "\n\nClaim this step, then mark it done when it's finished.";
+            var payload = Json.Element(new
+            {
+                checklist = new { playbook = pb.Id, playbook_title = pb.Title, step = step.Id, n, total = pb.Steps.Count, stage = step.Stage, after = step.After, suggested_action = step.SuggestedAction, general_run = runId.ToString() },
+            });
+            try
+            {
+                await board.PostAsync(await system.GetAsync(ct), new PostInput(channel, body, "question", payload, root, null), system: true, ct);
+                states[step.Id] = "open";
+                posted++;
+            }
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
+            {
+                states[step.Id] = "open";
+            }
+        }
+        if (states.Count >= pb.Steps.Count)
+        {
+            await using var done = db.Command("update playbook_runs set all_posted = true where id = @i").With("i", runId);
+            await done.ExecuteNonQueryAsync(ct);
+        }
+        return posted;
     }
 
     /// <summary>The intel playbook run a checklist step belongs to (payload.checklist.run), or null for incident steps.</summary>

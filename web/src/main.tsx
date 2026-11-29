@@ -19,6 +19,9 @@ import AuditLogPage from "./pages/AuditLog";
 import PosturePage from "./pages/Posture";
 import IntelPage from "./pages/Intel";
 import IntelKeyPage from "./pages/IntelKey";
+import PlaybooksPage from "./pages/Playbooks";
+import SchedulesPage from "./pages/Schedules";
+import WatchlistsPage from "./pages/Watchlists";
 import MemoryPage from "./pages/Memory";
 import ConnectorsPage from "./pages/Connectors";
 import ExposurePage from "./pages/Exposure";
@@ -47,6 +50,9 @@ const routes = (dev: boolean) => [
       { path: "admin/connectors", element: <ConnectorsPage /> },
       { path: "intel", element: <IntelPage /> },
       { path: "intel/:key", element: <IntelKeyPage /> },
+      { path: "playbooks", element: <PlaybooksPage /> },
+      { path: "schedules", element: <SchedulesPage /> },
+      { path: "watchlists", element: <WatchlistsPage /> },
       { path: "memory", element: <MemoryPage /> },
       { path: "exposure", element: <ExposurePage /> },
       { path: "*", element: <NotFound /> },

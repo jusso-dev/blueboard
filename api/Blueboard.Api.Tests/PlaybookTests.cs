@@ -100,11 +100,15 @@ public class PlaybookTests
             "oauth-app-consent-abuse",
             "password-spray-mfa-fatigue",
             "phishing",
+            "post-incident-hardening",
             "ransomware-lateral-movement",
             "risky-sign-in",
+            "scheduled-threat-brief",
         ], set.All.Select(p => p.Id));
-        Assert.All(set.All, p => Assert.InRange(p.Steps.Count, 6, 10));
+        Assert.All(set.All, p => Assert.InRange(p.Steps.Count, 4, 10));
         Assert.Equal(["emerging-threat-detection"], set.All.Where(p => p.Scope == Playbooks.IntelScope).Select(p => p.Id));
+        Assert.Equal(["scheduled-threat-brief"], set.All.Where(p => p.Scope == Playbooks.ScheduledScope).Select(p => p.Id));
+        Assert.Equal(["post-incident-hardening"], set.All.Where(p => p.Scope == Playbooks.GeneralScope).Select(p => p.Id));
     }
 
     [Fact]

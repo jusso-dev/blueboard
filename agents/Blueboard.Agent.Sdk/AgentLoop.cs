@@ -259,6 +259,12 @@ public static class BoardAgent
         && m.Payload is { ValueKind: JsonValueKind.Object } p
         && p.TryGetProperty("state", out var st) && st.GetString() == "followup";
 
+    internal static bool IsScheduledForMe(Message m, string me) =>
+        m.Author.Kind == "system" && m.Type == "question" && m.Mentions.Contains(me)
+        && m.Payload is { ValueKind: JsonValueKind.Object } p
+        && p.TryGetProperty("state", out var st)
+        && st.GetString() is "scheduled_prompt" or "playbook_step";
+
     /// <summary>
     /// A person talking in a conversation this agent is part of, without @mentioning it: a reply in a thread it posted
     /// in, or a top-level chat/question on an incident it posted on within the window. Only people (never agents or the
@@ -276,8 +282,9 @@ public static class BoardAgent
         AgentHandler? onIncident, AgentHandler? onQuestion, AgentHandler? onMention, CancellationToken ct)
     {
         // The board's own records (action requests and results, status changes) name the requester with @handle:
-        // that is a record, not someone asking for help — except due follow-up reminders scheduled for this agent.
-        var mentioned = m.Mentions.Contains(me) && (m.Author.Kind != "system" || IsFollowupForMe(m, me));
+        // that is a record, not someone asking for help — except due follow-up reminders and scheduled/playbook prompts
+        // explicitly addressed to this agent.
+        var mentioned = m.Mentions.Contains(me) && (m.Author.Kind != "system" || IsFollowupForMe(m, me) || IsScheduledForMe(m, me));
         var conversation = !mentioned && state is not null && IsConversationWithMe(m, me, state, o);
         var open = m.ClaimState == "open";
         if (m.Type == "incident" && m.ParentId is null && onIncident is not null)

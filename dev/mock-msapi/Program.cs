@@ -272,7 +272,12 @@ app.MapPut("/subscriptions/{**rest}", async (HttpRequest req) =>
     armRules[req.Path.Value!] = body!;
     return Results.Json(body);
 });
-app.MapGet("/subscriptions/{**rest}", (HttpRequest req) => armRules.TryGetValue(req.Path.Value!, out var r) ? Results.Json(r) : NotFound());
+app.MapGet("/subscriptions/{**rest}", (HttpRequest req) =>
+{
+    var p = req.Path.Value ?? "";
+    if (Demo.SentinelWatchlistsResponse(p) is { } wl) return Results.Json(wl);
+    return armRules.TryGetValue(p, out var r) ? Results.Json(r) : NotFound();
+});
 
 app.MapFallback((HttpRequest req) => Results.Json(new { error = new { code = "NotFound", message = $"mock-msapi has no route for {req.Method} {req.Path}" } }, statusCode: 404));
 app.Run();
@@ -301,12 +306,127 @@ static class Demo
 
     public static object? LogAnalyticsRows(JsonObject exposure, string query)
     {
+        if (query.Contains("_GetWatchlistAlias", StringComparison.OrdinalIgnoreCase))
+            return new
+            {
+                tables = new[]
+                {
+                    new
+                    {
+                        name = "PrimaryResult",
+                        columns = new[] { new { name = "WatchlistAlias", type = "string" } },
+                        rows = SentinelWatchlists.Keys.Select(k => new object[] { k }).ToArray(),
+                    },
+                },
+            };
+        foreach (var (alias, def) in SentinelWatchlists)
+        {
+            if (query.Contains($"_GetWatchlist('{alias}')", StringComparison.OrdinalIgnoreCase))
+            {
+                var cols = def.Items[0].Keys.ToArray();
+                return new
+                {
+                    tables = new[]
+                    {
+                        new
+                        {
+                            name = "PrimaryResult",
+                            columns = cols.Select(c => new { name = c, type = "string" }).ToArray(),
+                            rows = def.Items.Select(item => cols.Select(c => (object)(item.GetValueOrDefault(c) ?? "")).ToArray()).ToArray(),
+                        },
+                    },
+                };
+            }
+        }
         if (!query.Contains(BacktestMarker, StringComparison.OrdinalIgnoreCase)) return null;
         var rows = BacktestHits().Select(h => new object[] { h["TimeGenerated"]!, h["DeviceName"]!, h["AccountUpn"]! }).ToArray();
         return new
         {
             tables = new[] { new { name = "PrimaryResult", columns = new[] { new { name = "TimeGenerated", type = "datetime" }, new { name = "DeviceName", type = "string" }, new { name = "AccountUpn", type = "string" } }, rows } },
         };
+    }
+
+    private sealed record MockWatchlist(string DisplayName, string Description, string SearchKey, Dictionary<string, string>[] Items);
+
+    private static readonly Dictionary<string, MockWatchlist> SentinelWatchlists = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["VIPUsers"] = new("VIP Users", "Executives and finance wire approvers synced from Sentinel.", "upn",
+        [
+            new() { ["upn"] = "ana.lopez@contoso.com", ["display_name"] = "Ana Lopez", ["role"] = "VP Finance", ["department"] = "Finance", ["owner"] = "finance-sec@contoso.com" },
+            new() { ["upn"] = "ceo@contoso.com", ["display_name"] = "Alex Morgan", ["role"] = "CEO", ["department"] = "Executive", ["owner"] = "soc-duty@contoso.com" },
+        ]),
+        ["HighValueAssets"] = new("High Value Assets", "Tier-0 and Tier-1 production hosts & workstations from Sentinel.", "hostname",
+        [
+            new() { ["hostname"] = "ws-0142.contoso.com", ["asset_tier"] = "Tier-1", ["business_service"] = "Finance ERP", ["owner"] = "finance-it@contoso.com" },
+            new() { ["hostname"] = "dc01.contoso.local", ["asset_tier"] = "Tier-0", ["business_service"] = "Identity Core", ["owner"] = "identity-ops@contoso.com" },
+        ]),
+        ["TerminatedEmployees"] = new("Terminated & Notice-Period Staff", "Departing staff monitored for Purview DLP and anomalous downloads.", "upn",
+        [
+            new() { ["upn"] = "m.chen@contoso.com", ["display_name"] = "Mei Chen", ["departure_date"] = "2026-12-04", ["risk_note"] = "Notice period — monitor cloud exfiltration" },
+        ]),
+        ["AllowedEgressIPs"] = new("Approved Corporate Egress & Scanners", "Known benign corporate NAT gateways and authorised scanners.", "ip",
+        [
+            new() { ["ip"] = "203.0.113.10", ["service"] = "Sydney Office NAT", ["owner"] = "netops@contoso.com", ["environment"] = "production" },
+            new() { ["ip"] = "198.51.100.42", ["service"] = "Authorised Vuln Scanner", ["owner"] = "seceng@contoso.com", ["environment"] = "production" },
+        ]),
+    };
+
+    public static object? SentinelWatchlistsResponse(string path)
+    {
+        const string marker = "/providers/Microsoft.SecurityInsights/watchlists";
+        var idx = path.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+        if (idx < 0) return null;
+        var tail = path[(idx + marker.Length)..].Trim('/');
+        if (tail.Length == 0)
+        {
+            return new
+            {
+                value = SentinelWatchlists.Select(kv => new
+                {
+                    name = kv.Key,
+                    properties = new
+                    {
+                        watchlistAlias = kv.Key,
+                        displayName = kv.Value.DisplayName,
+                        description = kv.Value.Description,
+                        itemsSearchKey = kv.Value.SearchKey,
+                        provider = "Microsoft Sentinel",
+                        sourceType = "Local file",
+                    },
+                }).ToArray(),
+            };
+        }
+        var parts = tail.Split('/');
+        var alias = Uri.UnescapeDataString(parts[0]);
+        if (!SentinelWatchlists.TryGetValue(alias, out var def)) return null;
+        if (parts.Length == 1)
+        {
+            return new
+            {
+                name = alias,
+                properties = new
+                {
+                    watchlistAlias = alias,
+                    displayName = def.DisplayName,
+                    description = def.Description,
+                    itemsSearchKey = def.SearchKey,
+                    provider = "Microsoft Sentinel",
+                    sourceType = "Local file",
+                },
+            };
+        }
+        if (parts.Length == 2 && parts[1].Equals("watchlistItems", StringComparison.OrdinalIgnoreCase))
+        {
+            return new
+            {
+                value = def.Items.Select((item, i) => new
+                {
+                    name = $"{alias}-{i + 1}",
+                    properties = new { itemsKeyValue = item },
+                }).ToArray(),
+            };
+        }
+        return null;
     }
 
     /// <summary>Two weeks of a handful of hits a day across three devices: a rule an approver would accept.</summary>

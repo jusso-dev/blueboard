@@ -1,0 +1,120 @@
+using Blueboard.Api.Board;
+using Blueboard.Api.Core;
+using Blueboard.Api.Intel;
+using Blueboard.Api.Ops;
+using Xunit;
+
+namespace Blueboard.Api.Tests;
+
+/// <summary>
+/// Unit tests for Sentinel-style Watchlist CSV/JSON parsing &amp; formula-safe export, starter templates,
+/// 5-field UTC cron schedule parsing/evaluation/descriptions, and playbook integrity hashing.
+/// </summary>
+public class WatchlistAndScheduleTests
+{
+    [Fact]
+    public void Csv_parser_handles_quotes_commas_and_bom()
+    {
+        var csv = "\uFEFFupn,display_name,notes\r\n" +
+                  "ceo@contoso.com,\"Morgan, Alex\",\"Says \"\"hi\"\"\"\r\n" +
+                  "ana@contoso.com,Ana Lopez,Finance\r\n";
+        var parsed = WatchlistCsv.ParseCsv(csv);
+        Assert.Equal(["upn", "display_name", "notes"], parsed.Columns);
+        Assert.Equal(2, parsed.Rows.Count);
+        Assert.Equal("Morgan, Alex", parsed.Rows[0]["display_name"]);
+        Assert.Equal("Says \"hi\"", parsed.Rows[0]["notes"]);
+        Assert.Equal("Finance", parsed.Rows[1]["notes"]);
+    }
+
+    [Fact]
+    public void Json_parser_flattens_scalars_and_fills_missing_columns()
+    {
+        var json = """[{"ip":"203.0.113.10","port":443,"active":true},{"ip":"198.51.100.2","owner":"netops"}]""";
+        var parsed = WatchlistCsv.ParseJson(json);
+        Assert.Equal(["ip", "port", "active", "owner"], parsed.Columns);
+        Assert.Equal(2, parsed.Rows.Count);
+        Assert.Equal("443", parsed.Rows[0]["port"]);
+        Assert.Equal("true", parsed.Rows[0]["active"]);
+        Assert.Equal("", parsed.Rows[0]["owner"]);
+        Assert.Equal("netops", parsed.Rows[1]["owner"]);
+    }
+
+    [Fact]
+    public void Csv_export_neutralises_formula_injection()
+    {
+        var csv = WatchlistCsv.ExportCsv(["key", "note"], [
+            new Dictionary<string, string?> { ["key"] = "=CMD|' /C calc'!A0", ["note"] = "  +1+1" },
+            new Dictionary<string, string?> { ["key"] = "@SUM(A1)", ["note"] = "-2+3" },
+        ]);
+        Assert.Contains("'=CMD|' /C calc'!A0", csv);
+        Assert.Contains("'  +1+1", csv);
+        Assert.Contains("'@SUM(A1)", csv);
+        Assert.Contains("'-2+3", csv);
+    }
+
+    [Fact]
+    public void Sentinel_alias_rejects_kql_injection()
+    {
+        Assert.Equal("VIPUsers", WatchlistCsv.NormaliseSentinelAlias("VIPUsers"));
+        Assert.Equal("High_Value-Assets1", WatchlistCsv.NormaliseSentinelAlias("High_Value-Assets1"));
+        Assert.Throws<BoardException>(() => WatchlistCsv.NormaliseSentinelAlias("VIPUsers') | union SecurityEvent //"));
+        Assert.Throws<BoardException>(() => WatchlistCsv.NormaliseSentinelAlias("../etc/passwd"));
+    }
+
+    [Fact]
+    public void Starter_templates_all_have_valid_aliases_columns_and_sample_keys()
+    {
+        Assert.True(WatchlistTemplates.All.Count >= 6);
+        foreach (var t in WatchlistTemplates.All)
+        {
+            Assert.Matches(WatchlistCsv.AliasPattern(), t.Alias);
+            Assert.Contains(t.EntityKind, WatchlistCsv.EntityKinds);
+            Assert.Contains(t.SearchKey, t.Columns, StringComparer.OrdinalIgnoreCase);
+            Assert.NotEmpty(t.SampleRows);
+            foreach (var row in t.SampleRows)
+                Assert.False(string.IsNullOrWhiteSpace(row[t.SearchKey]));
+        }
+    }
+
+    [Fact]
+    public void Cron_schedule_computes_next_utc_and_min_interval()
+    {
+        var daily = CronSchedule.Parse("30 21 * * *");
+        var now = new DateTimeOffset(2026, 11, 29, 21, 0, 0, TimeSpan.Zero);
+        var next = daily.NextUtc(now);
+        Assert.Equal(new DateTimeOffset(2026, 11, 29, 21, 30, 0, TimeSpan.Zero), next);
+        Assert.Equal(1440, daily.MinIntervalMinutes(now));
+        Assert.Equal("Daily at 21:30 UTC", CronSchedule.Describe("30 21 * * *"));
+
+        var every15 = CronSchedule.Parse("*/15 * * * *");
+        Assert.Equal(15, every15.MinIntervalMinutes(now));
+        Assert.Equal("Every 15 minutes", CronSchedule.Describe("*/15 * * * *"));
+
+        var weekdays = CronSchedule.Parse("0 8 * * 1-5");
+        var sat = new DateTimeOffset(2026, 11, 28, 10, 0, 0, TimeSpan.Zero); // Saturday
+        var mon = weekdays.NextUtc(sat);
+        Assert.Equal(DayOfWeek.Monday, mon!.Value.DayOfWeek);
+        Assert.Equal(8, mon.Value.Hour);
+        Assert.Equal("Weekdays at 08:00 UTC", CronSchedule.Describe("0 8 * * 1-5"));
+    }
+
+    [Fact]
+    public void Cron_schedule_rejects_malformed_expressions()
+    {
+        Assert.Throws<BoardException>(() => CronSchedule.Parse("0 * *"));
+        Assert.Throws<BoardException>(() => CronSchedule.Parse("60 * * * *"));
+        Assert.Throws<BoardException>(() => CronSchedule.Parse("0 25 * * *"));
+        Assert.Throws<BoardException>(() => CronSchedule.Parse("*/0 * * * *"));
+    }
+
+    [Fact]
+    public void Playbooks_carry_deterministic_sha256_content_hash()
+    {
+        var set = Playbooks.Load(Path.Combine(AppContext.BaseDirectory, "playbooks"));
+        Assert.All(set.All, pb =>
+        {
+            Assert.Equal(64, pb.ContentHash.Length);
+            Assert.Matches("^[0-9a-f]{64}$", pb.ContentHash);
+        });
+    }
+}

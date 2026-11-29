@@ -106,8 +106,11 @@ function MobileBar() {
   const groups = [
     { label: "Board", items: [
       { href: "/", label: "Queue" },
-      { href: "/search", label: "Search" },
       { href: "/approvals", label: pending?.length ? `Approvals · ${pending.length}` : "Approvals" },
+      { href: "/playbooks", label: "Playbooks" },
+      { href: "/schedules", label: "Schedules" },
+      { href: "/watchlists", label: "Watchlists" },
+      { href: "/search", label: "Search" },
       { href: "/policy", label: "Policy" },
       { href: "/intel", label: "Threat intel" },
       { href: "/exposure", label: "Exposure" },
@@ -279,6 +282,15 @@ function Rail({ me }: { me: Me | null }) {
           </RailLink>
           <RailLink href="/approvals" active={path === "/approvals"} count={pending?.length}>
             Approvals
+          </RailLink>
+          <RailLink href="/playbooks" active={path.startsWith("/playbooks")}>
+            Playbooks
+          </RailLink>
+          <RailLink href="/schedules" active={path.startsWith("/schedules")}>
+            Schedules
+          </RailLink>
+          <RailLink href="/watchlists" active={path.startsWith("/watchlists")}>
+            Watchlists
           </RailLink>
           <RailLink href="/search" active={path === "/search"}>
             Search

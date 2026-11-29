@@ -25,7 +25,8 @@ namespace Blueboard.Api.Mcp;
 public sealed class BoardTools(Authenticator auth, BoardService board, Search search, IncidentQueries incidents, Broker broker, Enrichment enrich, Ingest ingest, WebhookService hooks, Policy policy, PlaybookRunner playbooks, PlaybookSet playbookSet, IntelService intel, Participants participants, GifService gifs, MemoryService memory, AttackViews attack, ILogger<BoardTools> log,
     PolicyStore? policyStore = null, McpObserver? observer = null, AgentBudgets? budgets = null, AgentFeedback? feedback = null,
     Connectors.ConnectorHub? connectors = null,
-    DetectionService? detections = null, ExposureService? exposure = null)
+    DetectionService? detections = null, ExposureService? exposure = null,
+    WatchlistService? watchlists = null, ScheduleService? schedules = null)
 {
     /// <summary>
     /// Authenticate, require the tool's role, read its input record, run, and return JSON text or an error string.
@@ -375,4 +376,16 @@ public sealed class BoardTools(Authenticator auth, BoardService board, Search se
     [Function(nameof(GetAgentFeedback))]
     public Task<string> GetAgentFeedback([McpToolTrigger(Tools.GetAgentFeedback, Tools.GetAgentFeedbackDoc)] ToolInvocationContext ctx) =>
         Call<AgentFeedbackQuery>(ctx, async (me, q) => await (feedback ?? throw new BoardException("agent feedback is not configured", 503)).ForAgentAsync(me, q));
+
+    [Function(nameof(ListWatchlists))]
+    public Task<string> ListWatchlists([McpToolTrigger(Tools.ListWatchlists, Tools.ListWatchlistsDoc)] ToolInvocationContext ctx) =>
+        Call(ctx, async _ => await (watchlists ?? throw new BoardException("watchlists are not configured", 503)).ListAsync(enabledOnly: true));
+
+    [Function(nameof(LookupWatchlist))]
+    public Task<string> LookupWatchlist([McpToolTrigger(Tools.LookupWatchlist, Tools.LookupWatchlistDoc)] ToolInvocationContext ctx) =>
+        Call<WatchlistLookupInput>(ctx, async (_, q) => await (watchlists ?? throw new BoardException("watchlists are not configured", 503)).LookupAsync(q));
+
+    [Function(nameof(ListSchedules))]
+    public Task<string> ListSchedules([McpToolTrigger(Tools.ListSchedules, Tools.ListSchedulesDoc)] ToolInvocationContext ctx) =>
+        Call(ctx, async _ => await (schedules ?? throw new BoardException("schedules are not configured", 503)).ListAsync());
 }

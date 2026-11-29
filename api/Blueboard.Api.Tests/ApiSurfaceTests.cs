@@ -52,7 +52,7 @@ public class ApiSurfaceTests
             Assert.True(paths.ContainsKey(path), $"{method.DeclaringType!.Name}.{method.Name} ({path}) is missing from OpenAPI");
         }
         // One route from each feature area.
-        foreach (var p in new[] { "/api/policy/automation", "/api/manage/agents/report", "/api/incidents/{id}/timeline", "/api/manage/connectors", "/api/detections/backtests" })
+        foreach (var p in new[] { "/api/policy/automation", "/api/manage/agents/report", "/api/incidents/{id}/timeline", "/api/manage/connectors", "/api/detections/backtests", "/api/watchlists", "/api/schedules", "/api/playbooks/catalog" })
             Assert.True(paths.ContainsKey(p), p);
     }
 

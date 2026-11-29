@@ -20,7 +20,7 @@ namespace Blueboard.Api.Http;
 /// </summary>
 public sealed class BoardApi(Endpoint ep, BoardService board, Search search, Reporting reporting, Broker broker, Enrichment enrich, Ingest ingest, WebhookService hooks, Db db, Policy policy,
     IncidentQueries incidents, PlaybookRunner playbookRunner, PlaybookSet playbooks, IntelService intel, Audit audit, GifService gifs, MemoryService memory, AttackViews attack,
-    PolicyStore? policyStore = null, DetectionService? detections = null, ExposureService? exposure = null)
+    PolicyStore? policyStore = null, DetectionService? detections = null, ExposureService? exposure = null, WatchlistService? watchlists = null)
 {
     /// <summary>policy.json ∩ admin overrides when the store is wired; policy.json alone otherwise.</summary>
     private async Task<Policy> EffectiveAsync(HttpRequest req) => policyStore is null ? policy : await policyStore.CurrentAsync(Ct(req));
@@ -153,8 +153,33 @@ public sealed class BoardApi(Endpoint ep, BoardService board, Search search, Rep
             await intel.AnnotateIncidentAsync(inc, Ct(req));
             var summary = await incidents.SummaryAsync(Guid.Parse(inc["id"]!.GetValue<string>()), Ct(req));
             inc["summary"] = System.Text.Json.JsonSerializer.SerializeToNode(summary, Json.Options);
+            if (watchlists is not null)
+            {
+                var entityVals = ExtractEntityStrings(inc);
+                var matches = await watchlists.MatchEntitiesAsync(entityVals, Ct(req));
+                inc["watchlist_matches"] = System.Text.Json.JsonSerializer.SerializeToNode(matches, Json.Options);
+            }
             return inc;
         });
+
+    private static IEnumerable<string> ExtractEntityStrings(System.Text.Json.Nodes.JsonObject inc)
+    {
+        if (inc["entities"] is not System.Text.Json.Nodes.JsonObject ent) yield break;
+        foreach (var prop in ent)
+        {
+            if (prop.Value is not System.Text.Json.Nodes.JsonArray arr) continue;
+            foreach (var item in arr)
+            {
+                if (item is System.Text.Json.Nodes.JsonValue v && v.TryGetValue<string>(out var s)) yield return s;
+                else if (item is System.Text.Json.Nodes.JsonObject o)
+                {
+                    foreach (var k in new[] { "upn", "name", "dnsName", "deviceName", "ipAddress", "address", "host", "domain", "appId", "displayName", "id", "accountName" })
+                        if (o[k] is System.Text.Json.Nodes.JsonValue ov && ov.TryGetValue<string>(out var os) && os.Length > 0)
+                            yield return os;
+                }
+            }
+        }
+    }
 
     /// <summary>The incident's attack timeline: alerts, timestamped evidence, reported events, verdicts and actions, oldest first.</summary>
     [Function("incident-timeline")]

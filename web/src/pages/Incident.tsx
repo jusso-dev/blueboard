@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { useParams } from "react-router";
+import { Link, useParams } from "react-router";
 import { Feed } from "../components/feed";
 import { PageHeader } from "../components/shell";
 import { usePaletteCommands } from "../components/shortcuts";
@@ -9,12 +9,13 @@ import { statusWords } from "../lib/queue";
 import { targetsFromEntities, type ActionTarget, type IncidentEntities } from "../lib/actions";
 import { RequestActionButton, useCanRequest } from "../components/request-action";
 import { safeHref } from "../lib/gifs";
-import { Button, Empty, Segmented, Severity, useStoredState } from "../components/ui";
+import { Button, Empty, Segmented, Severity, Tag, useStoredState } from "../components/ui";
 import { CveRef } from "../components/cve";
 import { TraceList } from "../components/agent-trace";
 import type { TraceCall } from "../lib/agents";
 import { AttackViews } from "../components/attack";
 import { ConnectorStrip } from "../components/connectors";
+import { matchSummary, type WatchlistEntityMatch } from "../lib/watchlists";
 
 type IncidentDetail = {
   id: string;
@@ -27,6 +28,7 @@ type IncidentDetail = {
   entities: IncidentEntities;
   summary: IncidentSummary;
   cves?: { cve: string }[];
+  watchlist_matches?: WatchlistEntityMatch[];
 };
 
 export default function IncidentPage() {
@@ -95,6 +97,28 @@ export default function IncidentPage() {
         )}
       </PageHeader>
       <ConnectorStrip incident={inc.id} canRequest={canRequest} />
+      {inc.watchlist_matches && inc.watchlist_matches.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-rule bg-paper-2/40 px-6 py-2 text-xs max-sm:px-4">
+          <Link to="/watchlists" className="label text-ink-2 hover:text-accent">
+            Watchlists
+          </Link>
+          {inc.watchlist_matches.map((m, idx) => {
+            const detail = matchSummary(m.data);
+            return (
+              <Link
+                key={`${m.alias}:${m.matched_value}:${idx}`}
+                to="/watchlists"
+                title={Object.entries(m.data).map(([k, v]) => `${k}: ${v}`).join("\n")}
+                className="inline-flex items-center gap-1.5 rounded-[4px] border border-rule bg-paper px-2 py-0.5 text-ink-2 hover:border-accent"
+              >
+                <Tag tone={m.entity_kind === "user" || m.entity_kind === "device" ? "warning" : "accent"}>{m.watchlist_name}</Tag>
+                <span className="font-mono text-ink">{m.matched_value}</span>
+                {detail && <span className="text-muted">· {detail}</span>}
+              </Link>
+            );
+          })}
+        </div>
+      )}
       {/* Capped so the feed always keeps most of the height; it scrolls on its own when the roll-up is long. */}
       <div id="incident-summary" hidden={summary === "hidden"} className={`${panel === "attack" ? "max-h-[70dvh]" : "max-h-[38dvh]"} shrink-0 overflow-y-auto overflow-x-hidden`}>
         <div className="px-6 pt-2 max-sm:px-4">

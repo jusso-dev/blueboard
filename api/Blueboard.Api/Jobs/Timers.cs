@@ -17,7 +17,8 @@ namespace Blueboard.Api.Jobs;
 /// a Postgres advisory lock makes that hold even across deployment slots.
 /// </summary>
 public sealed class Timers(Db db, Ingest ingest, Broker broker, WebhookService hooks, Notifier notifier, AuditExporter auditExport, PlaybookRunner playbooks, IntelService intel, Retention retention, Participants participants, Settings settings, ILogger<Timers> log,
-    PolicyStore? policyStore = null, Agents.AgentBudgets? budgets = null, Agents.AgentRisk? risk = null, Agents.AgentTrace? trace = null, Agents.ObservabilitySettingsStore? observability = null)
+    PolicyStore? policyStore = null, Agents.AgentBudgets? budgets = null, Agents.AgentRisk? risk = null, Agents.AgentTrace? trace = null, Agents.ObservabilitySettingsStore? observability = null,
+    ScheduleService? schedules = null)
 {
     private const long LockKey = 7_340_001;
     /// <summary>The webhook loop has its own lock so a slow ingest never delays an agent's wake-up.</summary>
@@ -29,6 +30,8 @@ public sealed class Timers(Db db, Ingest ingest, Broker broker, WebhookService h
     private const long RetentionLockKey = 7_340_011;
     /// <summary>Agent observability (budgets sweep, risk scores, trace retention): its own lock.</summary>
     private const long AgentObservabilityLockKey = 7_340_017;
+    /// <summary>User-configured recurring SOC schedules (/schedules): its own lock.</summary>
+    private const long ScheduleLockKey = 7_340_021;
 
     [Function("ingest-incidents")]
     public async Task IngestIncidents([TimerTrigger("0 */1 * * * *")] TimerInfo timer, CancellationToken ct)
@@ -206,6 +209,20 @@ public sealed class Timers(Db db, Ingest ingest, Broker broker, WebhookService h
                 if (purged > 0) log.LogInformation("deleted {Count} agent trace row(s) older than {Days} days", purged, days);
             }
         }, ct);
+    }
+
+    /// <summary>User-configured recurring SOC schedules (/schedules): every minute, claims due rows with SKIP LOCKED.</summary>
+    [Function("run-schedules")]
+    public async Task RunSchedules([TimerTrigger("0 */1 * * * *")] TimerInfo timer, CancellationToken ct)
+    {
+        if (schedules is null) return;
+        await WithLock(ScheduleLockKey, async () =>
+            await schedules.RecordSystemJobAsync("run-schedules", async () =>
+            {
+                var n = await schedules.RunDueAsync(ct);
+                if (n > 0) log.LogInformation("ran {Count} due schedule(s)", n);
+                return n > 0 ? $"ran {n} schedule(s)" : "idle";
+            }, ct), ct);
     }
 
     private async Task WithLock(long key, Func<Task> work, CancellationToken ct)
