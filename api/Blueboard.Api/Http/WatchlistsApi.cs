@@ -57,14 +57,21 @@ public sealed class WatchlistsApi(Endpoint ep, WatchlistService watchlists)
 
     [Function("watchlists-get")]
     [RouteDoc("Get one watchlist and its tabular items (optional search q, limit, offset)")]
-    public Task<IActionResult> Get([HttpTrigger(AuthorizationLevel.Anonymous, "get", Route = "watchlists/{alias}")] HttpRequest req, string alias) =>
-        ep.RunAsync(req, async _ =>
+    public Task<IActionResult> Get([HttpTrigger(AuthorizationLevel.Anonymous, "get", Route = "watchlists/{alias}")] HttpRequest req, string alias)
+    {
+        // Azure Functions Core Tools registers routes alphabetically, so 'watchlists-get' can shadow literal
+        // siblings ('watchlists-templates', 'watchlists-lookup', 'watchlists-match'). Dispatch reserved segments here.
+        if (alias.Equals("templates", StringComparison.OrdinalIgnoreCase)) return Templates(req);
+        if (alias.Equals("lookup", StringComparison.OrdinalIgnoreCase)) return Lookup(req);
+        if (alias.Equals("match", StringComparison.OrdinalIgnoreCase)) return Match(req);
+        return ep.RunAsync(req, async _ =>
         {
             var q = req.Query["q"].FirstOrDefault();
             var limit = int.TryParse(req.Query["limit"].FirstOrDefault(), out var l) ? l : 200;
             var offset = int.TryParse(req.Query["offset"].FirstOrDefault(), out var o) ? o : 0;
             return await watchlists.GetDetailAsync(alias, q, limit, offset, Ct(req));
         });
+    }
 
     [Function("watchlists-update")]
     [RouteDoc("Update a watchlist's name, description, entity_kind or enabled state", Body = typeof(WatchlistUpdateInput), Role = Roles.Hunter)]
@@ -78,8 +85,11 @@ public sealed class WatchlistsApi(Endpoint ep, WatchlistService watchlists)
 
     [Function("watchlists-import")]
     [RouteDoc("Import CSV or JSON rows into a watchlist (set dry_run=true for diff preview)", Body = typeof(WatchlistImportInput), Role = Roles.Hunter)]
-    public Task<IActionResult> Import([HttpTrigger(AuthorizationLevel.Anonymous, "post", Route = "watchlists/{alias}/import")] HttpRequest req, string alias) =>
-        ep.RunAsync(req, async me => await watchlists.ImportAsync(me, alias, await Endpoint.BodyAsync<WatchlistImportInput>(req), Ct(req)), Roles.Hunter);
+    public Task<IActionResult> Import([HttpTrigger(AuthorizationLevel.Anonymous, "post", Route = "watchlists/{alias}/import")] HttpRequest req, string alias)
+    {
+        if (alias.Equals("sentinel", StringComparison.OrdinalIgnoreCase)) return SentinelImport(req);
+        return ep.RunAsync(req, async me => await watchlists.ImportAsync(me, alias, await Endpoint.BodyAsync<WatchlistImportInput>(req), Ct(req)), Roles.Hunter);
+    }
 
     [Function("watchlists-sync")]
     [RouteDoc("Re-sync a Sentinel-backed watchlist immediately", Role = Roles.Hunter)]
