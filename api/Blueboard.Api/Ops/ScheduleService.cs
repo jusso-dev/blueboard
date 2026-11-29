@@ -376,7 +376,7 @@ public sealed class ScheduleService(
             from actions a
             join principals p on p.id = a.requested_by
             left join incidents i on i.id = a.incident_id
-            where a.status = 'succeeded' and a.revert_at is not null and a.reverted_at is null and a.revert_cancelled_at is null
+            where a.status = 'succeeded' and a.revert_at is not null and a.revert_state = 'scheduled'
             order by a.revert_at asc limit 50
             """);
         var list = new List<RevertView>();

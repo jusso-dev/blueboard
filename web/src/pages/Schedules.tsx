@@ -606,7 +606,7 @@ function ScheduleForm({
                 setName("Morning news & emerging threats sweep");
                 setDescription("Check CISA KEV, new advisories, and configured tech-stack watches for anything affecting our tenant.");
                 setKind("agent_prompt");
-                setCronExpr("0 22 * * 1-5");
+                setCronExpr("0 22 * * 0-4");
                 setChannel("intel");
                 setPrompt("Check the last 24h of threat intel findings, CISA KEV additions, and our configured tech-stack watches (`list_ti_watches`, `list_ti_findings`). For any new CVE or active campaign that overlaps our environment, run `check_cve_exposure` and post a concise morning threat picture in #intel (or note 'all clear' if nothing new applies).");
                 setMentions("enrichment-agent");
