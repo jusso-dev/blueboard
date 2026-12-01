@@ -108,6 +108,9 @@ public static class Reversal
         return map;
     }
 
+    public static bool IsDryRun(JsonElement? result) => result is { ValueKind: JsonValueKind.Object } r
+        && r.TryGetProperty("dry_run", out var dry) && dry.ValueKind == JsonValueKind.True;
+
     public static bool IsReversible(string kind) => ReverseKind.TryGetValue(kind, out var r) && Catalog.All.ContainsKey(r);
 
     /// <summary>
@@ -118,6 +121,7 @@ public static class Reversal
     public static (string? Kind, JsonObject? Params, string? Why) Build(string kind, JsonObject p, JsonElement? result, Guid? actionId = null)
     {
         if (!IsReversible(kind)) return (null, null, $"{kind} has no automatic revert");
+        if (IsDryRun(result)) return (null, null, "the original action was a dry run; there is nothing to reverse");
         var reverse = ReverseKind[kind];
         switch (kind)
         {
@@ -125,7 +129,11 @@ public static class Reversal
             case "restrict_app_execution":
                 return (reverse, new JsonObject { ["machine_id"] = p["machine_id"]!.GetValue<string>() }, null);
             case "disable_user":
-                return (reverse, new JsonObject { ["user"] = p["user"]!.GetValue<string>() }, null);
+                if (result is not { ValueKind: JsonValueKind.Object } account
+                    || !account.TryGetProperty("previously_enabled", out var enabled) || enabled.ValueKind != JsonValueKind.True
+                    || !account.TryGetProperty("user_id", out var target) || !Guid.TryParse(target.GetString(), out var userId))
+                    return (null, null, "the board has no evidence that it disabled an enabled account");
+                return (reverse, new JsonObject { ["user"] = userId.ToString() }, null);
             case "okta_suspend_user":
                 // Undo on the same Okta user the suspend acted on: carry the id pinned at request time.
                 var reverseParams = new JsonObject { ["user"] = p["user"]!.GetValue<string>() };
@@ -138,9 +146,6 @@ public static class Reversal
                     return (reverse, new JsonObject { ["indicator_id"] = v }, null);
                 return (null, null, "the block's Defender indicator id is unknown (it ran as a dry run, or Defender didn't return one), so there is nothing to remove");
             case "create_detection_rule":
-                // A dry run created no rule, so there is nothing to disable (as for a dry-run block_indicator).
-                if (result is { ValueKind: JsonValueKind.Object } dr && dr.TryGetProperty("dry_run", out var d) && d.ValueKind == JsonValueKind.True)
-                    return (null, null, "the rule was only created as a dry run (BROKER_EXECUTE was off), so there is no rule to disable");
                 // The rule's id is derived from the creating action's id (Catalog.RuleId), so the action id is enough.
                 return actionId is { } aid
                     ? (reverse, new JsonObject { ["rule_action_id"] = aid.ToString() }, null)

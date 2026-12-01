@@ -27,6 +27,31 @@ public sealed class QueueAndPlaybookTests(TestBoard t) : IClassFixture<TestBoard
     private static string Step(Message m) => m.Payload!.Value.GetProperty("checklist").GetProperty("step").GetString()!;
 
     [DbFact]
+    public async Task First_sight_is_atomic_and_older_sync_cannot_overwrite_it()
+    {
+        var older = Incident("70109", "Discovery", "low");
+        var latest = Incident("70109", "Impossible travel activity", "high");
+        await t.OwnerExecAsync("""
+            create function interrupt_first_sight() returns trigger language plpgsql as $$
+            begin
+                if new.payload->>'graph_id' = '70109' then raise exception 'simulated interruption'; end if;
+                return new;
+            end $$;
+            create trigger stop_root before insert on messages for each row execute function interrupt_first_sight();
+            """);
+        try
+        {
+            await Assert.ThrowsAsync<Npgsql.PostgresException>(() => t.Ingest.UpsertAsync(latest, Ct));
+            Assert.Equal(0, await t.ScalarAsync("select count(*) from incidents where graph_id = '70109'"));
+        }
+        finally { await t.OwnerExecAsync("drop trigger stop_root on messages; drop function interrupt_first_sight()"); }
+        await Task.WhenAll(t.Ingest.UpsertAsync(latest, Ct), t.Ingest.UpsertAsync(latest, Ct));
+        await t.Ingest.UpsertAsync(older, Ct);
+        Assert.Equal(1, await t.ScalarAsync("select count(*) from incidents where graph_id = '70109' and ingest_initialized and severity = 'high'"));
+        Assert.Equal(1, await t.ScalarAsync("select count(*) from messages where type = 'incident' and payload->>'graph_id' = '70109'"));
+    }
+
+    [DbFact]
     public async Task Phishing_incident_gets_the_phishing_playbook_and_steps_unlock_in_order()
     {
         await t.Ingest.UpsertAsync(Incident("70001", "Email messages containing malicious URL removed after delivery", category: "InitialAccess", techniques: "T1566.002"), Ct);

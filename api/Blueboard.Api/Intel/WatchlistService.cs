@@ -348,6 +348,7 @@ public sealed class WatchlistService(Db db, Audit audit, MsClient ms, Settings s
             var sk = WatchlistCsv.CleanColumn(input.SearchKey!);
             if (cols.Contains(sk, StringComparer.OrdinalIgnoreCase)) searchKey = sk;
         }
+        ValidateSentinelKeys(rows, searchKey);
         var name = !string.IsNullOrWhiteSpace(input.Name) ? WatchlistCsv.CleanCell(input.Name, 120) : WatchlistCsv.CleanCell(displayName, 120);
         if (name.Length < 2) name = sentinelAlias;
 
@@ -401,6 +402,7 @@ public sealed class WatchlistService(Db db, Audit audit, MsClient ms, Settings s
         {
             var (method, _, _, searchKey, cols, rows) = await FetchSentinelItemsAsync(sentinelAlias, mode, ct);
             var effectiveKey = cols.Contains(wl.SearchKey, StringComparer.OrdinalIgnoreCase) ? wl.SearchKey : searchKey;
+            ValidateSentinelKeys(rows, effectiveKey);
             await UpsertRowsAsync(wl.Id, wl.Alias, wl.EntityKind, effectiveKey, cols, rows, replace: true, ct);
             await using var cmd = db.Command("""
                 update watchlists set source_kind = @src, last_synced_at = now(), last_sync_status = 'ok', last_sync_error = null, updated_at = now()
@@ -579,30 +581,33 @@ public sealed class WatchlistService(Db db, Audit audit, MsClient ms, Settings s
         var rows = new List<Dictionary<string, string>>();
         string? next = $"{workspaceResId}/providers/Microsoft.SecurityInsights/watchlists/{enc}/watchlistItems?api-version={SentinelWatchlistsApiVersion}";
 
-        for (var page = 0; page < 20 && next is not null && rows.Count < WatchlistCsv.MaxRows; page++)
+        for (var page = 0; next is not null; page++)
         {
+            if (page == 20) throw IncompleteSnapshot();
             var res = await ms.SendAsync(MsApi.Arm, next, HttpMethod.Get, ct: ct);
-            if (res is not { } doc) break;
-            if (doc.TryGetProperty("value", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            if (res is not { } doc || !doc.TryGetProperty("value", out var arr) || arr.ValueKind != JsonValueKind.Array)
+                throw IncompleteSnapshot();
+            foreach (var item in arr.EnumerateArray())
             {
-                foreach (var item in arr.EnumerateArray())
+                if (rows.Count >= WatchlistCsv.MaxRows) throw IncompleteSnapshot();
+                var props = item.TryGetProperty("properties", out var ip) && ip.ValueKind == JsonValueKind.Object ? ip : item;
+                if (!props.TryGetProperty("itemsKeyValue", out var kv) || kv.ValueKind != JsonValueKind.Object) throw IncompleteSnapshot();
+                var row = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var prop in kv.EnumerateObject())
                 {
-                    if (rows.Count >= WatchlistCsv.MaxRows) break;
-                    var props = item.TryGetProperty("properties", out var ip) && ip.ValueKind == JsonValueKind.Object ? ip : item;
-                    if (!props.TryGetProperty("itemsKeyValue", out var kv) || kv.ValueKind != JsonValueKind.Object) continue;
-                    var row = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                    foreach (var prop in kv.EnumerateObject())
-                    {
-                        var col = WatchlistCsv.CleanCell(prop.Name, 80);
-                        if (col.Length == 0) continue;
-                        if (colSet.Add(col) && cols.Count < WatchlistCsv.MaxColumns) cols.Add(col);
-                        row[col] = prop.Value.ValueKind == JsonValueKind.String ? WatchlistCsv.CleanCell(prop.Value.GetString())
-                            : prop.Value.ValueKind == JsonValueKind.Null ? "" : WatchlistCsv.CleanCell(prop.Value.GetRawText());
-                    }
-                    if (row.Count > 0) rows.Add(row);
+                    var col = WatchlistCsv.CleanCell(prop.Name, 80);
+                    if (col.Length == 0) continue;
+                    if (colSet.Add(col) && cols.Count < WatchlistCsv.MaxColumns) cols.Add(col);
+                    row[col] = prop.Value.ValueKind == JsonValueKind.String ? WatchlistCsv.CleanCell(prop.Value.GetString())
+                        : prop.Value.ValueKind == JsonValueKind.Null ? "" : WatchlistCsv.CleanCell(prop.Value.GetRawText());
                 }
+                if (row.Count == 0) throw IncompleteSnapshot();
+                rows.Add(row);
             }
-            next = doc.TryGetProperty("nextLink", out var nl) && nl.ValueKind == JsonValueKind.String ? nl.GetString() : null;
+            next = null;
+            if (doc.TryGetProperty("nextLink", out var nl) && nl.ValueKind != JsonValueKind.Null)
+                next = nl.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(nl.GetString())
+                    ? nl.GetString() : throw IncompleteSnapshot();
         }
 
         var finalKey = !string.IsNullOrWhiteSpace(searchKey) && cols.Contains(searchKey!, StringComparer.OrdinalIgnoreCase)
@@ -616,9 +621,18 @@ public sealed class WatchlistService(Db db, Audit audit, MsClient ms, Settings s
         FetchViaKqlAsync(string workspaceId, string sentinelAlias, CancellationToken ct)
     {
         // sentinelAlias is strictly validated against ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ so no KQL injection is possible.
-        var query = $"_GetWatchlist('{sentinelAlias}') | take {WatchlistCsv.MaxRows}";
+        var query = $"_GetWatchlist('{sentinelAlias}') | take {WatchlistCsv.MaxRows + 1}";
         var res = await ms.SendAsync(MsApi.LogAnalytics, $"/v1/workspaces/{workspaceId}/query", HttpMethod.Post,
             new { query, timespan = "P30D" }, ct);
+        if (res is not { ValueKind: JsonValueKind.Object } result || result.TryGetProperty("error", out _)
+            || !result.TryGetProperty("tables", out var tables) || tables.ValueKind != JsonValueKind.Array || tables.GetArrayLength() == 0
+            || !tables[0].TryGetProperty("columns", out var schema) || schema.ValueKind != JsonValueKind.Array || schema.GetArrayLength() == 0
+            || schema.EnumerateArray().Any(col => col.ValueKind != JsonValueKind.Object || !col.TryGetProperty("name", out var name)
+                || name.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(name.GetString()))
+            || !tables[0].TryGetProperty("rows", out var items) || items.ValueKind != JsonValueKind.Array
+            || items.GetArrayLength() > WatchlistCsv.MaxRows
+            || items.EnumerateArray().Any(row => row.ValueKind != JsonValueKind.Array || row.GetArrayLength() != schema.GetArrayLength()))
+            throw IncompleteSnapshot();
         var rawRows = DetectionService.LogAnalyticsRows(res);
         var skipMeta = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             { "TenantId", "TimeGenerated", "_DTItemId", "_DTItemStatus", "LastUpdatedTimeUTC", "SearchKey", "WatchlistItem" };
@@ -643,7 +657,8 @@ public sealed class WatchlistService(Db db, Audit audit, MsClient ms, Settings s
                 if (colSet.Add("SearchKey")) cols.Add("SearchKey");
                 row["SearchKey"] = WatchlistCsv.CleanCell(skEl.GetString());
             }
-            if (row.Count > 0) rows.Add(row);
+            if (row.Count == 0) throw IncompleteSnapshot();
+            rows.Add(row);
         }
         var key = cols.FirstOrDefault() ?? "SearchKey";
         if (cols.Count == 0) cols.Add(key);
@@ -651,6 +666,13 @@ public sealed class WatchlistService(Db db, Audit audit, MsClient ms, Settings s
     }
 
     // ── DB helpers ───────────────────────────────────────────────────────────────────────────────
+
+    private static void ValidateSentinelKeys(List<Dictionary<string, string>> rows, string searchKey)
+    {
+        if (rows.Any(row => ResolveKey(row, searchKey).Length == 0)) throw IncompleteSnapshot();
+    }
+
+    private static BoardException IncompleteSnapshot() => new("Sentinel watchlist snapshot is incomplete or exceeds the sync limit", 502);
 
     private async Task EnsureWatchlistCapAsync(CancellationToken ct)
     {

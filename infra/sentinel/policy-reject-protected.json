@@ -24,7 +24,7 @@
         "description": "Someone (or an agent following injected instructions) asked the board to act on a protected asset. The policy refused it; find out why it was asked.",
         "severity": "High",
         "enabled": true,
-        "query": "BlueboardAudit_CL\n| where Event == \"action.requested\"\n| extend Outcome = tostring(Detail.outcome), Notes = tostring(Detail.notes), Kind = tostring(Detail.kind)\n| where Outcome == \"Reject\" and Notes has_any (\"protected user\", \"protected device\", \"protected indicator\")\n| project TimeGenerated, Actor, ActorKind, Kind, Subject, Notes",
+        "query": "BlueboardAudit_CL\n| where Event == \"action.requested\"\n| summarize arg_max(TimeGenerated, *) by AuditId\n| extend Outcome = tostring(Detail.outcome), Notes = tostring(Detail.notes), Kind = tostring(Detail.kind)\n| where Outcome == \"Reject\" and Notes has_any (\"protected user\", \"protected device\", \"protected indicator\")\n| project TimeGenerated, Actor, ActorKind, Kind, Subject, Notes",
         "queryFrequency": "PT5M",
         "queryPeriod": "PT5M",
         "triggerOperator": "GreaterThan",

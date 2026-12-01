@@ -24,7 +24,7 @@
         "description": "An approver attempted to approve a brokered action, but re-evaluating the current policy rejected it (for example, the target was added to a protected list or disabled after the request was created).",
         "severity": "Medium",
         "enabled": true,
-        "query": "BlueboardAudit_CL\n| where Event == \"action.rejected_on_recheck\"\n| extend Reason = tostring(Detail.reason)\n| project TimeGenerated, Actor, Subject, Reason",
+        "query": "BlueboardAudit_CL\n| where Event == \"action.rejected_on_recheck\"\n| summarize arg_max(TimeGenerated, *) by AuditId\n| extend Reason = tostring(Detail.reason)\n| project TimeGenerated, Actor, Subject, Reason",
         "queryFrequency": "PT10M",
         "queryPeriod": "PT10M",
         "triggerOperator": "GreaterThan",

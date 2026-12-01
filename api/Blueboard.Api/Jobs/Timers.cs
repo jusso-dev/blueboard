@@ -56,6 +56,10 @@ public sealed class Timers(Db db, Ingest ingest, Broker broker, WebhookService h
         }, ct);
     }
 
+    [Function("reconcile-machine-actions")]
+    public Task ReconcileMachineActions([TimerTrigger("20 */1 * * * *")] TimerInfo timer, CancellationToken ct) =>
+        WithLock(7_340_023, () => broker.ReconcileMachineActionsAsync(ct), ct);
+
     [Function("recover-actions")]
     public async Task RecoverActions([TimerTrigger("30 */1 * * * *")] TimerInfo timer, CancellationToken ct)
     {
@@ -117,6 +121,7 @@ public sealed class Timers(Db db, Ingest ingest, Broker broker, WebhookService h
     {
         await WithLock(LockKey, async () =>
         {
+            await ingest.RepairFirstSightAsync(ct);
             var posted = await playbooks.UnlockPendingAsync(ct);
             if (posted > 0) log.LogInformation("posted {Count} unlocked playbook steps", posted);
         }, ct);

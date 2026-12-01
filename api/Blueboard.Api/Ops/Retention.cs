@@ -33,7 +33,7 @@ public sealed class Retention(Db db, Audit audit, SystemPrincipal system, Settin
     private const int MaxBatches = 40;
     public const string LastRunKey = "retention.lastRun";
 
-    internal const string Active = "('pending_approval','approved_once','approved','running')";
+    internal const string Active = "('pending_approval','approved_once','approved','running','awaiting_provider')";
     internal const string Finished = "('denied','succeeded','failed','rejected','expired')";
 
     public bool Enabled => settings.RetentionDays > 0;

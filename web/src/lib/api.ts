@@ -103,6 +103,7 @@ export type IncidentSummary = {
 };
 
 export type Action = {
+  result?: { dry_run?: boolean; previously_enabled?: boolean } | null;
   id: string;
   kind: string;
   params: Record<string, unknown>;

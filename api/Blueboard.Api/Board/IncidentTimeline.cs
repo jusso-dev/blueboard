@@ -212,7 +212,7 @@ public static class IncidentTimeline
             Add(Act(a.CreatedAt, $"@{a.RequestedBy} requested: {describe}"));
             if (a.Status == "rejected") Add(Act(a.CreatedAt, $"Rejected by policy: {title}"));
             foreach (var (approver, at) in a.Approvals) Add(Act(at, $"@{approver} approved: {title}"));
-            if (a.Approvals.Count == 0 && a.DecidedAt is { } da && a.Status is "approved" or "running" or "succeeded" or "failed" && a.DecidedBy is { } db)
+            if (a.Approvals.Count == 0 && a.DecidedAt is { } da && a.Status is "approved" or "running" or "awaiting_provider" or "succeeded" or "failed" && a.DecidedBy is { } db)
                 Add(Act(da, $"@{db} approved: {title}"));
             if (a.Status == "denied" && a.DecidedAt is { } dd) Add(Act(dd, $"@{a.DecidedBy ?? "approver"} denied: {title}"));
             if (a.Status == "expired" && a.DecidedAt is { } de) Add(Act(de, $"Expired without a decision: {title}"));

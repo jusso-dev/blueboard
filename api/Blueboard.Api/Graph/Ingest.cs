@@ -1,4 +1,5 @@
 using Blueboard.Contracts;
+using Npgsql;
 using System.Text.Json;
 using Blueboard.Api.Actions;
 using Blueboard.Api.Board;
@@ -61,7 +62,9 @@ public sealed class Ingest(Db db, BoardService board, MsClient ms, SystemPrincip
         return new IngestResult(since, incidents.Count, created, updated, unchanged);
     }
 
-    public async Task<UpsertOutcome> UpsertAsync(JsonElement inc, CancellationToken ct = default)
+    public Task<UpsertOutcome> UpsertAsync(JsonElement inc, CancellationToken ct = default) => ApplyAsync(inc, false, ct);
+
+    private async Task<UpsertOutcome> ApplyAsync(JsonElement inc, bool repair, CancellationToken ct)
     {
         var graphId = Str(inc, "id") ?? throw new BoardException("incident without id");
         var severity = Str(inc, "severity") ?? "unknown";
@@ -69,68 +72,127 @@ public sealed class Ingest(Db db, BoardService board, MsClient ms, SystemPrincip
         var classification = Str(inc, "classification");
         var alertCount = inc.TryGetProperty("alerts", out var al) && al.ValueKind == JsonValueKind.Array ? al.GetArrayLength() : 0;
 
-        (string Severity, string Status, int AlertCount, string? Classification)? prev = null;
-        await using (var pc = db.Command("select severity, status, alert_count, classification from incidents where graph_id = @g").With("g", graphId))
-        await using (var r = await pc.ExecuteReaderAsync(ct))
-            if (await r.ReadAsync(ct)) prev = (r.GetString(0), r.GetString(1), r.GetInt32(2), r.Get<string>("classification"));
-
-        var safeWebUrl = Intel.J.SafeUrl(Str(inc, "incidentWebUrl"));
-        Guid incidentId;
-        await using (var up = db.Command("""
-            insert into incidents (graph_id, display_name, severity, status, classification, determination, assigned_to,
-                                   alert_count, web_url, created_at_src, updated_at_src, data, last_synced_at)
-            values (@g, @n, @sev, @st, @cl, @det, @as, @ac, @url, @cr, @upd, @data, now())
-            on conflict (graph_id) do update set
-              display_name = excluded.display_name, severity = excluded.severity, status = excluded.status,
-              classification = excluded.classification, determination = excluded.determination,
-              assigned_to = excluded.assigned_to, alert_count = excluded.alert_count, web_url = excluded.web_url,
-              updated_at_src = excluded.updated_at_src, data = excluded.data, last_synced_at = now()
-            returning id
-            """).With("g", graphId).With("n", Str(inc, "displayName") ?? graphId).With("sev", severity).With("st", status)
-                .With("cl", classification).With("det", Str(inc, "determination")).With("as", Str(inc, "assignedTo"))
-                .With("ac", alertCount).With("url", safeWebUrl)
-                .With("cr", Time(inc, "createdDateTime")).With("upd", Time(inc, "lastUpdateDateTime")).WithJson("data", inc))
-            incidentId = (Guid)(await up.ExecuteScalarAsync(ct))!;
-
-        var entities = Entities.Extract(inc);
         var boardPrincipal = await system.GetAsync(ct);
-        if (prev is null)
+        var match = playbooks is null ? null : await playbooks.MatchIncidentAsync(inc, ct);
+        var sourceTime = Time(inc, "lastUpdateDateTime");
+        Guid incidentId;
+        UpsertOutcome outcome;
+        bool unlock = false;
+        await using (var conn = await db.OpenAsync(ct))
+        await using (var tx = await conn.BeginTransactionAsync(ct))
         {
-            var alerts = al.ValueKind == JsonValueKind.Array
-                ? string.Join("\n", al.EnumerateArray().Take(10).Select(a => $"- [{Str(a, "severity") ?? "?"}] {Str(a, "title") ?? Str(a, "id")} ({Str(a, "serviceSource") ?? "unknown source"})"))
-                : "";
-            var announced = await board.PostAsync(boardPrincipal, new PostInput("incidents",
-                $"**{severity.ToUpperInvariant()}** incident {graphId}: {Str(inc, "displayName")}\n\n{Summary(entities)}\n\n{alerts}"
-                + (safeWebUrl is not null ? $"\n\n[Open in Defender]({safeWebUrl})" : ""),
-                "incident", Json.Element(new { graph_id = graphId, severity, status, alert_count = alertCount, entities }), null, incidentId.ToString()), system: true, ct);
-            // First sight: attach the first matching playbook; its steps become claimable questions in this thread.
-            if (playbooks is not null) await playbooks.AttachAsync(incidentId, inc, announced.Id, ct);
-            return UpsertOutcome.Created;
+            // Serialize first sight as well as updates, including HTTP sync on another worker.
+            await using (var gate = new NpgsqlCommand("select pg_advisory_xact_lock(7340023, hashtext(@g))", conn, tx).With("g", graphId))
+                await gate.ExecuteNonQueryAsync(ct);
+            (string Severity, string Status, int AlertCount, string? Classification)? prev = null;
+            bool initialized = false;
+            await using (var pc = new NpgsqlCommand("select severity, status, alert_count, classification, updated_at_src, ingest_initialized from incidents where graph_id = @g", conn, tx).With("g", graphId))
+            await using (var r = await pc.ExecuteReaderAsync(ct))
+                if (await r.ReadAsync(ct))
+                {
+                    if (!repair && r.Get<DateTimeOffset?>("updated_at_src") is { } stored && (sourceTime is null || sourceTime < stored))
+                        return UpsertOutcome.Unchanged;
+                    initialized = r.GetBoolean(5);
+                    if (repair && initialized) return UpsertOutcome.Unchanged;
+                    prev = (r.GetString(0), r.GetString(1), r.GetInt32(2), r.Get<string>("classification"));
+                }
+            var safeWebUrl = Intel.J.SafeUrl(Str(inc, "incidentWebUrl"));
+            if (repair && prev is null) return UpsertOutcome.Unchanged; // retention removed the incident
+            if (repair)
+            {
+                await using var mark = new NpgsqlCommand("update incidents set ingest_initialized = true where graph_id = @g returning id", conn, tx)
+                    .With("g", graphId);
+                incidentId = (Guid)(await mark.ExecuteScalarAsync(ct))!;
+            }
+            else
+            {
+                await using (var up = new NpgsqlCommand("""
+                    insert into incidents (graph_id, display_name, severity, status, classification, determination, assigned_to,
+                                           alert_count, web_url, created_at_src, updated_at_src, data, last_synced_at, ingest_initialized)
+                    values (@g, @n, @sev, @st, @cl, @det, @as, @ac, @url, @cr, @upd, @data, now(), true)
+                    on conflict (graph_id) do update set
+                      display_name = excluded.display_name, severity = excluded.severity, status = excluded.status,
+                      classification = excluded.classification, determination = excluded.determination,
+                      assigned_to = excluded.assigned_to, alert_count = excluded.alert_count, web_url = excluded.web_url,
+                      updated_at_src = excluded.updated_at_src, data = excluded.data, last_synced_at = now(), ingest_initialized = true
+                    returning id
+                    """, conn, tx).With("g", graphId).With("n", Str(inc, "displayName") ?? graphId).With("sev", severity).With("st", status)
+                        .With("cl", classification).With("det", Str(inc, "determination")).With("as", Str(inc, "assignedTo"))
+                        .With("ac", alertCount).With("url", safeWebUrl)
+                        .With("cr", Time(inc, "createdDateTime")).With("upd", Time(inc, "lastUpdateDateTime")).WithJson("data", inc))
+                    incidentId = (Guid)(await up.ExecuteScalarAsync(ct))!;
+            }
+
+            var entities = Entities.Extract(inc);
+            Guid? root = null;
+            if (prev is not null)
+            {
+                await using var rc = new NpgsqlCommand("""
+                    select m.id from messages m join channels c on c.id = m.channel_id
+                    where m.incident_id = @i and m.type = 'incident' and m.parent_id is null and c.name = 'incidents'
+                    order by m.seq limit 1
+                    """, conn, tx).With("i", incidentId);
+                root = await rc.ExecuteScalarAsync(ct) as Guid?;
+            }
+            if (root is null)
+            {
+                var alerts = al.ValueKind == JsonValueKind.Array
+                    ? string.Join("\n", al.EnumerateArray().Take(10).Select(a => $"- [{Str(a, "severity") ?? "?"}] {Str(a, "title") ?? Str(a, "id")} ({Str(a, "serviceSource") ?? "unknown source"})"))
+                    : "";
+                root = await board.PostInTransactionAsync(conn, tx, boardPrincipal, new PostInput("incidents",
+                    $"**{severity.ToUpperInvariant()}** incident {graphId}: {Str(inc, "displayName")}\n\n{Summary(entities)}\n\n{alerts}"
+                    + (safeWebUrl is not null ? $"\n\n[Open in Defender]({safeWebUrl})" : ""),
+                    "incident", Json.Element(new { graph_id = graphId, severity, status, alert_count = alertCount, entities }), null, incidentId.ToString()), system: true, ct);
+            }
+            if (!initialized && match is not null)
+            {
+                await using var attach = new NpgsqlCommand("""
+                    insert into incident_playbooks (incident_id, playbook_id, root_message_id) values (@i, @p, @r)
+                    on conflict (incident_id) do nothing
+                    """, conn, tx).With("i", incidentId).With("p", match).With("r", root);
+                unlock = await attach.ExecuteNonQueryAsync(ct) == 1;
+            }
+            if (!initialized && prev is not null)
+            {
+                await using var link = new NpgsqlCommand("update incident_playbooks set root_message_id = @r where incident_id = @i and root_message_id is null", conn, tx)
+                    .With("r", root).With("i", incidentId);
+                await link.ExecuteNonQueryAsync(ct);
+            }
+            outcome = UpsertOutcome.Created;
+            if (prev is { } p)
+            {
+                var changes = new List<string>();
+                if (p.Severity != severity) changes.Add($"severity {p.Severity} → {severity}");
+                if (p.Status != status) changes.Add($"status {p.Status} → {status}");
+                if (p.AlertCount != alertCount) changes.Add($"alerts {p.AlertCount} → {alertCount}");
+                if (p.Classification != classification) changes.Add($"classification {p.Classification ?? "none"} → {classification ?? "none"}");
+                outcome = changes.Count > 0 ? UpsertOutcome.Updated : UpsertOutcome.Unchanged;
+                if (changes.Count > 0)
+                    await board.PostInTransactionAsync(conn, tx, boardPrincipal, new PostInput("incidents",
+                        $"Incident {graphId} updated in Defender: {string.Join("; ", changes)}", "status",
+                        Json.Element(new { state = "source_updated", changes, entities }), root, incidentId.ToString()), system: true, ct);
+            }
+            await tx.CommitAsync(ct);
         }
+        if (unlock) await playbooks!.UnlockAsync(incidentId, ct);
+        if (!repair && outcome != UpsertOutcome.Created && feedback is not null && status == "resolved" && classification is not null)
+            await feedback.RecordResolutionAsync(incidentId, classification, "sync",
+                sourceTime is { } changed && changed < DateTimeOffset.UtcNow ? changed : DateTimeOffset.UtcNow, ct);
+        return outcome;
+    }
 
-        // Overturn tracking: a resolved classification from Defender / Sentinel is compared with each agent's earlier verdict (once each).
-        if (feedback is not null && status == "resolved" && classification is not null)
-            // Judged against verdicts from before Defender / Sentinel last changed the incident (else before this sync).
-            await feedback.RecordResolutionAsync(incidentId, classification, "sync", Time(inc, "lastUpdateDateTime") is { } changed && changed < DateTimeOffset.UtcNow ? changed : DateTimeOffset.UtcNow, ct);
-
-        var changes = new List<string>();
-        var p = prev.Value;
-        if (p.Severity != severity) changes.Add($"severity {p.Severity} → {severity}");
-        if (p.Status != status) changes.Add($"status {p.Status} → {status}");
-        if (p.AlertCount != alertCount) changes.Add($"alerts {p.AlertCount} → {alertCount}");
-        if (p.Classification != classification) changes.Add($"classification {p.Classification ?? "none"} → {classification ?? "none"}");
-        if (changes.Count == 0) return UpsertOutcome.Unchanged;
-
-        Guid? root = null;
-        await using (var rc = db.Command("""
-            select m.id from messages m join channels c on c.id = m.channel_id
-            where m.incident_id = @i and m.type = 'incident' and m.parent_id is null and c.name = 'incidents'
-            order by m.seq asc limit 1
-            """).With("i", incidentId))
-            root = await rc.ExecuteScalarAsync(ct) as Guid?;
-        await board.PostAsync(boardPrincipal, new PostInput("incidents", $"Incident {graphId} updated in Defender: {string.Join("; ", changes)}",
-            "status", Json.Element(new { state = "source_updated", changes, entities }), root, incidentId.ToString()), system: true, ct);
-        return UpsertOutcome.Updated;
+    // Existing installations have no first-sight decision marker. Repair from stored evidence in bounded batches.
+    public async Task RepairFirstSightAsync(CancellationToken ct)
+    {
+        var batch = new List<JsonElement>();
+        await using (var cmd = db.Command("select data::text from incidents where not ingest_initialized and data->>'id' = graph_id order by id limit 25"))
+        await using (var reader = await cmd.ExecuteReaderAsync(ct))
+            while (await reader.ReadAsync(ct))
+            {
+                using var doc = JsonDocument.Parse(reader.GetString(0));
+                batch.Add(doc.RootElement.Clone());
+            }
+        foreach (var incident in batch) await ApplyAsync(incident, true, ct);
     }
 
     internal static string Summary(IncidentEntities e)

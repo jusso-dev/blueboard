@@ -42,6 +42,7 @@ internal static class A1
         public required Enrichment Enrich { get; init; }
         public required Authenticator Auth { get; init; }
         public required BoardApi Api { get; init; }
+        public required MsClient Client { get; init; }
         public required FakeMicrosoft Microsoft { get; init; }
         public required Blueboard.Api.Agents.AgentBudgets Budgets { get; init; }
         public required Blueboard.Api.Agents.AgentTrace Trace { get; init; }
@@ -79,7 +80,7 @@ internal static class A1
         var gifs = new GifService(new HttpClient(), t.Settings, use);
         var memory = new MemoryService(db, audit, board, use);
         var api = new BoardApi(ep, board, search, new Reporting(db), broker, enrich, ingest, hooks, db, policy, queries, runner, books, intel, audit, gifs, memory, new AttackViews(db, board, policy));
-        return new App { Db = db, Policy = policy, Limiter = limiter, Board = board, Broker = broker, Enrich = enrich, Auth = auth, Api = api, Hooks = hooks, Intel = intel, Gifs = gifs, Memory = memory, Playbooks = runner, Microsoft = fake,
+        return new App { Db = db, Policy = policy, Limiter = limiter, Board = board, Broker = broker, Enrich = enrich, Auth = auth, Api = api, Hooks = hooks, Intel = intel, Gifs = gifs, Memory = memory, Playbooks = runner, Microsoft = fake, Client = ms,
             Budgets = budgets, Trace = trace, Feedback = feedback, Observer = observer, Ingest = ingest };
     }
 
@@ -136,10 +137,15 @@ internal static class A1
     {
         private int _calls;
         public int Calls => _calls;
+        public string MachineStatus { get; set; } = "Succeeded";
+        public Guid OperationId { get; } = Guid.NewGuid();
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Interlocked.Increment(ref _calls);
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"schema":[],"results":[]}""", Encoding.UTF8, "application/json") });
+            var json = request.RequestUri!.AbsolutePath.StartsWith("/api/machine", StringComparison.Ordinal)
+                ? JsonSerializer.Serialize(new { id = OperationId, status = MachineStatus })
+                : """{"schema":[],"results":[]}""";
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") });
         }
     }
 

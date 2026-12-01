@@ -330,7 +330,7 @@ public static partial class IncidentGraph
             try { targets = def.TargetsOf(def.Validate(a.Params)); }
             catch (Exception ex) when (ex is Core.BoardException or InvalidOperationException or JsonException) { continue; }
             var keys = targets.All.ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var pending = ActionStatus.Open.Contains(a.Status) || (a.Status is "approved" or "running");
+            var pending = ActionStatus.Open.Contains(a.Status) || (a.Status is "approved" or "running" or "awaiting_provider");
             foreach (var n in b.Nodes.Where(n => n.Keys.Overlaps(keys)))
             {
                 if (pending) n.Pending.Add(a.Kind);

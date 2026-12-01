@@ -129,7 +129,8 @@ function Automatic({ a, canAct, target }: { a: Action; canAct: boolean; target: 
     }
   };
   const revert = revertWords(a.revert_state, a.revert_at);
-  const canRevert = a.status === "succeeded" && (a.revert_state == null || a.revert_state === "scheduled" || a.revert_state === "kept" || a.revert_state === "failed");
+  const canRevert = a.status === "succeeded" && !a.result?.dry_run &&
+    (a.kind !== "disable_user" || a.result?.previously_enabled === true) && (a.revert_state == null || a.revert_state === "scheduled" || a.revert_state === "kept" || a.revert_state === "failed");
   return (
     <article
       id={`action-${a.id}`}

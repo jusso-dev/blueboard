@@ -24,7 +24,7 @@
         "description": "One person approved more than the threshold number of brokered actions within 10 minutes. Could be rubber-stamping a flood of requests (prompt injection, compromised agent) or a compromised approver account.",
         "severity": "Medium",
         "enabled": true,
-        "query": "let threshold = 5;\nBlueboardAudit_CL\n| where Event == \"action.approved\"\n| summarize Approvals = count(), Actions = make_set(Subject, 50) by Actor, bin(TimeGenerated, 10m)\n| where Approvals > threshold",
+        "query": "let threshold = 5;\nBlueboardAudit_CL\n| where Event == \"action.approved\"\n| summarize arg_max(TimeGenerated, *) by AuditId\n| summarize Approvals = count(), Actions = make_set(Subject, 50) by Actor, bin(TimeGenerated, 10m)\n| where Approvals > threshold",
         "queryFrequency": "PT10M",
         "queryPeriod": "PT10M",
         "triggerOperator": "GreaterThan",

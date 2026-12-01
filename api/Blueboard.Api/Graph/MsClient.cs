@@ -111,13 +111,16 @@ public sealed partial class MsClient(HttpClient http, TokenCredential? credentia
         var uri = BuildUri(_origins, api, pathOrUrl);
         // Demo mode never asks Entra for a token: no Microsoft host is contacted and no token can reach the mock.
         var token = _origins.Mocked ? null : (await _cred.Value.GetTokenAsync(new TokenRequestContext([Scope(api)]), ct)).Token;
+        var retrySafe = method is null || method == HttpMethod.Get || method == HttpMethod.Head ||
+            (method == HttpMethod.Post && (api == MsApi.LogAnalytics && uri.AbsolutePath.EndsWith("/query", StringComparison.Ordinal)
+                || api == MsApi.Graph && uri.AbsolutePath == "/v1.0/security/runHuntingQuery"));
         for (var attempt = 0; ; attempt++)
         {
             using var req = new HttpRequestMessage(method ?? HttpMethod.Get, uri);
             if (token is not null) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             if (body is not null) req.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
             using var res = await http.SendAsync(req, ct);
-            if ((res.StatusCode == HttpStatusCode.TooManyRequests || (int)res.StatusCode >= 500) && attempt < 3)
+            if ((res.StatusCode == HttpStatusCode.TooManyRequests || retrySafe && (int)res.StatusCode >= 500) && attempt < 3)
             {
                 var wait = res.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(Math.Pow(2, attempt));
                 await Task.Delay(TimeSpan.FromSeconds(Math.Min(wait.TotalSeconds, 30)), ct);
@@ -128,6 +131,7 @@ public sealed partial class MsClient(HttpClient http, TokenCredential? credentia
             if (!res.IsSuccessStatusCode)
             {
                 var msg = json?.TryGetProperty("error", out var e) == true && e.TryGetProperty("message", out var m) ? m.GetString() : res.ReasonPhrase;
+                if (!retrySafe && (int)res.StatusCode >= 500) msg = $"outcome unknown; verify provider state before retrying. {msg}";
                 throw new BoardException($"{req.Method} {uri.AbsolutePath}: {(int)res.StatusCode} {msg}", 502) { UpstreamStatus = (int)res.StatusCode };
             }
             return json;

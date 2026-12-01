@@ -132,6 +132,11 @@ else
     case "$a" in
       create_detection_rule | disable_detection_rule)
         warn "$a with target sentinel also needs Microsoft Sentinel Contributor on the workspace (see docs/THREAT_INTEL.md)" ;;
+      isolate_device | release_device | run_av_scan | collect_investigation_package | restrict_app_execution | unrestrict_app_execution | stop_and_quarantine_file)
+        case "$done_perms" in *" $MDE_APP Machine.ReadWrite.All "*) ;; *)
+          done_perms="$done_perms$MDE_APP Machine.ReadWrite.All "
+          grant "$MDE_APP" Machine.ReadWrite.All ;;
+        esac ;;
       intune_*)
         case "$done_perms" in *" $GRAPH_APP DeviceManagementManagedDevices.Read.All "*) ;; *)
           done_perms="$done_perms$GRAPH_APP DeviceManagementManagedDevices.Read.All "

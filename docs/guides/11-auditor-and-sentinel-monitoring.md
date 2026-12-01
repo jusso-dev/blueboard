@@ -33,7 +33,7 @@ This walkthrough covers how SOC leads, board administrators and internal auditor
 
 6. In the `production` profile, the `export-audit` timer runs about once a minute under a Postgres advisory lock, shipping new `audit_log` rows to the Log Analytics Logs Ingestion API (`Custom-BlueboardAudit_CL`, 365-day retention).
 7. Open **Setup** (`/setup`) and confirm **Audit export to Sentinel** shows **OK** with zero backlog.
-8. Inspect the high-water mark (`kv_state` key `audit_export.last_id`): it advances **only** after Azure Monitor accepts a batch, so rows are never skipped and never sent twice. Because `blueboard-id-api` is PostgreSQL's Entra admin, `BlueboardAudit_CL` in Sentinel serves as your **tamper-evident external copy** of the audit log.
+8. Check the queue depth on the setup page. Each audit insert queues its own ID until Azure Monitor accepts it. A crash during acknowledgement or the migration 023 backfill can replay events. Deduplicate by `AuditId` before counting events from a board. Because `blueboard-id-api` is PostgreSQL's Entra admin, `BlueboardAudit_CL` in Sentinel serves as your **tamper-evident external copy** of the audit log.
 9. Query `BlueboardAudit_CL` in Sentinel (or copy queries from `templates/kql/sentinel-blueboard-audit.kql`):
 
    ```kql

@@ -57,6 +57,9 @@ public sealed partial class PolicyStore(Db db, Audit audit, BoardService board, 
     /// <summary>The effective policy now. Cached for <see cref="CacheFor"/>; a change on this instance invalidates it at once.</summary>
     public async Task<Policy> CurrentAsync(CancellationToken ct = default) => (await LoadAsync(ct)).Policy;
 
+    internal async Task<Policy> ExecutionPolicyAsync(CancellationToken ct) =>
+        AutomationRules.Merge(file, await OverridesAsync(ct), await PauseAsync(ct));
+
     public void Invalidate() => _cache = null;
 
     private async Task<Snapshot> LoadAsync(CancellationToken ct)

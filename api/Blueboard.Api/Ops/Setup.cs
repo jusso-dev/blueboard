@@ -233,6 +233,11 @@ public sealed class Setup(Db db, Settings settings, Policy policy, MsClient ms, 
                 ? $"Granted: {perm.Name} ({perm.ApiName}) for {string.Join(", ", group)}"
                 : $"Not granted: brokered actions will fail: {perm.Name} ({perm.ApiName}) for {string.Join(", ", group)}");
         }
+        if (kinds.Any(k => Catalog.Get(k).TracksMachineAction) && !roles[MsApi.Defender].Contains("Machine.ReadWrite.All"))
+        {
+            missing.Add("Machine.ReadWrite.All");
+            lines.Add("Machine.ReadWrite.All is required to confirm Defender machine-action outcomes.");
+        }
         if (notifier.Sinks().Any(s => s.Sink == "mail"))
         {
             var has = roles[MsApi.Graph].Contains(Permissions.MailSend.Name);
@@ -417,7 +422,7 @@ public sealed class Setup(Db db, Settings settings, Policy policy, MsClient ms, 
         try
         {
             var mark = await new KvState(db).GetAsync<AuditExporter.Mark>(KvState.AuditExportMark, ct);
-            await using var cmd = db.Command("select count(*) from audit_log where id > @m").With("m", mark?.LastId ?? 0);
+            await using var cmd = db.Command("select count(*) from audit_export_pending");
             var behind = Convert.ToInt64(await cmd.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
             if (mark?.Error is { } e && (mark.SentAt is null || mark.ErrorAt > mark.SentAt))
                 return new("audit_export", name, CheckStatus.Failed, $"Last export failed {Ago(mark.ErrorAt!.Value)}: {e}. {behind} row(s) waiting.",

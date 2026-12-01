@@ -20,17 +20,20 @@ public sealed class PlaybookRunner(Db db, BoardService board, SystemPrincipal sy
     /// Called by ingest when an incident is first seen. Returns the attached playbook id, or null. With the policy store
     /// wired, the admin-editable trigger rules decide (file triggers from each playbook's match, plus custom ones).
     /// </summary>
+    public async Task<string?> MatchIncidentAsync(JsonElement incident, CancellationToken ct) =>
+        triggers is null ? playbooks.Match(incident)?.Id : await triggers.MatchPlaybookAsync(incident, ct);
+
     public async Task<string?> AttachAsync(Guid incidentId, JsonElement incident, Guid? rootMessageId, CancellationToken ct = default)
     {
-        var pb = triggers is null ? playbooks.Match(incident) : await triggers.MatchPlaybookAsync(incident, ct) is { } id ? playbooks.Get(id) : null;
+        var pb = await MatchIncidentAsync(incident, ct);
         if (pb is null) return null;
         await using (var cmd = db.Command("""
             insert into incident_playbooks (incident_id, playbook_id, root_message_id) values (@i, @p, @r)
             on conflict (incident_id) do nothing returning incident_id
-            """).With("i", incidentId).With("p", pb.Id).With("r", rootMessageId))
+            """).With("i", incidentId).With("p", pb).With("r", rootMessageId))
             if (await cmd.ExecuteScalarAsync(ct) is null) return null;
         await UnlockAsync(incidentId, ct);
-        return pb.Id;
+        return pb;
     }
 
     /// <summary>Manually attach a playbook to an incident that doesn't have one yet (analyst or agent via MCP/REST).</summary>

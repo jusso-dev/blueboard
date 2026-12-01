@@ -24,7 +24,7 @@
         "description": "The board could not deliver approval notifications, so pending containment may sit unseen.",
         "severity": "Medium",
         "enabled": true,
-        "query": "BlueboardAudit_CL\n| where Event == \"notify.failed\"\n| summarize Failures = count(), Sinks = make_set(tostring(Detail.sink)) by bin(TimeGenerated, 15m)\n| where Failures >= 3",
+        "query": "BlueboardAudit_CL\n| where Event == \"notify.failed\"\n| summarize arg_max(TimeGenerated, *) by AuditId\n| summarize Failures = count(), Sinks = make_set(tostring(Detail.sink)) by bin(TimeGenerated, 15m)\n| where Failures >= 3",
         "queryFrequency": "PT15M",
         "queryPeriod": "PT15M",
         "triggerOperator": "GreaterThan",

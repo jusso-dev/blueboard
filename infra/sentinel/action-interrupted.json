@@ -24,7 +24,7 @@
         "description": "A brokered write was running when the board stopped, so it may or may not have reached Defender or Entra. Check the Defender Action center and the target before requesting it again.",
         "severity": "High",
         "enabled": true,
-        "query": "BlueboardAudit_CL\n| where Event == \"action.interrupted\"\n| project TimeGenerated, ActionId = Subject",
+        "query": "BlueboardAudit_CL\n| where Event == \"action.interrupted\"\n| summarize arg_max(TimeGenerated, *) by AuditId\n| project TimeGenerated, ActionId = Subject",
         "queryFrequency": "PT5M",
         "queryPeriod": "PT5M",
         "triggerOperator": "GreaterThan",

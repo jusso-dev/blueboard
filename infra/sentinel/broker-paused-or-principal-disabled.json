@@ -24,7 +24,7 @@
         "description": "An admin paused the broker or disabled a principal on the board. Usually incident response for the board itself; confirm it was planned.",
         "severity": "Informational",
         "enabled": true,
-        "query": "BlueboardAudit_CL\n| where Event in (\"broker.paused\", \"broker.resumed\", \"principal.disabled\", \"principal.enabled\")\n| project TimeGenerated, Actor, Event, Subject, Reason = tostring(Detail.reason)",
+        "query": "BlueboardAudit_CL\n| where Event in (\"broker.paused\", \"broker.resumed\", \"principal.disabled\", \"principal.enabled\")\n| summarize arg_max(TimeGenerated, *) by AuditId\n| project TimeGenerated, Actor, Event, Subject, Reason = tostring(Detail.reason)",
         "queryFrequency": "PT5M",
         "queryPeriod": "PT5M",
         "triggerOperator": "GreaterThan",

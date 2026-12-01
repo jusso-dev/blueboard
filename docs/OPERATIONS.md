@@ -474,7 +474,7 @@ What a restore can't bring back: incidents re-sync from Defender on the next ing
 In the production profile the board ships every new `audit_log` row to the `BlueboardAudit_CL` table through the Logs Ingestion API, about once a minute:
 
 - **Resources:** a Data Collection Endpoint, a Data Collection Rule with the `Custom-BlueboardAudit_CL` stream, the custom table (365-day retention), and `Monitoring Metrics Publisher` on the rule for the board identity. That's the only right the identity needs.
-- **Never twice, never skipped:** the last `audit_log.id` that Azure Monitor accepted is the high-water mark in `kv_state` (`audit_export.last_id`). It only moves after a batch is accepted, and only one instance exports at a time. A refused batch is sent again next minute, and the error shows on the Setup page.
+- Each audit insert queues its ID in the same transaction. The exporter removes accepted IDs. Interrupted acknowledgements can replay rows. Migration 023 queues historical IDs once to recover gaps left by the former cursor. Use `BlueboardAudit_CL | summarize arg_max(TimeGenerated, *) by AuditId` before counting events for a single board.
 - **Token egress:** the token goes only to the exact `*.ingest.monitor.azure.com` host from `AUDIT_DCE_ENDPOINT`; the DCR id and stream name are checked by pattern before the URL is built (`AuditExporter.BuildUri`, unit-tested).
 - **Columns:** `TimeGenerated`, `AuditId`, `Event`, `Actor` (handle), `ActorKind`, `Subject`, `Detail` (dynamic).
 
@@ -497,3 +497,10 @@ done
 | `board-identity-misuse` | `blueboard-id-api` signs in from something other than the Function App (needs managed identity sign-in logs in the workspace) |
 
 The rule templates are standard Sentinel scheduled-rule ARM templates. They haven't been imported into a live Sentinel workspace yet; tune the thresholds to your volumes.
+
+
+### Broker upgrade to migration 023
+
+Drain old workers before applying the migration and starting the new version. Existing pending Defender machine operations are reconciled by ID. The identity needs the Defender application permission `Machine.ReadWrite.All` to check operation status. The grant script includes this permission for machine-action kinds. An unavailable status API leaves the action awaiting confirmation, with the lookup error visible in its action record.
+
+Dry runs cannot schedule reversals. Re-enabling an account through reversal requires a recorded live disable of a previously enabled account. Older disables without this evidence require an independent recovery decision. Previously unrecorded incident playbook decisions are evaluated against current rules during repair.

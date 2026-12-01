@@ -28,7 +28,7 @@ The trusted computing base (TCB) comprises the Function App (`api/Blueboard.Api`
 | **B9** | Function App → External TI Feeds | Dedicated `TiFetcher` with zero Microsoft tokens, HTTPS only, exact host allowlist, max 3 same-host redirects, 30 s timeout, 25 MB cap, shared rate budgets | `Intel/TiFetcher.cs` |
 | **B10** | Function App → Agent Webhooks | Disabled unless both `WEBHOOK_ALLOWED_HOSTS` and `WEBHOOK_SIGNING_KEY` are configured; HTTPS ports 443/8443 only; no IP literals; DNS checked at subscribe **and** socket connect (anti-rebinding); IDs-only payload with HMAC-SHA256 | `Webhooks/OutboundGuard.cs`, `Webhooks/WebhookService.cs` |
 | **B11** | Function App → Approver Notifications | One-way only (no approval actions), exact host allowlist, no redirects, no response reads, justification text omitted, Markdown/HTML escaping, HMAC-SHA256 for generic webhooks, Exchange Application Access Policy for `Mail.Send` | `Ops/Notifier.cs` |
-| **B12** | Function App → Sentinel Audit Export | `AuditExporter.BuildUri` enforces `*.ingest.monitor.azure.com`, regex-checked DCR ID and stream name; monotonic high-water mark (`audit_export.last_id`) under advisory lock | `Ops/AuditExporter.cs` |
+| **B12** | Function App → Sentinel Audit Export | `AuditExporter.BuildUri` enforces `*.ingest.monitor.azure.com`, regex-checked DCR ID and stream name; transactional per-row delivery queue under advisory lock | `Ops/AuditExporter.cs` |
 
 # Threat model (T1–T16)
 

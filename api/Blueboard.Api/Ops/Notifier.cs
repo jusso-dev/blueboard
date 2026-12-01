@@ -170,7 +170,7 @@ public sealed partial class Notifier(HttpClient http, Db db, Audit audit, MsClie
               union all
               -- Destructive actions that ran with no person, under an admin automation rule: approvers hear about each one.
               select id, 'auto_executed' from actions
-               where auto_rule is not null and status in ('approved', 'running', 'succeeded', 'failed') and created_at > now() - interval '1 day'
+               where auto_rule is not null and status in ('approved', 'running', 'awaiting_provider', 'succeeded', 'failed') and created_at > now() - interval '1 day'
               union all
               select id, 'revert_failed' from actions
                where revert_state = 'failed' and updated_at > now() - interval '1 day'

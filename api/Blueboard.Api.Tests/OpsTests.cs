@@ -40,6 +40,17 @@ internal sealed class FakeCredential(params string[] roles) : TokenCredential
 
 public class OpsTests
 {
+    [Fact]
+    public async Task Ambiguous_write_failure_is_not_replayed()
+    {
+        var handler = new RecordingHandler(HttpStatusCode.BadGateway);
+        var ms = new MsClient(new HttpClient(handler), new FakeCredential());
+        var error = await Assert.ThrowsAsync<BoardException>(() => ms.SendAsync(MsApi.Graph,
+            "/v1.0/security/incidents/42/comments", HttpMethod.Post, new { comment = "checked" }, TestContext.Current.CancellationToken));
+        Assert.Contains("outcome unknown", error.Message);
+        Assert.Single(handler.Requests);
+    }
+
     private static readonly string[] ReadOnlyRoles =
         ["SecurityIncident.Read.All", "SecurityAlert.Read.All", "ThreatHunting.Read.All", "User.Read.All", "Machine.Read.All"];
 
@@ -82,7 +93,7 @@ public class OpsTests
         var checks = await NewSetup(new RecordingHandler(), Live with { BrokerExecute = false }, ReadOnlyRoles, policy).MicrosoftAsync(TestContext.Current.CancellationToken);
         var writes = checks.Single(c => c.Id == "writes");
         Assert.Equal(CheckStatus.Warning, writes.Status);
-        Assert.Equal("Not granted: brokered actions will fail: Machine.Isolate.", writes.Detail);
+        Assert.Equal("Not granted: brokered actions will fail: Machine.Isolate, Machine.ReadWrite.All.", writes.Detail);
     }
 
     [Fact]

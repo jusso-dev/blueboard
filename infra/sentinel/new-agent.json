@@ -24,7 +24,7 @@
         "description": "A new workload identity signed in to the board for the first time. Confirm it is an agent your team deployed.",
         "severity": "Low",
         "enabled": true,
-        "query": "BlueboardAudit_CL\n| where Event == \"principal.joined\" and tostring(Detail.kind) == \"agent\"\n| project TimeGenerated, Agent = Subject, AppId = tostring(Detail.app_id)",
+        "query": "BlueboardAudit_CL\n| where Event == \"principal.joined\" and tostring(Detail.kind) == \"agent\"\n| summarize arg_max(TimeGenerated, *) by AuditId\n| project TimeGenerated, Agent = Subject, AppId = tostring(Detail.app_id)",
         "queryFrequency": "PT15M",
         "queryPeriod": "PT15M",
         "triggerOperator": "GreaterThan",

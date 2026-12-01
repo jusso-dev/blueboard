@@ -37,7 +37,7 @@ public sealed class AutomationTests(TestBoard t) : IClassFixture<TestBoard>
     }
 
     /// <summary>A clean slate: no open actions, no automatic runs counted, no overrides, no pause, no verdicts.</summary>
-    private async Task<(A1.App App, PolicyStore Store, Broker Broker)> Fresh(Policy file)
+    private async Task<(A1.App App, PolicyStore Store, Broker Broker)> Fresh(Policy file, bool live = false)
     {
         await Sql("update actions set status = 'denied' where status = any(@s)", ("s", ActionStatus.Open));
         await Sql("update actions set auto_rule = null, revert_state = null where auto_rule is not null or revert_state is not null");
@@ -48,7 +48,7 @@ public sealed class AutomationTests(TestBoard t) : IClassFixture<TestBoard>
         await Sql("delete from messages where type = 'verdict'");
         var app = A1.Build(t, file);
         var store = new PolicyStore(app.Db, t.Audit, app.Board, t.System, file, Blueboard.Api.Board.PlaybookSet.Empty);
-        var broker = new Broker(app.Db, t.Audit, app.Board, t.Ms, t.Settings, file, t.System, null, store);
+        var broker = new Broker(app.Db, t.Audit, app.Board, app.Client, t.Settings with { BrokerExecute = live }, file, t.System, null, store);
         return (app, store, broker);
     }
 
@@ -168,17 +168,21 @@ public sealed class AutomationTests(TestBoard t) : IClassFixture<TestBoard>
     // ── conditional auto, caps, corroboration ──────────────────────────────────────────────────
 
     [DbFact]
-    public async Task Corroborated_request_auto_executes_as_a_dry_run_and_schedules_a_revert()
+    public async Task Dry_run_cannot_schedule_or_file_a_live_revert()
     {
         Assert.False(t.Settings.BrokerExecute);
-        var (_, _, broker) = await Fresh(File());
+        var (app, _, broker) = await Fresh(File());
         await Verdict("analyst");
         var a = await broker.RequestAsync(await t.As("agent"), A1.Isolate(), Ct);
         Assert.Equal("succeeded", a.Status);
         Assert.Equal("isolate_device@file", a.AutoRule);
         Assert.Null(a.DecidedBy);
         Assert.True(a.Result!.Value.GetProperty("dry_run").GetBoolean()); // BROKER_EXECUTE=false: nothing reached Defender
-        Assert.Equal("scheduled", a.RevertState);
+        Assert.Null(a.RevertState);
+        var live = new Broker(t.Db, t.Audit, t.Board, app.Client, t.Settings with { BrokerExecute = true }, File(), t.System);
+        var attempted = await live.RevertOpAsync(await t.As("analyst"), a.Id, new("now"), Ct);
+        Assert.Null(attempted.RevertActionId);
+        Assert.Equal(0, app.Microsoft.Calls);
         Assert.Equal(60, a.RevertAfterMinutes);
         Assert.Equal(1, await t.ScalarAsync("select count(*) from audit_log where event = 'action.auto_approved' and subject = @id", ("id", a.Id.ToString())));
     }
@@ -268,10 +272,53 @@ public sealed class AutomationTests(TestBoard t) : IClassFixture<TestBoard>
 
     // ── revert ─────────────────────────────────────────────────────────────────────────────────
 
+    [DbTheory]
+    [InlineData("Succeeded", "succeeded", "scheduled")]
+    [InlineData("Failed", "failed", null)]
+    public async Task Reconcile_pending_machine_action_before_announcing_or_scheduling(string providerStatus, string expectedStatus, string? expectedRevert)
+    {
+        var (app, _, broker) = await Fresh(File(), live: true);
+        app.Microsoft.MachineStatus = "Pending";
+        await Verdict("analyst");
+        var a = await broker.RequestAsync(await t.As("agent"), A1.Isolate(), Ct);
+        Assert.Equal("awaiting_provider", a.Status);
+        Assert.Null(a.RevertAt);
+        Assert.Equal(0, await t.ScalarAsync("select count(*) from messages where parent_id = @id and type = 'action_result'", ("id", a.RequestMessageId)));
+        app.Microsoft.MachineStatus = providerStatus;
+        await broker.ReconcileMachineActionsAsync(Ct);
+        await broker.ReconcileMachineActionsAsync(Ct);
+        var done = (await broker.GetAsync(a.Id, Ct))!;
+        Assert.Equal(expectedStatus, done.Status);
+        Assert.Equal(expectedRevert, done.RevertState);
+        Assert.Equal(2, app.Microsoft.Calls);
+        Assert.Equal(1, await t.ScalarAsync("select count(*) from messages where parent_id = @id and type = 'action_result'", ("id", a.RequestMessageId)));
+    }
+
+    [DbFact]
+    public async Task Held_action_requires_the_new_second_vote_after_policy_tightens()
+    {
+        var (_, store, broker) = await Fresh(File());
+        var admin = await t.As("analyst");
+        await broker.SetPauseAsync(admin, true, "pause for investigation", Ct);
+        try
+        {
+            var a = await broker.RequestAsync(await t.As("agent"), A1.Isolate(), Ct);
+            await broker.DecideAsync(admin, a.Id, "approve", null, Ct);
+            await store.ChangeKindAsync(admin, "isolate_device", Mode("two_approvers"), Ct);
+            await broker.SetPauseAsync(admin, false, "investigation finished", Ct);
+            var waiting = await broker.RunNowAsync(admin, a.Id, Ct);
+            Assert.Equal("approved_once", waiting.Status);
+            Assert.Equal(["analyst"], waiting.Approvals!);
+            Assert.Equal(2, waiting.ApprovalsRequired);
+            Assert.Equal("succeeded", (await broker.DecideAsync(await t.As("analyst2"), a.Id, "approve", null, Ct)).Status);
+        }
+        finally { await broker.SetPauseAsync(admin, false, "restore after test", Ct); }
+    }
+
     [DbFact]
     public async Task Due_revert_files_the_reverse_action_as_the_board_and_runs_it()
     {
-        var (_, _, broker) = await Fresh(File());
+        var (_, _, broker) = await Fresh(File(), live: true);
         await Verdict("analyst");
         var a = await broker.RequestAsync(await t.As("agent"), A1.Isolate(), Ct);
         await Sql("update actions set revert_at = now() - interval '1 second' where id = @id", ("id", a.Id));
@@ -289,7 +336,7 @@ public sealed class AutomationTests(TestBoard t) : IClassFixture<TestBoard>
     [DbFact]
     public async Task Keep_cancels_the_revert_and_agents_cannot()
     {
-        var (_, _, broker) = await Fresh(File());
+        var (_, _, broker) = await Fresh(File(), live: true);
         await Verdict("analyst");
         var a = await broker.RequestAsync(await t.As("agent"), A1.Isolate(), Ct);
         Assert.Equal(403, (await Assert.ThrowsAsync<BoardException>(() => broker.RevertOpAsync(t.As("agent").Result, a.Id, new("keep"), Ct))).Status);
@@ -303,7 +350,7 @@ public sealed class AutomationTests(TestBoard t) : IClassFixture<TestBoard>
     [DbFact]
     public async Task Revert_now_runs_the_reverse_action_approved_by_that_person()
     {
-        var (_, _, broker) = await Fresh(File());
+        var (_, _, broker) = await Fresh(File(), live: true);
         await Verdict("analyst");
         var a = await broker.RequestAsync(await t.As("agent"), A1.Isolate(), Ct);
         var after = await broker.RevertOpAsync(await t.As("analyst2"), a.Id, new("now"), Ct);
@@ -315,7 +362,7 @@ public sealed class AutomationTests(TestBoard t) : IClassFixture<TestBoard>
     [DbFact]
     public async Task Revert_is_policy_rechecked_and_a_rejection_is_reported()
     {
-        var (_, _, broker) = await Fresh(File());
+        var (_, _, broker) = await Fresh(File(), live: true);
         await Verdict("analyst");
         var a = await broker.RequestAsync(await t.As("agent"), A1.Isolate(), Ct);
         // release_device disabled after the isolation ran: the revert can't run and the requester hears about it.
@@ -331,13 +378,13 @@ public sealed class AutomationTests(TestBoard t) : IClassFixture<TestBoard>
     /// <summary>Run isolate_device under its rule, with release_device made stricter after it ran.</summary>
     private async Task<(ActionRow Original, Broker Broker)> IsolatedThenTightened(Func<Policy, Policy> tighten)
     {
-        var (_, _, broker) = await Fresh(File());
+        var (app, _, broker) = await Fresh(File(), live: true);
         await Verdict("analyst");
         var a = await broker.RequestAsync(await t.As("agent"), A1.Isolate(), Ct);
         Assert.Equal("scheduled", a.RevertState);
         var strict = tighten(File());
         var store2 = new PolicyStore(t.Db, t.Audit, t.Board, t.System, strict, Blueboard.Api.Board.PlaybookSet.Empty);
-        return (a, new Broker(t.Db, t.Audit, t.Board, t.Ms, t.Settings, strict, t.System, null, store2));
+        return (a, new Broker(t.Db, t.Audit, t.Board, app.Client, t.Settings with { BrokerExecute = true }, strict, t.System, null, store2));
     }
 
     [DbFact]
@@ -400,7 +447,7 @@ public sealed class AutomationTests(TestBoard t) : IClassFixture<TestBoard>
     [DbFact]
     public async Task Failed_or_interrupted_reverts_and_orphaned_claims_are_settled_and_reported()
     {
-        var (_, _, broker) = await Fresh(File());
+        var (_, _, broker) = await Fresh(File(), live: true);
         await Verdict("analyst");
         // A reverse action that failed (or was interrupted) while the original still says reverting.
         var a = await broker.RequestAsync(await t.As("agent"), A1.Isolate(), Ct);
@@ -411,7 +458,7 @@ public sealed class AutomationTests(TestBoard t) : IClassFixture<TestBoard>
         Assert.Equal("failed", (await broker.GetAsync(a.Id, Ct))!.RevertState);
 
         // A running reverse action interrupted by a crash: recovery settles the original too.
-        await Fresh(File());
+        await Fresh(File(), live: true);
         await Verdict("analyst");
         var b = await broker.RequestAsync(await t.As("agent"), A1.Isolate(), Ct);
         var bNow = await broker.RevertOpAsync(await t.As("analyst2"), b.Id, new("now"), Ct);
@@ -421,7 +468,7 @@ public sealed class AutomationTests(TestBoard t) : IClassFixture<TestBoard>
         Assert.Equal("failed", (await broker.GetAsync(b.Id, Ct))!.RevertState);
 
         // Claimed for reverting but never filed: after 10 minutes it is marked failed so a person can act.
-        await Fresh(File());
+        await Fresh(File(), live: true);
         await Verdict("analyst");
         var c = await broker.RequestAsync(await t.As("agent"), A1.Isolate(), Ct);
         await Sql("update actions set revert_state = 'reverting', updated_at = now() - interval '11 minutes' where id = @id", ("id", c.Id));
@@ -435,7 +482,7 @@ public sealed class AutomationTests(TestBoard t) : IClassFixture<TestBoard>
     [DbFact]
     public async Task Revert_after_minutes_is_refused_for_irreversible_kinds()
     {
-        var (_, _, broker) = await Fresh(File());
+        var (_, _, broker) = await Fresh(File(), live: true);
         var req = new ActionRequest("revoke_sessions", A1.El(new { user = "ana@contoso.com" }), "Token theft from ana's session on ws-042; revoke sessions.",
             TestBoard.IncidentGraphId, RevertAfterMinutes: 30);
         Assert.Contains("has no automatic revert", (await Assert.ThrowsAsync<BoardException>(() => broker.RequestAsync(t.As("agent").Result, req, Ct))).Message);

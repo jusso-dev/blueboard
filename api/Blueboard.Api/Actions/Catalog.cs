@@ -33,7 +33,8 @@ public sealed record ActionDef(
     Func<Connectors.ConnectorHub, JsonObject, string, CancellationToken, Task<object?>>? RunConnector = null,
     // Looks up facts policy and Prepare need beyond the params: device aliases (Intune ↔ MDE ↔ name), the back-test a
     // rule is bound to, the rule a disable refers to. Run before every policy check (Resolvers.cs).
-    Func<ResolveContext, JsonObject, CancellationToken, Task<ActionFacts>>? Resolve = null);
+    Func<ResolveContext, JsonObject, CancellationToken, Task<ActionFacts>>? Resolve = null,
+    bool TracksMachineAction = false);
 
 /// <summary>
 /// Every write the board can make in Defender, Entra, Sentinel and Intune. Agents only request these; the broker
@@ -102,42 +103,42 @@ public static partial class Catalog
             p => new JsonObject { ["machine_id"] = Req(p, "machine_id", MdeId(), "MDE machine id (40 hex chars)"), ["isolation_type"] = Enum(p, "isolation_type", ["Full", "Selective"], "Full") },
             p => new Targets([], [S(p, "machine_id")], []),
             p => $"{S(p, "isolation_type")} network isolation of MDE device {S(p, "machine_id")}",
-            (ms, p, c, ct) => Send(ms, MsApi.Defender, $"/api/machines/{S(p, "machine_id")}/isolate", HttpMethod.Post, new { Comment = Comment(c), IsolationType = S(p, "isolation_type") }, ct)),
+            (ms, p, c, ct) => Send(ms, MsApi.Defender, $"/api/machines/{S(p, "machine_id")}/isolate", HttpMethod.Post, new { Comment = Comment(c), IsolationType = S(p, "isolation_type") }, ct), TracksMachineAction: true),
 
         new("release_device", "Release device from isolation (MDE)", "recover", true,
             Schema(new { machine_id = MachineIdProp }, ["machine_id"]),
             p => new JsonObject { ["machine_id"] = Req(p, "machine_id", MdeId(), "MDE machine id (40 hex chars)") },
             p => new Targets([], [S(p, "machine_id")], []),
             p => $"Release MDE device {S(p, "machine_id")} from isolation",
-            (ms, p, c, ct) => Send(ms, MsApi.Defender, $"/api/machines/{S(p, "machine_id")}/unisolate", HttpMethod.Post, new { Comment = Comment(c) }, ct)),
+            (ms, p, c, ct) => Send(ms, MsApi.Defender, $"/api/machines/{S(p, "machine_id")}/unisolate", HttpMethod.Post, new { Comment = Comment(c) }, ct), TracksMachineAction: true),
 
         new("run_av_scan", "Run antivirus scan (MDE)", "eradicate", false,
             Schema(new { machine_id = MachineIdProp, scan_type = new { type = "string", @enum = new[] { "Quick", "Full" }, @default = "Quick" } }, ["machine_id"]),
             p => new JsonObject { ["machine_id"] = Req(p, "machine_id", MdeId(), "MDE machine id (40 hex chars)"), ["scan_type"] = Enum(p, "scan_type", ["Quick", "Full"], "Quick") },
             p => new Targets([], [S(p, "machine_id")], []),
             p => $"{S(p, "scan_type")} Defender AV scan on {S(p, "machine_id")}",
-            (ms, p, c, ct) => Send(ms, MsApi.Defender, $"/api/machines/{S(p, "machine_id")}/runAntiVirusScan", HttpMethod.Post, new { Comment = Comment(c), ScanType = S(p, "scan_type") }, ct)),
+            (ms, p, c, ct) => Send(ms, MsApi.Defender, $"/api/machines/{S(p, "machine_id")}/runAntiVirusScan", HttpMethod.Post, new { Comment = Comment(c), ScanType = S(p, "scan_type") }, ct), TracksMachineAction: true),
 
         new("collect_investigation_package", "Collect investigation package (MDE)", "contain", false,
             Schema(new { machine_id = MachineIdProp }, ["machine_id"]),
             p => new JsonObject { ["machine_id"] = Req(p, "machine_id", MdeId(), "MDE machine id (40 hex chars)") },
             p => new Targets([], [S(p, "machine_id")], []),
             p => $"Collect forensic investigation package from {S(p, "machine_id")}",
-            (ms, p, c, ct) => Send(ms, MsApi.Defender, $"/api/machines/{S(p, "machine_id")}/collectInvestigationPackage", HttpMethod.Post, new { Comment = Comment(c) }, ct)),
+            (ms, p, c, ct) => Send(ms, MsApi.Defender, $"/api/machines/{S(p, "machine_id")}/collectInvestigationPackage", HttpMethod.Post, new { Comment = Comment(c) }, ct), TracksMachineAction: true),
 
         new("restrict_app_execution", "Restrict app execution to Microsoft-signed binaries (MDE)", "contain", true,
             Schema(new { machine_id = MachineIdProp }, ["machine_id"]),
             p => new JsonObject { ["machine_id"] = Req(p, "machine_id", MdeId(), "MDE machine id (40 hex chars)") },
             p => new Targets([], [S(p, "machine_id")], []),
             p => $"Restrict code execution to Microsoft-signed binaries on MDE device {S(p, "machine_id")}",
-            (ms, p, c, ct) => Send(ms, MsApi.Defender, $"/api/machines/{S(p, "machine_id")}/restrictCodeExecution", HttpMethod.Post, new { Comment = Comment(c) }, ct)),
+            (ms, p, c, ct) => Send(ms, MsApi.Defender, $"/api/machines/{S(p, "machine_id")}/restrictCodeExecution", HttpMethod.Post, new { Comment = Comment(c) }, ct), TracksMachineAction: true),
 
         new("unrestrict_app_execution", "Remove app execution restriction (MDE)", "recover", true,
             Schema(new { machine_id = MachineIdProp }, ["machine_id"]),
             p => new JsonObject { ["machine_id"] = Req(p, "machine_id", MdeId(), "MDE machine id (40 hex chars)") },
             p => new Targets([], [S(p, "machine_id")], []),
             p => $"Remove code execution restriction on MDE device {S(p, "machine_id")}",
-            (ms, p, c, ct) => Send(ms, MsApi.Defender, $"/api/machines/{S(p, "machine_id")}/unrestrictCodeExecution", HttpMethod.Post, new { Comment = Comment(c) }, ct)),
+            (ms, p, c, ct) => Send(ms, MsApi.Defender, $"/api/machines/{S(p, "machine_id")}/unrestrictCodeExecution", HttpMethod.Post, new { Comment = Comment(c) }, ct), TracksMachineAction: true),
 
         new("stop_and_quarantine_file", "Stop process and quarantine file (MDE)", "eradicate", true,
             Schema(new
@@ -152,7 +153,7 @@ public static partial class Catalog
             },
             p => new Targets([], [S(p, "machine_id")], [S(p, "sha1")]),
             p => $"Stop and quarantine SHA-1 {S(p, "sha1")} on MDE device {S(p, "machine_id")}",
-            (ms, p, c, ct) => Send(ms, MsApi.Defender, $"/api/machines/{S(p, "machine_id")}/StopAndQuarantineFile", HttpMethod.Post, new { Comment = Comment(c), Sha1 = S(p, "sha1") }, ct)),
+            (ms, p, c, ct) => Send(ms, MsApi.Defender, $"/api/machines/{S(p, "machine_id")}/StopAndQuarantineFile", HttpMethod.Post, new { Comment = Comment(c), Sha1 = S(p, "sha1") }, ct), TracksMachineAction: true),
 
         new("tag_device", "Add or remove device tag (MDE)", "contain", false,
             Schema(new
@@ -176,7 +177,18 @@ public static partial class Catalog
             p => new JsonObject { ["user"] = Req(p, "user", UserRef(), "Entra user object id or UPN", 200) },
             p => new Targets([S(p, "user")], [], []),
             p => $"Disable Entra ID account {S(p, "user")}",
-            (ms, p, _, ct) => Send(ms, MsApi.Graph, $"/v1.0/users/{Enc(S(p, "user"))}", HttpMethod.Patch, new { accountEnabled = false }, ct)),
+            async (ms, p, _, ct) =>
+            {
+                var path = $"/v1.0/users/{Enc(S(p, "user"))}";
+                var prior = await ms.SendAsync(MsApi.Graph, path + "?$select=id,accountEnabled", ct: ct);
+                if (prior is not { } user || !user.TryGetProperty("accountEnabled", out var enabled)
+                    || enabled.ValueKind is not (JsonValueKind.True or JsonValueKind.False)
+                    || !user.TryGetProperty("id", out var objectId) || !Guid.TryParse(objectId.GetString(), out var target))
+                    throw new BoardException("could not establish the account state before disabling it");
+                if (enabled.GetBoolean())
+                    await ms.SendAsync(MsApi.Graph, $"/v1.0/users/{target}", HttpMethod.Patch, new { accountEnabled = false }, ct);
+                return new { previously_enabled = enabled.GetBoolean(), user_id = target };
+            }),
 
         new("enable_user", "Re-enable user account (Entra ID)", "recover", true,
             Schema(new { user = UserProp }, ["user"]),

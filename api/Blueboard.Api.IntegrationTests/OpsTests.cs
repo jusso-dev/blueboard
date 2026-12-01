@@ -300,6 +300,18 @@ public sealed class OpsTests(TestBoard t) : IClassFixture<TestBoard>
         Assert.All(rx.Got, g => Assert.Equal("bb-dce.australiaeast-1.ingest.monitor.azure.com", g.Uri.Host));
         Assert.All(rx.Got, g => Assert.Equal("test-token", g.Auth));
 
+        await using (var writer = await t.Db.OpenAsync(Ct))
+        await using (var tx = await writer.BeginTransactionAsync(Ct))
+        {
+            await using var earlier = new Npgsql.NpgsqlCommand("insert into audit_log(event) values ('test.late')", writer, tx);
+            await earlier.ExecuteNonQueryAsync(Ct);
+            await t.Audit.WriteAsync(null, "test.early", null, ct: Ct);
+            Assert.Equal(1, await exporter.RunOnceAsync(Ct));
+            await tx.CommitAsync(Ct);
+            Assert.Equal(1, await exporter.RunOnceAsync(Ct));
+            Assert.Contains("test.late", rx.Got.Last().Body);
+        }
+
         // A rejected batch doesn't move the mark: the same rows go next time.
         await t.Audit.WriteAsync(null, "test.event", "y", null, Ct);
         rx.Status = HttpStatusCode.Forbidden;

@@ -18,6 +18,7 @@ var fixtures = Environment.GetEnvironmentVariable("FIXTURES_DIR") ?? Path.Combin
 var incidents = Fixtures.LoadIncidents(Path.Combine(fixtures, "incidents"));
 var entities = JsonNode.Parse(File.ReadAllText(Path.Combine(fixtures, "entities.json")))!.AsObject();
 var exposure = JsonNode.Parse(File.ReadAllText(Path.Combine(fixtures, "exposure.json")))!.AsObject();
+var machineActions = new ConcurrentDictionary<Guid, byte>();
 var writes = new ConcurrentQueue<object>();
 Console.WriteLine($"mock-msapi: {incidents.Count} incidents from {fixtures}");
 
@@ -25,6 +26,8 @@ var builder = WebApplication.CreateSlimBuilder(args);
 builder.Logging.SetMinimumLevel(LogLevel.Warning);
 var app = builder.Build();
 
+app.MapGet("/api/machineactions/{id:guid}", (Guid id) => machineActions.ContainsKey(id)
+    ? Results.Json(new { id, status = "Succeeded", mocked = true }) : NotFound());
 app.MapGet("/healthz", () => Results.Text("ok"));
 app.MapGet("/_writes", () => Results.Json(writes.ToArray())); // what the broker would have changed (dry run never calls these)
 
@@ -172,7 +175,10 @@ foreach (var (method, pattern) in new[]
     {
         var body = req.ContentLength > 0 ? await JsonNode.ParseAsync(req.Body) : null;
         writes.Enqueue(new { at = DateTimeOffset.UtcNow, method, path = req.Path.Value, body });
-        return Results.Json(new { id = Guid.NewGuid(), status = "Pending", mocked = true });
+        var id = Guid.NewGuid();
+        if (pattern.StartsWith("/api/machines/", StringComparison.Ordinal) && !pattern.EndsWith("/tags", StringComparison.Ordinal))
+            machineActions[id] = 1;
+        return Results.Json(new { id, status = "Pending", mocked = true });
     });
 }
 

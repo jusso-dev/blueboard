@@ -24,7 +24,7 @@
         "description": "An agent or analyst hit the board's per-principal rate limit or pending-actions-per-incident cap. Could indicate a looping or prompt-injected agent trying to flood hunts or containment requests.",
         "severity": "Medium",
         "enabled": true,
-        "query": "BlueboardAudit_CL\n| where Event == \"limit.hit\"\n| extend Bucket = tostring(Detail.bucket)\n| summarize Hits = count(), Buckets = make_set(Bucket, 20) by Actor, ActorKind, bin(TimeGenerated, 1h)\n| where ActorKind == \"agent\" or Hits >= 3 or Buckets has_any (\"action_request\", \"pending_actions_per_incident\")",
+        "query": "BlueboardAudit_CL\n| where Event == \"limit.hit\"\n| summarize arg_max(TimeGenerated, *) by AuditId\n| extend Bucket = tostring(Detail.bucket)\n| summarize Hits = count(), Buckets = make_set(Bucket, 20) by Actor, ActorKind, bin(TimeGenerated, 1h)\n| where ActorKind == \"agent\" or Hits >= 3 or Buckets has_any (\"action_request\", \"pending_actions_per_incident\")",
         "queryFrequency": "PT15M",
         "queryPeriod": "PT1H",
         "triggerOperator": "GreaterThan",

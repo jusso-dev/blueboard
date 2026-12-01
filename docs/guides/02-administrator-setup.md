@@ -38,7 +38,7 @@ Board administrators holding `Board.Admin` (human principals only; agents can ne
    | **Policy** | Policy source and non-empty protected asset counts | OK | OK |
    | **Agents** | Known `kind = agent` principals and last check-in within 15 min | OK | OK |
    | **Notifications** | Configured sinks and last delivery status (approvals and message events) | OK | OK |
-   | **Audit export to Sentinel** | High-water mark and rows waiting for `BlueboardAudit_CL` | Warning (`mvp`) or OK | OK |
+   | **Audit export to Sentinel** | Highest accepted audit ID and rows waiting for `BlueboardAudit_CL` | Warning (`mvp`) or OK | OK |
 
    ::: note
    **No setup check ever writes to your tenant.** The only non-GET call is `POST /v1.0/security/runHuntingQuery` with `DeviceInfo | take 1`, which is read-only. Write permissions are inspected strictly from the `roles` claim in the managed identity's JWT (`OpsTests.Microsoft_checks_never_write` enforces this in CI).

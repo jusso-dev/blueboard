@@ -12,9 +12,8 @@ namespace Blueboard.Api.Ops;
 
 /// <summary>
 /// Ships new audit_log rows to the BlueboardAudit_CL table in Log Analytics (Microsoft Sentinel) through the Logs
-/// Ingestion API, with the Function App's managed identity. A high-water mark (the last audit_log id accepted) lives
-/// in kv_state and only moves after Azure Monitor accepts a batch, so rows are never skipped and a batch that was
-/// accepted is never sent again. The token goes only to the configured ingestion host, which must be an exact
+/// Ingestion API, with the Function App's managed identity. Each insert queues its ID transactionally. Accepted IDs are removed from the queue.
+/// A crash after acceptance can replay a batch; consumers deduplicate by AuditId. The token goes only to the configured ingestion host, which must be an exact
 /// *.ingest.monitor.azure.com https origin. Runs from a timer under the single-runner lock.
 /// </summary>
 public sealed partial class AuditExporter(HttpClient http, Db db, Settings settings, TokenCredential? credential = null)
@@ -54,7 +53,7 @@ public sealed partial class AuditExporter(HttpClient http, Db db, Settings setti
         return uri;
     }
 
-    /// <summary>Sends every row above the mark, in batches. Returns how many rows Azure Monitor accepted.</summary>
+    /// <summary>Sends pending rows, in batches. Returns how many rows Azure Monitor accepted.</summary>
     public async Task<int> RunOnceAsync(CancellationToken ct = default)
     {
         if (!Enabled) return 0;
@@ -64,7 +63,7 @@ public sealed partial class AuditExporter(HttpClient http, Db db, Settings setti
         var total = 0;
         for (var round = 0; round < 20; round++)
         {
-            var (rows, lastId) = await ReadAsync(mark.LastId, ct);
+            var (rows, lastId) = await ReadAsync(0, ct);
             if (rows.Count == 0) break;
             try
             {
@@ -75,7 +74,10 @@ public sealed partial class AuditExporter(HttpClient http, Db db, Settings setti
                 await kv.SetAsync(KvState.AuditExportMark, mark with { Error = Notifier.SafeError(ex), ErrorAt = DateTimeOffset.UtcNow }, CancellationToken.None);
                 throw;
             }
-            mark = new Mark(lastId, DateTimeOffset.UtcNow);
+            await using (var ack = db.Command("delete from audit_export_pending where audit_id = any(@ids)")
+                             .With("ids", rows.Select(row => (long)row["AuditId"]!).ToArray()))
+                await ack.ExecuteNonQueryAsync(CancellationToken.None);
+            mark = new Mark(Math.Max(mark.LastId, lastId), DateTimeOffset.UtcNow);
             await kv.SetAsync(KvState.AuditExportMark, mark, CancellationToken.None);
             total += rows.Count;
         }
@@ -87,7 +89,7 @@ public sealed partial class AuditExporter(HttpClient http, Db db, Settings setti
     {
         await using var cmd = db.Command("""
             select l.id, l.at, l.event, p.handle, p.kind, l.subject, l.detail::text
-            from audit_log l left join principals p on p.id = l.actor_id
+            from audit_export_pending q join audit_log l on l.id = q.audit_id left join principals p on p.id = l.actor_id
             where l.id > @after order by l.id limit @n
             """).With("after", after).With("n", BatchRows);
         var rows = new List<Dictionary<string, object?>>();

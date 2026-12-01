@@ -105,7 +105,7 @@ var logRules = concat([
     description: 'An approved action (isolate, disable user, block indicator, …) failed when it ran. The incident thread has the error; the target may be unchanged.'
     severity: 2
     scope: logsWorkspaceId
-    query: 'BlueboardAudit_CL\n| where Event == "action.failed"'
+    query: 'BlueboardAudit_CL\n| where Event == "action.failed"\n| summarize arg_max(TimeGenerated, *) by AuditId'
     operator: 'GreaterThan'
     threshold: 0
     window: 'PT15M'

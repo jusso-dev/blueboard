@@ -33,9 +33,9 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
     /// agrees within seconds), or policy.json alone when no override store is wired (tests, tools).
     /// </summary>
     /// <remarks>Protected users listed by Entra object id are resolved to UPNs here (cached), so every check sees them.</remarks>
-    private async Task<Policy> PolicyAsync(CancellationToken ct)
+    private async Task<Policy> PolicyAsync(CancellationToken ct, bool fresh = false)
     {
-        var p = store is null ? policy : await store.CurrentAsync(ct);
+        var p = store is null ? policy : fresh ? await store.ExecutionPolicyAsync(ct) : await store.CurrentAsync(ct);
         return protectedUsers is null ? p : await protectedUsers.ApplyAsync(p, ct);
     }
     private const string Select = """
@@ -660,13 +660,29 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
         try
         {
             prms = def.Validate(a.Params); // never run a write from unchecked stored JSON
-            var policy = await PolicyAsync(ct);
+            var policy = await PolicyAsync(ct, fresh: true);
             var automationFacts = a.AutoRule is null ? null : await AutomationFactsAsync(a.Kind, a.IncidentId, a.RequestedBy, a.Id, policy, ct);
             var actionFacts = await ActionFactsAsync(def, prms, a.CreatedAt, ct);
             var recheck = GuardExecutionPolicy(def, prms, incident, policy, automationFacts, actionFacts);
             if (recheck.Outcome == Outcome.Reject)
             {
                 await RejectOnRecheckAsync(await system.GetAsync(ct), a, recheck.Notes[0], ct);
+                return;
+            }
+            if (a.RevertOf is { } originalId)
+            {
+                if (!settings.BrokerExecute) throw new BoardException("live reversal requires live execution; check the original action before retrying");
+                var original = await GetAsync(originalId, ct);
+                if (original?.Status != "succeeded" || Reversal.IsDryRun(original.Result)
+                    || Reversal.Build(original.Kind, Catalog.Get(original.Kind).Validate(original.Params), original.Result, original.Id).Kind != def.Kind)
+                    throw new BoardException("original action has no confirmed reversible effect");
+            }
+            int required = Math.Max(a.ApprovalsRequired, policy.ApprovalsFor(a.Kind));
+            int votes = a.Approvals?.Length ?? 0;
+            if (recheck.Outcome == Outcome.NeedsApproval && votes < required
+                && (votes > 0 || a.RevertOf is null && a.AutoRule is null))
+            {
+                await ReturnToApprovalAsync(a, $"current policy requires {required} approval(s), {votes} recorded", policy, ct);
                 return;
             }
             // Ran without a person under a rule: the rule must still hold now (paused, tightened, a dissenting verdict).
@@ -689,32 +705,75 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
                     ? await runConnector(connectors ?? throw new BoardException($"{def.Kind} needs a connector that is not configured on this board"), prms, comment, ct)
                     : await def.Run(ms, prepared ?? prms, comment, ct);
             status = "succeeded";
+            if (settings.BrokerExecute && def.TracksMachineAction)
+            {
+                if (result is not JsonElement response)
+                    throw new BoardException("Defender returned no machine action; outcome unknown");
+                (status, error) = MachineActionState(response);
+            }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             status = "failed";
-            error = ex.Message;
+            error = ex is HttpRequestException ? $"Provider outcome unknown; verify before retrying. {ex.Message}" : ex.Message;
         }
+        await FinishAsync(a, def, prms, prepared, result, status, error, "running", settings.BrokerExecute, CancellationToken.None);
+    }
+
+    private static (string Status, string? Error) MachineActionState(JsonElement response)
+    {
+        if (response.ValueKind != JsonValueKind.Object || !response.TryGetProperty("id", out var id)
+            || !Guid.TryParse(id.GetString(), out _))
+            throw new BoardException("Defender returned no valid machine action ID; outcome unknown");
+        var state = response.TryGetProperty("status", out var s) ? s.GetString() : null;
+        return state switch
+        {
+            "Succeeded" => ("succeeded", null),
+            "Failed" or "TimeOut" or "Cancelled" => ("failed", $"Defender machine action ended with {state}"),
+            _ => ("awaiting_provider", null)
+        };
+    }
+
+    private static bool CanScheduleRevert(ActionRow a, object? result) =>
+        a.Kind != "disable_user" || Reversal.Build(a.Kind, Catalog.Get(a.Kind).Validate(a.Params), Json.Element(result), a.Id).Kind is not null;
+
+    private async Task FinishAsync(ActionRow a, ActionDef def, JsonObject? prms, JsonObject? prepared, object? result,
+        string status, string? error, string expected, bool executed, CancellationToken ct)
+    {
+        var id = a.Id;
         // A successful action with revert_after_minutes is scheduled to be undone; the timer files the reverse action.
-        var revertAt = status == "succeeded" && a.RevertAfterMinutes is { } mins && Reversal.IsReversible(a.Kind) && a.RevertOf is null
+        var revertAt = executed && status == "succeeded" && a.RevertState is null && a.RevertAfterMinutes is { } mins && CanScheduleRevert(a, result) && Reversal.IsReversible(a.Kind) && a.RevertOf is null
             ? DateTimeOffset.UtcNow.AddMinutes(mins) : (DateTimeOffset?)null;
-        await using (var up = db.Command("""
-            update actions set status = @s, result = @r, error = @e, finished_at = now(), updated_at = now(),
-                   revert_at = coalesce(@ra, revert_at), revert_state = case when @ra::timestamptz is not null then 'scheduled' else revert_state end
-            where id = @id
-            """).With("s", status).WithJson("r", result).With("e", error).With("ra", revertAt).With("id", id))
-            await up.ExecuteNonQueryAsync(ct);
-        await audit.WriteAsync(null, $"action.{status}", id.ToString(), new { error, auto_rule = a.AutoRule, revert_at = revertAt, revert_of = a.RevertOf }, ct);
         var text = status == "succeeded"
-            ? $"**{def.Title}** {(settings.BrokerExecute ? "completed" : "completed (dry run: BROKER_EXECUTE is off)")}{(a.AutoRule is { } rule ? $", auto-executed under rule {rule}" : "")}: {def.Describe(prms!)}"
-              + ResultDetail(settings.BrokerExecute, prepared, result)
+            ? $"**{def.Title}** {(executed ? "completed" : "completed (dry run: BROKER_EXECUTE is off)")}{(a.AutoRule is { } rule ? $", auto-executed under rule {rule}" : "")}: {def.Describe(prms!)}"
+              + ResultDetail(executed, prepared, result)
               + (revertAt is { } at ? $"\n\n@{a.RequestedBy} it will be undone automatically at {at:yyyy-MM-dd HH:mm} UTC. An approver can choose **Keep** or **Revert now** on Approvals." : "")
             : $"**{def.Title}** failed: {error}";
-        await board.PostAsync(await system.GetAsync(ct), new PostInput("containment", text, "action_result",
-            Json.Element(new { action_id = id, status, error, auto_rule = a.AutoRule, revert_at = revertAt, revert_of = a.RevertOf }), a.RequestMessageId, a.IncidentId?.ToString()), system: true, ct);
+        var sys = await system.GetAsync(ct);
+        await using (var conn = await db.OpenAsync(ct))
+        await using (var tx = await conn.BeginTransactionAsync(ct))
+        {
+            await using (var up = new NpgsqlCommand("""
+                update actions set status = @s, result = @r, error = @e, finished_at = case when @s <> 'awaiting_provider' then now() end, updated_at = now(),
+                       revert_at = coalesce(@ra, revert_at), revert_state = case when @ra::timestamptz is not null then 'scheduled' else revert_state end
+                where id = @id and status = @expected
+                """, conn, tx).With("s", status).WithJson("r", result).With("e", error).With("ra", revertAt).With("id", id).With("expected", expected))
+                if (await up.ExecuteNonQueryAsync(ct) == 0) return;
+            if (status != "awaiting_provider")
+            {
+                await using var entry = new NpgsqlCommand("insert into audit_log(event, subject, detail) values (@event, @subject, @detail)", conn, tx)
+                    .With("event", $"action.{status}").With("subject", id.ToString())
+                    .WithJson("detail", new { error, auto_rule = a.AutoRule, revert_at = revertAt, revert_of = a.RevertOf });
+                await entry.ExecuteNonQueryAsync(ct);
+                await board.PostInTransactionAsync(conn, tx, sys, new PostInput("containment", text.Length <= 20000 ? text : text[..19999] + "…", "action_result",
+                    Json.Element(new { action_id = id, status, error, auto_rule = a.AutoRule, revert_at = revertAt, revert_of = a.RevertOf }), a.RequestMessageId, a.IncidentId?.ToString()), system: true, ct);
+            }
+            await tx.CommitAsync(ct);
+        }
+        if (status == "awaiting_provider") return;
         if (a.RevertOf is { } original) await SettleRevertAsync(original, id, status == "succeeded" ? "reverted" : "failed", error, ct);
         // Overturn tracking: an incident really resolved here is compared with each agent's verdict from before the request.
-        if (status == "succeeded" && settings.BrokerExecute && feedback is not null && def.Kind == "update_incident"
+        if (status == "succeeded" && executed && feedback is not null && def.Kind == "update_incident"
             && prms?["status"]?.GetValue<string>() == "resolved" && prms["classification"]?.GetValue<string>() is { } resolvedAs)
         {
             var incidentId = a.IncidentId ?? await board.ResolveIncidentAsync(prms["incident_id"]?.GetValue<string>(), ct);
@@ -734,11 +793,13 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
         await using (var tx = await conn.BeginTransactionAsync(ct))
         {
             await using (var up = new NpgsqlCommand("""
-                update actions set status = 'pending_approval', requires_approval = true, auto_rule = null, started_at = null,
+                update actions set status = @status, requires_approval = true, auto_rule = null, started_at = null,
+                       decided_by = null, decided_at = null, decision_note = null,
                        expires_at = now() + make_interval(secs => @exp), approvals_required = @ar,
                        policy_notes = array_append(policy_notes, @why), updated_at = now()
                 where id = @id and status = 'running'
-                """, conn, tx).With("exp", policy.ExpiryFor(a.Kind).TotalSeconds).With("ar", Math.Max(1, policy.ApprovalsFor(a.Kind)))
+                """, conn, tx).With("exp", policy.ExpiryFor(a.Kind).TotalSeconds).With("ar", Math.Max(a.ApprovalsRequired, policy.ApprovalsFor(a.Kind)))
+                    .With("status", a.Approvals is { Length: > 0 } ? "approved_once" : "pending_approval")
                 .With("why", $"re-checked before running: {why}").With("id", a.Id))
                 if (await up.ExecuteNonQueryAsync(ct) == 0) return;
             await board.PostInTransactionAsync(conn, tx, sys, new PostInput("containment",
@@ -747,6 +808,35 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
             await tx.CommitAsync(ct);
         }
         await audit.WriteAsync(null, "action.auto_withdrawn", a.Id.ToString(), new { rule = a.AutoRule, reason = why }, ct);
+    }
+
+    public async Task ReconcileMachineActionsAsync(CancellationToken ct)
+    {
+        var ids = new List<Guid>();
+        await using (var pick = db.Command("select id from actions where status = 'awaiting_provider' order by updated_at, id limit 20"))
+        await using (var r = await pick.ExecuteReaderAsync(ct))
+            while (await r.ReadAsync(ct)) ids.Add(r.GetGuid(0));
+        foreach (var id in ids)
+        {
+            if (await GetAsync(id, ct) is not { Status: "awaiting_provider" } action) continue;
+            try
+            {
+                var operation = Guid.Parse(action.Result!.Value.GetProperty("id").GetString()!);
+                var response = await ms.SendAsync(MsApi.Defender, $"/api/machineactions/{operation}", ct: ct);
+                if (response is not { } body || !body.TryGetProperty("id", out var returned)
+                    || !Guid.TryParse(returned.GetString(), out var fetched) || fetched != operation)
+                    throw new BoardException("Defender returned a different machine action");
+                var (status, error) = MachineActionState(body);
+                var def = Catalog.Get(action.Kind);
+                await FinishAsync(action, def, def.Validate(action.Params), null, body, status, error, "awaiting_provider", true, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                await using var retry = db.Command("update actions set error = @e, updated_at = now() where id = @id and status = 'awaiting_provider'")
+                    .With("id", id).With("e", $"Awaiting Defender confirmation: {ex.Message}");
+                await retry.ExecuteNonQueryAsync(ct);
+            }
+        }
     }
 
     // ── automatic revert ───────────────────────────────────────────────────────────────────────
@@ -759,11 +849,11 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
         var stuck = new List<(Guid Id, Guid Revert, string Status)>();
         await using (var cmd = db.Command("""
             select o.id, r.id, r.status from actions o join actions r on r.id = o.revert_action_id
-            where o.revert_state = 'reverting' and r.status in ('denied', 'expired', 'rejected', 'failed') limit 20
+            where o.revert_state = 'reverting' and r.status in ('denied', 'expired', 'rejected', 'failed', 'succeeded') limit 20
             """))
         await using (var r = await cmd.ExecuteReaderAsync(ct))
             while (await r.ReadAsync(ct)) stuck.Add((r.GetGuid(0), r.GetGuid(1), r.GetString(2)));
-        foreach (var (id, rev, st) in stuck) await SettleRevertAsync(id, rev, "failed", $"the revert action was {st}", ct);
+        foreach (var (id, rev, st) in stuck) await SettleRevertAsync(id, rev, st == "succeeded" ? "reverted" : "failed", $"the revert action was {st}", ct);
 
         // Claimed for reverting, but the reverse action was never filed (a crash between the claim and the insert):
         // mark it failed so a person hears about it and can choose Revert now, instead of leaving it reverting for ever.

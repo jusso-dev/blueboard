@@ -354,7 +354,7 @@ public class AutomationTests
         // A dry-run block has no Defender id: nothing to remove, and it says why.
         var (none, _, why) = Reversal.Build("block_indicator", new() { ["value"] = "bad.example" }, JsonDocument.Parse("""{ "dry_run": true }""").RootElement);
         Assert.Null(none);
-        Assert.Contains("indicator id is unknown", why);
+        Assert.Contains("dry run", why);
     }
 
     [Fact]

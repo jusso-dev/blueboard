@@ -406,7 +406,7 @@ public sealed partial class ConnectorHub
                   and not exists (select 1 from ticket_links t where t.incident_id = i.id and t.system = @s)
                   and (i.severity = any(@sev)
                        or (@pb and exists (select 1 from incident_playbooks p where p.incident_id = i.id))
-                       or (@ap and exists (select 1 from actions a where a.incident_id = i.id and a.status in ('approved', 'running', 'succeeded'))))
+                       or (@ap and exists (select 1 from actions a where a.incident_id = i.id and a.status in ('approved', 'running', 'awaiting_provider', 'succeeded'))))
                 order by i.first_seen_at limit 10
                 """).With("sev", severities).With("pb", rules.OnPlaybook).With("ap", rules.OnActionApproved).With("s", system))
             await using (var r = await cmd.ExecuteReaderAsync(ct))
