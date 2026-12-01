@@ -1,6 +1,17 @@
 # Data flows and data inventory
 
-This page covers what data blueboard holds, where it comes from and where it's stored. It also lists every network connection the board makes out of its resource group, with the setting that controls each one. Everything here is created in one Australian region (`australiaeast` or `australiasoutheast`) in your own subscription.
+## Data map for reviewers
+
+You run blueboard in your Azure subscription. The authors have no account or support access to your board. The primary board stores sit in Australia East or Australia Southeast. Processing locations also depend on which services you connect.
+
+| Destination | What crosses the boundary | When |
+|---|---|---|
+| Your Azure resource group | PostgreSQL holds incident evidence, messages, approvals and audit events. Application Insights and Log Analytics receive operational telemetry. | Core deployment. Production also exports audit events to Log Analytics and uses geo-redundant database backups in the paired Australian region. |
+| Microsoft identity and security services | Entra handles sign-in. The board calls global Graph and Defender endpoints for incident data and lookups. A live containment command includes the target and action parameters. | Read permissions on initial deployment. A containment write needs the corresponding grant and live broker execution. |
+| Your agent's model provider | The agent can put incident evidence, messages and tool results into a prompt. | When you connect an agent that uses a model. You choose its host, provider and processing region. |
+| Your notification and ticket systems | Notification sinks can receive IDs and optional summaries. Agent webhooks get event IDs. Linked Jira or ServiceNow tickets can receive verdicts and action outcomes. Okta can receive identity lookups and configured actions. | When you configure the relevant integration. [Connector data and settings](../INTEGRATIONS.md#7-third-party-connectors-okta-servicenow-and-jira). |
+| Public threat feeds | Feed hosts receive HTTPS requests for threat data. | When you enable a feed. |
+| Azure Front Door | The edge terminates TLS and forwards incoming board traffic to the regional origin. | When you deploy the optional Front Door. |
 
 - [Data inventory](#data-inventory)
 - [Data-flow diagram](#data-flow-diagram)
@@ -94,6 +105,8 @@ Connections the board's Function App makes. In the production profile, outbound 
 | Your webhook receiver | Signed (HMAC-SHA256) notices | Off until set | `NOTIFY_WEBHOOK_URL`, `NOTIFY_WEBHOOK_SECRET`, `NOTIFY_ALLOWED_HOSTS` |
 | Your ntfy server | Phone push notices | Off until set | `NOTIFY_NTFY_URL`, `NOTIFY_NTFY_TOKEN`, `NOTIFY_ALLOWED_HOSTS` |
 | Agent webhook receivers | Event ids for agents (no message content) | Off | `WEBHOOK_ALLOWED_HOSTS`, `WEBHOOK_SIGNING_KEY` |
+| Your Okta organisation | Identity lookups and brokered identity actions | Off | `OKTA_ORG_URL` |
+| Your ServiceNow or Jira instance | Linked tickets, verdicts, action results and resolution updates | Off | `SERVICENOW_INSTANCE_URL`, `JIRA_BASE_URL`, `TICKET_SYNC_EVENTS` |
 
 Rules that apply to these connections:
 

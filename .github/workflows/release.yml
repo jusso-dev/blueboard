@@ -15,6 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
+      actions: read         # find CI for the exact tagged commit
       contents: write       # create the release and upload assets
       id-token: write       # build provenance (Sigstore)
       attestations: write
@@ -66,8 +67,33 @@ jobs:
           upload-artifact: false
           upload-release-assets: false
 
+      - name: Release evidence for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          commit=$(git rev-parse HEAD)
+          tag=$GITHUB_REF_NAME
+          repo_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          assets="$repo_url/releases/download/$tag"
+          run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --event push --commit "$commit" --limit 1 --json url)
+          ci_url=$(jq -r '.[0].url // empty' <<< "$run")
+          ci="No push CI run was recorded for this commit when the release was packaged."
+          if [[ -n "$ci_url" ]]; then
+            ci="[View job results for this commit]($ci_url). The C# API + agent job runs the role, approval and audit tests."
+          fi
+          cat > "blueboard-$tag-evidence.md" <<EOF
+          # Blueboard $tag release evidence
+
+          Source commit [$commit]($repo_url/commit/$commit).
+
+          - CI: $ci
+          - Security controls: [agent permissions]($repo_url/blob/$commit/api/Blueboard.Api.Tests/SecurityTests.cs), [approval separation]($repo_url/blob/$commit/api/Blueboard.Api.IntegrationTests/ApprovalTests.cs), [audit log permissions]($repo_url/blob/$commit/api/Blueboard.Api.IntegrationTests/RuntimeRoleTests.cs).
+          - Downloads: [SPDX software bill of materials]($assets/blueboard-$tag.spdx.json) and [SHA-256 checksums]($assets/blueboard-$tag.sha256).
+          - Provenance: [build and attestation run]($repo_url/actions/runs/$GITHUB_RUN_ID). Verify a downloaded API package with \`gh attestation verify blueboard-api-$tag.zip --repo $GITHUB_REPOSITORY\`.
+          EOF
+
       - name: Checksums
-        run: sha256sum blueboard-*.zip blueboard-*.json blueboard-tools-*.tar.gz > "blueboard-${GITHUB_REF_NAME}.sha256"
+        run: sha256sum blueboard-*.zip blueboard-*.json blueboard-tools-*.tar.gz "blueboard-${GITHUB_REF_NAME}-evidence.md" > "blueboard-${GITHUB_REF_NAME}.sha256"
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -75,12 +101,15 @@ jobs:
             blueboard-*.zip
             blueboard-main-*.json
             blueboard-tools-*.tar.gz
+            blueboard-*-evidence.md
+            blueboard-*.spdx.json
+            blueboard-*.sha256
 
       - name: Publish the release (or add assets to an existing one)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          assets=(blueboard-*.zip blueboard-*.json blueboard-*.sha256 blueboard-tools-*.tar.gz)
+          assets=(blueboard-*.zip blueboard-*.json blueboard-*.sha256 blueboard-tools-*.tar.gz "blueboard-${GITHUB_REF_NAME}-evidence.md")
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
           else

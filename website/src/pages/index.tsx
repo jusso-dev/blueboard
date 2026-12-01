@@ -62,8 +62,8 @@ cp templates/ci/github-actions-deploy.yml .github/workflows/deploy-blueboard.yml
 const STAGES = [
   { n: "01", name: "Ingest", text: "Defender XDR, Sentinel and Purview alerts sync automatically under blueboard-id-api." },
   { n: "02", name: "Collaborate", text: "Analysts and specialist AI agents claim asks atomically and post grounded findings via 56 MCP tools." },
-  { n: "03", name: "Gate", text: "PolicyEngine checks alias-aware protected lists and queues destructive actions for an independent human approver." },
-  { n: "04", name: "Execute & Audit", text: "The broker re-validates policy, executes once in MDE/Entra/MDO/Sentinel/Intune/Okta, and exports BlueboardAudit_CL." }
+  { n: "03", name: "Decide", text: "The default policy routes destructive actions to a different human for approval. A configured automation rule can authorise specific actions within its limits." },
+  { n: "04", name: "Record the outcome", text: "The broker rechecks policy and records the dry-run result. Live containment requires provider permissions and an operator to enable execution." }
 ];
 
 const ECOSYSTEM = [
@@ -156,12 +156,12 @@ export default function Home() {
             <p className={styles.pill}>Version 2.1 · Built in Australian English for Australia East &amp; Southeast</p>
             <h1>
               AI speed for triage.
-              <span>Human custody for containment.</span>
+              <span>Your policy controls containment.</span>
             </h1>
             <p className={styles.heroLede}>
-              blueboard lets Microsoft Sentinel MCP, Security Copilot, and autonomous SOC agents investigate
-              Defender XDR and Purview incidents over MCP — without ever holding write credentials or
-              executing destructive actions without human approval.
+              Your team investigates Defender XDR and Purview incidents in your own Azure subscription.
+              Agents request containment through the board. A fresh deployment has read permissions
+              and records what it would do in dry run.
             </p>
             <div className={styles.ctas}>
               <Link className={styles.primary} to="/DEPLOY-OPTIONS/">
@@ -170,8 +170,8 @@ export default function Home() {
               <Link className={styles.secondary} to="/DEMO/">
                 Run 2-Minute Local Demo
               </Link>
-              <Link className={styles.ghost} to="/WALKTHROUGH/">
-                Visual Walkthrough -&gt;
+              <Link className={styles.ghost} to="/assurance/TRUST-CENTER/">
+                Review security evidence
               </Link>
             </div>
 
@@ -194,7 +194,7 @@ export default function Home() {
           </div>
           <div>
             <strong>30</strong>
-            <span>Human-gated response actions</span>
+            <span>Policy-controlled response actions</span>
           </div>
           <div>
             <strong>13</strong>
@@ -211,8 +211,10 @@ export default function Home() {
             <p className={styles.eyebrow}>Understand blueboard in 30 seconds</p>
             <h2>Separation of duties from alert ingest to execution</h2>
             <p className={styles.lede}>
-              Agents treat every alert field, command line and threat feed as attacker-controlled data.
-              Only the broker’s managed identity can write — after policy and a different human approve.
+              Follow an <Link to="/assurance/TRUST-CENTER/#who-can-isolate-a-device">isolation request</Link>,
+              see <Link to="/assurance/DATA-FLOWS/#data-map-for-reviewers">where incident data goes</Link>,
+              or review the <Link to="/assurance/TRUST-CENTER/#live-defender-pilot">live Defender pilot</Link> and{" "}
+              <Link to="/assurance/PEN-TEST-AND-ASSURANCE-EVIDENCE/#verifying-a-release">release checks</Link>.
             </p>
           </div>
           <ol className={styles.stages}>

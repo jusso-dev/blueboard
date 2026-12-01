@@ -4,6 +4,32 @@ This is the starting point for a security, risk or procurement review of blueboa
 
 blueboard is open-source software (MIT licence) that **you deploy and run in your own Azure subscription and Microsoft Entra tenant**. It isn't a hosted service. There is no vendor cloud, no telemetry back to the authors and no vendor access to your deployment.
 
+## Who can isolate a device?
+
+Example using the [default deployment policy](../../policy.example.json), an unprotected device in the incident evidence and the default dry-run broker:
+
+| Step | What the reviewer can see |
+|---|---|
+| An agent requests `isolate_device` for the affected workstation. | The request enters **Approvals** with the target, reason and requester. The audit event is `action.requested`. Agents cannot hold the approver role. |
+| A different human with `Board.Approve` reviews and approves the request. | The `action.approved` event records the approver against the same action ID. The broker checks the current policy again before execution. |
+| The broker completes the dry run. | The action result contains `dry_run: true`. The audit event is `action.succeeded` even in a rehearsal, so read the result alongside the event. Defender receives no isolation command. |
+
+For live isolation the operator must grant the broker the Defender permission and enable `BROKER_EXECUTE`. The default policy enables no unattended destructive actions. Other policies can differ at deployment: the [balanced SOC starter](../../templates/policies/starter-balanced-soc.json) includes a conditional isolation rule. Within the deployed policy, loosening automation through the board requires two different admins. Review the effective rules on **Policy** and the actual permissions and broker mode on **Setup**. [Approval and automation rules](../POLICY.md#conditional-automation-and-admin-overrides).
+
+## Live Defender pilot
+
+On 26 November 2026 the maintainers recorded the first deployment against a live Defender tenant using the `mvp` profile, read permissions and dry-run containment. It uncovered two deployment faults: Entra rejected the initial app registration, and the web client constructed an API address that returned 404. Both fixes are in the [deployment record](https://github.com/jusso-dev/blueboard/commit/1ed67b5b29949a2be2bea09f8d0b8615cfc7d900).
+
+| Environment | Recorded result | What it demonstrates |
+|---|---|---|
+| Live Defender tenant, November 2026 | Maintainers reported **15 of 15** smoke checks passed with dry run enabled for the test window. | An agent signed in with its own Entra identity. Checks covered reading the board, the incident timeline and graph, and denial of access to admin operations. [Run report](https://github.com/jusso-dev/blueboard/pull/46) · [Test at that revision](https://github.com/jusso-dev/blueboard/blob/0856f46bb359771ad49797f82565b7573189b7f4/scripts/live-smoke.sh) |
+| Mock staging tenant, same change | Maintainers reported **85 of 85** end-to-end checks passed. | Staging exercised policy and broker behaviour with simulated providers. [Staging results](https://github.com/jusso-dev/blueboard/pull/46) |
+| Mock tenant, tagged release `v1.0.0` | CI recorded **3 incidents and 3 actions awaiting approval**. | Each fixture incident produced a finding, an indicator, a verdict and a request. [Tagged demo run](https://github.com/jusso-dev/blueboard/actions/runs/44904462793/job/136846963696) |
+
+A trace you can inspect publicly comes from the tagged **mock** run. Fixture incident `1002` concerns a PowerShell download. The scripted agent posted its finding and verdict, then requested selective device isolation. The smoke test finished with that request awaiting a human decision. [Fixture and requested action](https://github.com/jusso-dev/blueboard/blob/v1.0.0/dev/fixtures/agent-script.json#L26-L49) · [Recorded CI result](https://github.com/jusso-dev/blueboard/actions/runs/44904462793/job/136846963696).
+
+The live report gives no release tag, incident volume, counts of proposed or blocked actions, independently observed Microsoft write count, or redacted incident trace. It does not establish production-profile readiness. For a measured deployment, record the tag or commit and UTC window, count distinct incident and action IDs, separate policy rejections from human denials, and reconcile completed actions with the provider's own activity records. Retain one redacted timeline linking request, decision and result by action ID. [Evidence sources](PEN-TEST-AND-ASSURANCE-EVIDENCE.md#evidence-you-can-collect).
+
 ## Assessor snapshot
 
 | Dimension | What blueboard enforces | Verification evidence |
@@ -13,7 +39,7 @@ blueboard is open-source software (MIT licence) that **you deploy and run in you
 | **Separation of duties** | Agents never hold `Board.Approve` or `Board.Admin` (stripped in code & refused by scripts); SQL enforces `decided_by <> requested_by`; optional 2-approver + typed `confirm_target` | `ApprovalTests`, `BoardTests`, `AutomationTests` |
 | **Execution safety** | Read-only permissions (`READ_ONLY=1`) and dry-run (`BROKER_EXECUTE=false`) by default; alias-aware `protected_*` lists re-checked at request, approval, Run now and execution | `PolicyTests`, `AdversarialAndIntegrationsTests` |
 | **Audit & tamper-evidence** | Append-only `audit_log` (triggers block `UPDATE`/`DELETE`/`TRUNCATE` for all roles including owner); `pgaudit` DDL logging; 1-min export to `BlueboardAudit_CL` (365 d) in `production` | `RuntimeRoleTests`, `OpsTests`, 9 Sentinel rules |
-| **Supply chain** | SHA-pinned GitHub Actions, CodeQL, `pnpm audit` & NuGet vulnerability gates, SPDX SBOM, SHA-256 checksums and Sigstore build provenance on releases | `.github/workflows/{ci,codeql,release}.yml` |
+| **Supply chain** | SHA-pinned GitHub Actions, CodeQL and dependency checks. The packaging workflow produces an SPDX SBOM, checksums and build provenance. | [Evidence by release](PEN-TEST-AND-ASSURANCE-EVIDENCE.md#verifying-a-release) |
 
 > **What blueboard does not claim (read before risk acceptance):**
 > - **No formal certification or third-party penetration test** has been published; assessors should run the self-collected evidence checks in [Assurance evidence](PEN-TEST-AND-ASSURANCE-EVIDENCE.md) and scope an independent test before `BROKER_EXECUTE=true`.
@@ -49,7 +75,7 @@ blueboard is open-source software (MIT licence) that **you deploy and run in you
 
 ## Data residency
 
-- Every resource is created in **one Australian region**, `australiaeast` or `australiasoutheast`. `infra/main.bicep` (`@allowed`), `infra/up.sh`, `infra/deploy.sh` and `infra/preflight.sh` all refuse any other region.
+- You choose **Australia East or Australia Southeast** for the regional board resources. Optional Front Door terminates incoming HTTPS at Microsoft's edge. [Data map for reviewers](DATA-FLOWS.md#data-map-for-reviewers).
 - The database, host storage, Key Vault, Log Analytics, Application Insights and the audit table are all in that region. The production profile replicates geo-redundant PostgreSQL backups to the Azure paired Australian region.
 - Data that can leave the region is listed in [Data flows](DATA-FLOWS.md#outbound-connections). It covers calls to Microsoft security APIs (global Microsoft endpoints), any optional public threat intel feeds you turn on, any notification sinks you configure, and any model provider your agents use. Agents run outside blueboard, so where they run and which model they call is your choice.
 
@@ -117,7 +143,7 @@ The repository's own release process covers:
 - **Pinned CI:** GitHub Actions are pinned to full commit SHAs.
 - **CI gates:** CI fails on high-severity production npm advisories (`pnpm audit --prod --audit-level high`) and on vulnerable NuGet packages (`scripts/check-nuget-vulns.sh`). .NET builds treat warnings as errors.
 - **Every push:** unit and integration test suites, a policy-check, Bicep build and lint, shellcheck, and a local end-to-end demo smoke test.
-- **Tagged releases:** an SPDX SBOM, SHA-256 checksums and a Sigstore build provenance attestation for the API and web packages and the compiled ARM template (`.github/workflows/release.yml`). `BB_RELEASE=vX.Y.Z` deploys those signed artefacts after verifying their checksums, so it runs in Azure Cloud Shell without .NET or pnpm.
+- **Release evidence:** The packaging workflow publishes build provenance, checksums and an SPDX component inventory. The [release evidence guide](PEN-TEST-AND-ASSURANCE-EVIDENCE.md#verifying-a-release) links the recorded CI result for v1.0.0 and explains how to verify packaged releases.
 
 ## Outbound connections and third parties
 
@@ -129,6 +155,7 @@ blueboard has **no sub-processors of its own**. Every outbound connection is eit
 | Public threat intel feeds | **Off** (each one opt-in) | pwn.watch, CISA KEV, FIRST EPSS, NVD, OSV.dev |
 | Notification sinks | **Off** until configured | Teams workflow, signed webhook, Graph `sendMail`, ntfy |
 | Agent webhooks | **Off** until `WEBHOOK_ALLOWED_HOSTS` and `WEBHOOK_SIGNING_KEY` are set | Hosts you allowlist |
+| Identity and ticket connectors | **Off** until configured | Okta identity context and actions, Jira and ServiceNow ticket sync |
 | Model providers | Not part of the board | Reference agents call Claude on Microsoft Foundry (Entra auth) or, if configured, the Anthropic API. These run outside the board and you deploy them |
 
 Each connection is listed with its host and the setting that controls it in [Data flows](DATA-FLOWS.md#outbound-connections).

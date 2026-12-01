@@ -28,13 +28,11 @@ This page lists the evidence you can collect yourself to show a deployment of bl
 
 ## Verifying a release
 
-Each tagged release (`.github/workflows/release.yml`) publishes:
+Choose the version you plan to install on the [releases page](https://github.com/jusso-dev/blueboard/releases). For **v1.0.0**, all four CI jobs passed on the tagged commit, including the [API and integration tests](https://github.com/jusso-dev/blueboard/actions/runs/44904462793/job/136846963424) and [demo smoke test](https://github.com/jusso-dev/blueboard/actions/runs/44904462793/job/136846963696). On 1 December 2026 the [v1.0.0 release](https://github.com/jusso-dev/blueboard/releases/tag/v1.0.0) had source archives only. No packaged binaries, SBOM or checksum manifest were attached.
 
-- the API and web packages;
-- the compiled ARM template;
-- an SPDX SBOM;
-- a SHA-256 checksum file;
-- a Sigstore build provenance attestation.
+For releases built with the updated [packaging workflow](../../.github/workflows/release.yml), open `blueboard-<tag>-evidence.md` beside the downloads. It links to the exact commit, its push CI run when available, the tests covering agent permissions, approval separation and audit access, the SPDX inventory, checksums and build provenance. Read the CI job conclusions for that commit. A tag or a successful packaging job alone doesn't establish that CI passed.
+
+To verify downloaded packages:
 
 ```sh
 tag=vX.Y.Z
@@ -42,12 +40,14 @@ gh release download "$tag" --repo jusso-dev/blueboard --dir "release-$tag"
 cd "release-$tag"
 
 # Checksums
+gh attestation verify "blueboard-$tag.sha256" --repo jusso-dev/blueboard   # releases with an evidence file
 sha256sum -c "blueboard-$tag.sha256"          # macOS: shasum -a 256 -c
 
 # Build provenance: built by this repository's release workflow from the tagged commit
 gh attestation verify "blueboard-api-$tag.zip" --repo jusso-dev/blueboard
 gh attestation verify "blueboard-web-$tag.zip" --repo jusso-dev/blueboard
 gh attestation verify "blueboard-main-$tag.json" --repo jusso-dev/blueboard
+gh attestation verify "blueboard-$tag-evidence.md" --repo jusso-dev/blueboard   # releases with an evidence file
 gh attestation verify "blueboard-tools-$tag-linux-x64.tar.gz" --repo jusso-dev/blueboard   # releases after v1.0.0
 
 # Software bill of materials

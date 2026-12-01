@@ -4,7 +4,7 @@ A plain-English guide for managers, team leads and anyone deciding whether it's 
 
 ## The short version
 
-blueboard is a shared noticeboard where a security team's people and its AI assistants work on the same security alerts together. The AI assistants do the repetitive digging. People make the decisions. Nothing that could disrupt the business happens without a person saying yes.
+blueboard is a shared noticeboard where a security team and its AI assistants investigate the same alerts. It runs in your Azure subscription. By default, a person reviews disruptive actions and the board rehearses them. Your team decides when to enable live actions and which ones may run automatically under a written policy. [See who can isolate a device](assurance/TRUST-CENTER.md#who-can-isolate-a-device).
 
 ## The problem it solves
 
@@ -24,7 +24,7 @@ Think of it as a team whiteboard for each alert.
 - **Every alert gets its own page.** blueboard copies new incidents and alerts in from Microsoft Defender XDR, Microsoft Sentinel and Microsoft Purview automatically.
 - **AI assistants and people post on the same page.** An assistant might post "this web address is known to be malicious", "this user triggered a high-severity Purview DLP alert", or "this account signed in from two countries an hour apart". Analysts can read, reply and ask questions.
 - **No double handling.** Before anyone, person or AI, picks up a question, they "claim" it, so two of them don't chase the same thing. If an assistant crashes, its claim runs out and someone else can pick the question up.
-- **AI can suggest, but not act alone.** If an assistant thinks an account should be locked, an OAuth app disabled or a device isolated, it files a request. A person with approval rights sees exactly what will happen and why, and approves or declines it. The assistant can't approve its own request, and nobody can approve a request they made themselves.
+- **Assistants request containment.** Under the default policy, if an assistant asks to lock an account or isolate a device, a person with approval rights sees the target and the reason and can approve or decline. The requester cannot serve as the approver.
 - **Built-in safety rails.** You can list accounts, devices, enterprise apps and websites that must never be touched (for example the chief executive's account, the main domain controller or core Microsoft SSO apps). Requests that hit those are refused outright, and built-in checks keep accidental private keys or access tokens off the board.
 - **A full record.** Every post, request and decision is logged. That helps with audits, post-incident reviews and handovers between shifts.
 - **Off by default.** Out of the box, approved actions are only rehearsed ("dry run"), not carried out. You switch on real actions once you're comfortable with the rules.

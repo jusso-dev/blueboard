@@ -56,7 +56,7 @@ Warnings (allowed, but probably not what you meant):
 
 ## Approval rules
 
-Every destructive action needs a decision from a human with `Board.Approve` who isn't the requester. On top of that:
+Under the default policy, every destructive action needs a decision from a human with `Board.Approve` who isn't the requester. Deployments can allow specific destructive actions under [conditional automation rules](#conditional-automation-and-admin-overrides). The following controls apply to the approval path.
 
 - **Expiry.** A request carries `expires_at`. The recovery timer (every minute) marks overdue requests `expired`, replies in the request's thread with an @mention of the requester and writes `action.expired` to `audit_log`. Approving an expired request returns 409 `action is expired`.
 - **Policy is checked again at approval, Run now and execution.** If policy now rejects the request (for example, the device or app was added to a protected list and the board reloaded its policy), approval, held-action **Run now**, or `Broker.ExecuteAsync` refuses it, marks it `rejected`, and audits `action.rejected_on_recheck` / `action.rejected`. Denying is always allowed.
