@@ -10,7 +10,7 @@ description: Complete end-to-end visual tour of blueboard with screenshots cover
 This guide walks you end to end through every screen in **blueboard** — from triaging the morning **Queue** and collaborating with analysts and AI agents in **`#general`**, through working a Defender XDR / Sentinel incident, approving containment, tracking tech-stack advisories in **Threat intel**, simulating policy guardrails, governing access in the **Admin centre**, and reacting on **mobile**.
 
 :::tip Want to try every screen live in 2 minutes?
-Run `./scripts/demo.sh up` and open `http://localhost:8080` (no Azure or Entra tenant needed). See [2-Minute Local Demo](./DEMO.md) for seeded identities, or jump straight to the deep-dive role chapters in [Walkthroughs 00–12](./guides/00-overview.md).
+Run `./scripts/demo.sh up` and open `http://localhost:3417/dev-login` (no Azure or Entra tenant needed). See [2-Minute Local Demo](./DEMO.md) for seeded identities, or jump straight to the deep-dive role chapters in [Walkthroughs 00–12](./guides/00-overview.md).
 :::
 
 ---

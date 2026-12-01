@@ -121,25 +121,243 @@
 .theme-doc-markdown h2 { font-size: 1.55rem; letter-spacing: -0.025em; margin-top: 2.4rem; }
 .theme-doc-markdown h3 { font-size: 1.18rem; letter-spacing: -0.015em; }
 .theme-doc-markdown img {
+  display: block;
+  max-width: 100%;
+  height: auto;
   border-radius: 12px;
   border: 1px solid var(--bb-rule);
   box-shadow: 0 12px 32px -18px rgba(7, 16, 31, 0.5);
 }
-.theme-doc-markdown table {
-  display: table;
+.theme-doc-markdown img.bb-diagram-img {
+  background: #ffffff;
   width: 100%;
-  border-collapse: separate;
-  border-spacing: 0;
+}
+
+/* Responsive tables: always scroll cleanly inside a bordered container at every viewport */
+.bb-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  margin: 0 0 var(--ifm-leading);
   border: 1px solid var(--bb-rule);
   border-radius: 12px;
-  overflow: hidden;
-  font-size: 0.92rem;
+  background: var(--bb-surface);
 }
-.theme-doc-markdown table thead tr { background: var(--bb-soft); }
-.theme-doc-markdown table th, .theme-doc-markdown table td { border: 0; border-bottom: 1px solid var(--bb-rule); }
-.theme-doc-markdown table tr:last-child td { border-bottom: 0; }
-.theme-doc-markdown table tr:nth-child(2n) { background: transparent; }
-@media (max-width: 996px) { .theme-doc-markdown table { display: block; overflow-x: auto; } }
+.theme-doc-markdown .bb-table-wrap > table {
+  display: table;
+  width: 100%;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  border-collapse: collapse;
+  overflow: visible;
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+.theme-doc-markdown table thead tr {
+  background: var(--bb-soft);
+}
+.theme-doc-markdown table th,
+.theme-doc-markdown table td {
+  border: 0;
+  border-bottom: 1px solid var(--bb-rule);
+  border-right: 1px solid var(--bb-rule);
+  padding: 0.65rem 0.85rem;
+  vertical-align: top;
+  text-align: left;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+.theme-doc-markdown table th:last-child,
+.theme-doc-markdown table td:last-child {
+  border-right: 0;
+}
+.theme-doc-markdown table th {
+  font-weight: 650;
+  font-size: 0.84rem;
+  white-space: nowrap;
+}
+.theme-doc-markdown table td code,
+.theme-doc-markdown table th code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: normal;
+  font-size: 0.84em;
+}
+.theme-doc-markdown table tr:last-child td {
+  border-bottom: 0;
+}
+.theme-doc-markdown table tr:nth-child(2n) {
+  background: transparent;
+}
+.theme-doc-markdown table tbody tr:hover {
+  background: var(--bb-soft);
+}
+@media (max-width: 996px) {
+  .theme-doc-markdown .bb-table-wrap > table {
+    font-size: 0.85rem;
+  }
+  .theme-doc-markdown table th,
+  .theme-doc-markdown table td {
+    padding: 0.55rem 0.7rem;
+  }
+}
+
+/* Interactive Mermaid diagram container & fullscreen lightbox */
+.bb-diagram-card {
+  margin: 1.4rem 0 1.8rem;
+  border: 1px solid var(--bb-rule);
+  border-radius: 12px;
+  background: var(--bb-surface);
+  overflow: hidden;
+  max-width: 100%;
+}
+.bb-diagram-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.5rem 0.85rem;
+  background: var(--bb-soft);
+  border-bottom: 1px solid var(--bb-rule);
+}
+.bb-diagram-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--bb-muted);
+}
+.bb-diagram-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+.bb-btn {
+  appearance: none;
+  border: 1px solid var(--bb-rule);
+  background: var(--bb-surface);
+  color: var(--ifm-font-color-base);
+  border-radius: 7px;
+  padding: 0.24rem 0.6rem;
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+.bb-btn:hover:not(:disabled) {
+  border-color: var(--bb-accent);
+  color: var(--bb-accent);
+}
+.bb-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.bb-btn-primary {
+  background: var(--bb-accent);
+  border-color: var(--bb-accent);
+  color: var(--bb-on-accent);
+}
+.bb-btn-primary:hover:not(:disabled) {
+  color: var(--bb-on-accent);
+  filter: brightness(1.08);
+}
+.bb-diagram-viewport {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 1rem;
+}
+.bb-diagram-stage {
+  min-width: 100%;
+  margin: 0 auto;
+  transition: width 120ms ease;
+}
+.bb-diagram-stage .docusaurus-mermaid-container {
+  display: flex;
+  justify-content: center;
+}
+.bb-diagram-stage .docusaurus-mermaid-container svg {
+  height: auto !important;
+}
+.bb-diagram-stage[data-zoomed="true"] .docusaurus-mermaid-container svg {
+  width: 100% !important;
+  max-width: none !important;
+}
+@media (max-width: 768px) {
+  .bb-diagram-viewport {
+    padding: 0.75rem 0.5rem;
+  }
+  .bb-diagram-stage .docusaurus-mermaid-container {
+    justify-content: flex-start;
+  }
+  .bb-diagram-stage[data-zoomed="false"] .docusaurus-mermaid-container svg {
+    min-width: 600px;
+  }
+}
+
+.bb-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: rgba(7, 12, 20, 0.86);
+  backdrop-filter: blur(6px);
+  display: flex;
+  flex-direction: column;
+  padding: 1rem;
+}
+.bb-lightbox-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.65rem 1rem;
+  border-radius: 12px 12px 0 0;
+  background: var(--bb-surface);
+  border: 1px solid var(--bb-rule);
+  border-bottom: 0;
+}
+.bb-lightbox-title {
+  font-size: 0.88rem;
+  font-weight: 650;
+  color: var(--ifm-font-color-base);
+}
+.bb-lightbox-body {
+  flex: 1;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  background: var(--bb-surface);
+  border: 1px solid var(--bb-rule);
+  border-radius: 0 0 12px 12px;
+  padding: 1.25rem;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+}
+.bb-lightbox-img {
+  max-width: min(100%, 2200px);
+  height: auto;
+  border-radius: 8px;
+  background: #ffffff;
+}
+.bb-diagram-stage-modal .docusaurus-mermaid-container svg {
+  min-width: 720px;
+}
+
+/* Prevent horizontal overflow across docs layout containers on narrow screens */
+.theme-doc-markdown {
+  min-width: 0;
+  max-width: 100%;
+}
+.theme-doc-markdown pre {
+  max-width: 100%;
+}
 
 .theme-code-block { border: 1px solid var(--bb-rule); box-shadow: none; }
 .menu { font-size: 0.92rem; }

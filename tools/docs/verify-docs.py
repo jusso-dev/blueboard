@@ -42,25 +42,30 @@ def fail(msg: str) -> None:
 
 
 def check_architecture() -> None:
-    drawio = "docs/architecture/azure-architecture.drawio"
-    svg = "docs/architecture/azure-architecture.svg"
-    png = "docs/architecture/azure-architecture.png"
-    for path in (drawio, svg, png):
-        if not os.path.exists(path):
-            fail(f"missing architecture diagram file: {path}")
-    for path in (drawio, svg):
-        raw = open(path, encoding="utf-8").read()
-        try:
-            ET.fromstring(raw)
-        except ET.ParseError as exc:
-            fail(f"invalid XML in {path}: {exc}")
-        if path == svg and ("&amp;amp;" in raw or "&amp;lt;" in raw or "&amp;gt;" in raw):
-            fail(f"double-escaped XML entity in {path}")
-    with open(png, "rb") as fh:
-        if fh.read(8) != b"\x89PNG\r\n\x1a\n":
-            fail(f"invalid PNG signature in {png}")
-    if os.path.getsize(png) < 50_000:
-        fail(f"architecture PNG unexpectedly small: {png}")
+    diagrams = [
+        ("architecture", "docs/architecture/azure-architecture"),
+        ("threat-map", "docs/architecture/threat-model-map"),
+    ]
+    for label, stem in diagrams:
+        drawio = f"{stem}.drawio"
+        svg = f"{stem}.svg"
+        png = f"{stem}.png"
+        for path in (drawio, svg, png):
+            if not os.path.exists(path):
+                fail(f"missing {label} diagram file: {path}")
+        for path in (drawio, svg):
+            raw = open(path, encoding="utf-8").read()
+            try:
+                ET.fromstring(raw)
+            except ET.ParseError as exc:
+                fail(f"invalid XML in {path}: {exc}")
+            if path == svg and ("&amp;amp;" in raw or "&amp;lt;" in raw or "&amp;gt;" in raw):
+                fail(f"double-escaped XML entity in {path}")
+        with open(png, "rb") as fh:
+            if fh.read(8) != b"\x89PNG\r\n\x1a\n":
+                fail(f"invalid PNG signature in {png}")
+        if os.path.getsize(png) < 50_000:
+            fail(f"{label} PNG unexpectedly small: {png}")
 
 
 def check_deliverables(combined_only: bool) -> tuple[int, int]:
@@ -149,6 +154,54 @@ def check_markdown_links() -> int:
     return len(md_files)
 
 
+def check_consistency() -> tuple[int, int, int]:
+    """Verify flagship docs match live code counts and contain no known stale trust claims."""
+    board_tools = open("api/Blueboard.Api/Mcp/BoardTools.cs", encoding="utf-8").read()
+    n_tools = len(re.findall(r"\[McpToolTrigger\(", board_tools))
+
+    n_actions = 0
+    for cat in sorted(glob.glob("api/Blueboard.Api/Actions/Catalog*.cs")):
+        raw = open(cat, encoding="utf-8").read()
+        n_actions += len(re.findall(r'^\s+new\("[a-z0-9_]+",', raw, re.MULTILINE))
+
+    n_playbooks = len([p for p in glob.glob("playbooks/*.md") if os.path.basename(p).lower() != "readme.md"])
+
+    expected_patterns = [
+        ("README.md", rf"\b{n_tools} MCP tools\b", f"README.md must report {n_tools} MCP tools"),
+        ("README.md", rf"\b{n_actions}\b.*action", f"README.md must report {n_actions} brokered actions"),
+        ("README.md", rf"\b{n_playbooks} playbooks\b", f"README.md must report {n_playbooks} playbooks"),
+        ("website/src/pages/index.tsx", rf"<strong>{n_tools}</strong>", f"website/src/pages/index.tsx must report {n_tools} MCP tools"),
+        ("website/src/pages/index.tsx", rf"<strong>{n_actions}</strong>", f"website/src/pages/index.tsx must report {n_actions} actions"),
+        ("website/src/pages/index.tsx", rf"<strong>{n_playbooks}</strong>", f"website/src/pages/index.tsx must report {n_playbooks} playbooks"),
+        ("docs/architecture/azure-architecture.svg", rf"{n_tools} MCP tools", f"azure-architecture.svg must report {n_tools} MCP tools"),
+        ("docs/architecture/azure-architecture.svg", rf"{n_actions} policy-gated", f"azure-architecture.svg must report {n_actions} policy-gated actions"),
+    ]
+    for path, pattern, msg in expected_patterns:
+        raw = open(path, encoding="utf-8").read()
+        if not re.search(pattern, raw, re.IGNORECASE):
+            fail(f"docs drift detected: {msg}")
+
+    stale_patterns = [
+        (r"http://localhost:8080", "stale demo port http://localhost:8080 (use http://localhost:3417/dev-login)"),
+        (r"\b42 threats\b", "stale threat count '42 threats' (threat model covers TM-01–TM-60)"),
+        (r"TM-01[–-]TM-26", "stale threat range 'TM-01–TM-26' (use TM-01–TM-60)"),
+        (r"branch `enterprise-readiness`", "stale branch reference 'enterprise-readiness'"),
+    ]
+    scan_files = (
+        ["README.md", "website/src/pages/index.tsx"]
+        + sorted(glob.glob("docs/*.md"))
+        + sorted(glob.glob("docs/assurance/*.md"))
+        + sorted(glob.glob("docs/design/*.md"))
+    )
+    for sf in scan_files:
+        raw = open(sf, encoding="utf-8").read()
+        for pat, desc in stale_patterns:
+            if re.search(pat, raw):
+                fail(f"stale claim in {sf}: {desc}")
+
+    return n_tools, n_actions, n_playbooks
+
+
 def main() -> None:
     args = set(sys.argv[1:])
     unknown = args - {"--combined-only"}
@@ -159,7 +212,11 @@ def main() -> None:
     check_architecture()
     n_pdf, n_docx = check_deliverables(combined_only)
     n_md = check_markdown_links()
-    print(f"OK: architecture diagram + {n_pdf} PDFs + {n_docx} DOCXs + {n_md} Markdown files verified (0 errors).")
+    n_tools, n_actions, n_playbooks = check_consistency()
+    print(
+        f"OK: architecture + threat-map diagrams + {n_pdf} PDFs + {n_docx} DOCXs + {n_md} Markdown files verified "
+        f"(code sync: {n_tools} MCP tools, {n_actions} actions, {n_playbooks} playbooks; 0 errors)."
+    )
 
 
 if __name__ == "__main__":

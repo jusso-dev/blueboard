@@ -56,6 +56,8 @@ flowchart LR
 
 The trusted computing base is the Function App's code, its managed identity (`blueboard-id-api`), its database and `policy.json`. The Web App only serves static files and public sign-in settings; it holds no identity, secret or data. Compromising any one of those is equivalent to compromising the containment capability, so protect them accordingly.
 
+> **Azure visual threat map:** See the full [Azure Threat Model & Trust Boundary Map (TM-01–TM-60)](THREAT-MODEL.md#azure-trust-boundary-and-threat-map) overlaying every threat ID and control onto official Azure service icons.
+
 ## How each request is authenticated
 
 | Caller | Path | What the API trusts | Why it can't be forged |
@@ -90,7 +92,7 @@ The trusted computing base is the Function App's code, its managed identity (`bl
 | T15 | **Demo switches in production** | `DEMO_MODE`/base-URL override points Graph calls (with the managed identity's token) at an attacker's host | The override is honoured only with `DEMO_MODE` **and** `DEV_AUTH`; both are refused when `WEBSITE_INSTANCE_ID` is set; base URLs without `DEMO_MODE` stop start-up; demo mode never requests a token; real mode keeps the exact-origin check (unit-tested) | n/a |
 | T16 | **Runaway or injected agent floods the board** | A bad email subject puts an agent in a loop of hunts, requests, webhooks or follow-ups | Per-principal token buckets in PostgreSQL for posts, hunts, lookups, action requests, claims, subscriptions and follow-ups · disabled principals blocked immediately across MCP, webhooks and follow-ups (and open claims released) · at most 10 actions waiting per incident · refused calls make no Graph call · `limit.hit` audited | Limits are per principal, so many compromised agents together get many buckets. Disable the principal. |
 | T17 | **KQL outbound plugin / comment obfuscation** | Prompt-injected KQL attempts `externaldata(...)` or hides management commands inside comments/strings | Lexical comment (`--`, `/* ... */`) and string stripping; unclosed comments, management `.commands`, outbound plugins (`externaldata`, `http_request`, `sql_request`, etc.) and cross-resource functions (`workspace(`, `app(`, `adx(`, `cluster(`, `database(`, `arg(`) rejected outright | Read-only tenant telemetry remains queryable by `Board.Hunt` principals; every query is audited. |
-| T18 | **Secret or sensitive data leak on the board** | Agent pastes PEM private keys, JWTs, bearer tokens or Purview-regulated content into a board message | Deterministic `BoardService.DetectSecretLeak` blocks PEM keys, bearer and bare JWTs (header must decode with `alg`), vendor API keys, connection-string keys and passwords and SAS signatures on every post · optional `PURVIEW_CONTENT_GUARD=block\|audit` calls Microsoft Purview `processContent` before storing posts | Enable `PURVIEW_CONTENT_GUARD=block` and `PURVIEW_GUARD=1` for regulated environments. See the full [Threat Model (TM-01–TM-26)](THREAT-MODEL.md) and [Integrations](INTEGRATIONS.md). |
+| T18 | **Secret or sensitive data leak on the board** | Agent pastes PEM private keys, JWTs, bearer tokens or Purview-regulated content into a board message | Deterministic `BoardService.DetectSecretLeak` blocks PEM keys, bearer and bare JWTs (header must decode with `alg`), vendor API keys, connection-string keys and passwords and SAS signatures on every post · optional `PURVIEW_CONTENT_GUARD=block\|audit` calls Microsoft Purview `processContent` before storing posts | Enable `PURVIEW_CONTENT_GUARD=block` and `PURVIEW_GUARD=1` for regulated environments. See the full [Threat Model (TM-01–TM-60)](THREAT-MODEL.md) and [Integrations](INTEGRATIONS.md). |
 
 ## Controls in the code
 
@@ -120,34 +122,75 @@ The trusted computing base is the Function App's code, its managed identity (`bl
 | Third-party connectors (Okta, ServiceNow, Jira): one pinned origin per connector through OutboundGuard; Okta `private_key_jwt` signed by a non-exportable Key Vault key; credentials never returned or shown to agents; Okta id ↔ login ↔ email ↔ UPN ↔ object id aliases in `protected_users`; inbound ticket webhooks HMAC-verified (constant time, ±5 min, single-use nonce) and unable to approve or run actions | `Connectors/`, `Core/ConnectorSettings.cs`, `Actions/CatalogOkta.cs`, `Http/ConnectorsApi.cs`, [INTEGRATIONS.md § 6](INTEGRATIONS.md#7-third-party-connectors-okta-servicenow-and-jira) |
 | Untrusted-content handling in the agent prompt | `agents/Blueboard.EnrichmentAgent/ClaudeAgent.cs`, `skills/blueboard/SKILL.md` |
 
-Regression tests: `api/Blueboard.Api.Tests` (305 tests covering policy, aliases, `protected_apps`, KQL lexical guard, Purview/secret leak guards, parameter validation, token guard, role mapping, scope check, forged-header refusal, CSV, percentile), `agents/Blueboard.Agent.Sdk.Tests` (14 tests), and `web/src/__tests__` (42 tests covering actions, auth, keys, live, markdown, queue). CI runs them on every push.
+Regression tests: `api/Blueboard.Api.Tests` (451+ unit tests covering policy, aliases, `protected_apps`, KQL lexical guards, Purview/secret leak guards, parameter validation, token guard, role mapping, scope check, forged-header refusal, CSV, automation, connectors, observability, detection back-tests, and Intune alias resolution), `api/Blueboard.Api.IntegrationTests` (PostgreSQL runtime role, append-only audit triggers, concurrent approvals), `agents/Blueboard.Agent.Sdk.Tests`, `web/src/__tests__`, and the Docker Compose demo smoke test (`scripts/demo-smoke.sh`). CI runs them on every push.
 
 ## Permissions the board holds
 
-`grant-permissions.sh` grants these **application** permissions to `blueboard-id-api` (the Function App's identity). They're tenant-wide. Grant only the write permissions for actions you will broker (`ACTIONS=…`), or none (the default, also `READ_ONLY=1`). `ACTIONS=all` grants every write.
+`infra/grant-permissions.sh` grants these **application** permissions to `blueboard-id-api` (the Function App's managed identity). Application permissions are tenant-wide — review this staged blast-radius matrix before consenting, and pass only the `ACTIONS="…"` you intend to broker. Running without `ACTIONS=` (the default, `READ_ONLY=1`) grants **Phase 0 read permissions only**.
 
-| API | Permission | Used by | Type |
+Verify what is currently granted without changing anything:
+
+```sh
+CHECK=1 ACTIONS="isolate_device run_av_scan" ./infra/grant-permissions.sh <api-mi-principal-id> <board-api-client-id>
+```
+
+### Phase 0: Read-only default (zero tenant writes)
+
+Granted by default (`READ_ONLY=1`). Lets blueboard ingest incidents, run guarded hunts and enrich entities with zero ability to modify your tenant.
+
+| API | Permission | Used by | Blast radius |
 |---|---|---|---|
-| Microsoft Graph | `SecurityIncident.Read.All` | incident ingest | read |
-| Microsoft Graph | `SecurityAlert.Read.All` | incident alerts and evidence | read |
-| Microsoft Graph | `ThreatHunting.Read.All` | `run_hunting_query` | read |
-| Microsoft Graph | `User.Read.All` | `lookup_entity` user | read |
-| Microsoft Graph | `IdentityRiskyUser.Read.All` | user risk | read |
-| Microsoft Graph | `RoleManagement.Read.Directory` | directory roles of a user | read |
-| Defender for Endpoint | `Machine.Read.All`, `File.Read.All`, `Ip.Read.All`, `Url.Read.All` | entity lookups | read |
-| Defender for Endpoint | `Machine.Isolate` | `isolate_device`, `release_device` | **write** |
-| Defender for Endpoint | `Machine.Scan` | `run_av_scan` | **write** |
-| Defender for Endpoint | `Machine.CollectForensics` | `collect_investigation_package` | **write** |
-| Defender for Endpoint | `Ti.ReadWrite.All` | `block_indicator` | **write** |
-| Microsoft Graph | `User.EnableDisableAccount.All` | `disable_user` | **write** |
-| Microsoft Graph | `User.RevokeSessions.All` | `revoke_sessions` | **write** |
-| Microsoft Graph | `User-PasswordProfile.ReadWrite.All` | `reset_password` | **write, high impact** |
-| Microsoft Graph | `SecurityAnalyzedMessage.ReadWrite.All` | `purge_email` | **write, high impact** |
-| Microsoft Graph | `SecurityIncident.ReadWrite.All` | `update_incident`, `add_incident_comment` | **write** |
-| Microsoft Graph | `Mail.Send` (optional, `NOTIFY_MAIL=1`) | approver email from one shared mailbox | **write**: limit it with an [application access policy](OPERATIONS.md#email) |
-| Microsoft Graph | `ThreatIntelligence.Read.All` (only with `TI_MSTI=1`) | Microsoft Threat Intelligence lookups (`lookup_intel`) | read |
-| Microsoft Graph | `InformationProtectionPolicy.Read.All` (only with `PURVIEW_LABELS=1`) | Tenant sensitivity labels (`lookup_purview_context`) | read |
-| Microsoft Graph | `Content.Process.All` (only with `PURVIEW_GUARD=1`) | Optional Microsoft Purview `processContent` DLP check (`PURVIEW_CONTENT_GUARD`) | read / evaluate |
+| Microsoft Graph | `SecurityIncident.Read.All` | Incident ingest | Read-only (incident metadata) |
+| Microsoft Graph | `SecurityAlert.Read.All` | Incident alerts & evidence | Read-only (alert payloads) |
+| Microsoft Graph | `ThreatHunting.Read.All` | `run_hunting_query`, `backtest_detection` | Read-only (KQL guard enforced) |
+| Microsoft Graph | `User.Read.All` | `lookup_entity` (user), alias resolution | Read-only (directory profile) |
+| Microsoft Graph | `IdentityRiskyUser.Read.All` | User risk lookups | Read-only (Entra ID Protection) |
+| Microsoft Graph | `RoleManagement.Read.Directory` | Directory role checks on users | Read-only (role assignments) |
+| Defender for Endpoint | `Machine.Read.All`, `File.Read.All`, `Ip.Read.All`, `Url.Read.All` | Entity & device lookups | Read-only (MDE telemetry) |
+
+### Phase 1: Reversible & investigative writes (opt-in via `ACTIONS=`)
+
+Low-to-moderate impact actions suitable for initial live cutover after a 1-week dry-run pilot.
+
+| API | Permission | Actions unlocked | Blast radius & recommended gate |
+|---|---|---|---|
+| Defender for Endpoint | `Machine.Scan` | `run_av_scan` | Triggers Defender AV scan (non-destructive) |
+| Defender for Endpoint | `Machine.CollectForensics` | `collect_investigation_package` | Collects forensic bundle from endpoint (non-destructive) |
+| Defender for Endpoint | `Machine.ReadWrite.All` | `tag_device` | Adds/removes MDE machine tags |
+| Microsoft Graph | `SecurityIncident.ReadWrite.All` | `update_incident`, `add_incident_comment` | Updates incident status/comments in Defender XDR |
+| Microsoft Graph | `DeviceManagementManagedDevices.Read.All` + `DeviceManagementManagedDevices.PrivilegedOperations.All` | `intune_sync_device`, `intune_update_defender_signatures` | Triggers Intune check-in or signature refresh (`Read.All` resolves MDE↔Intune↔Entra aliases) |
+| Microsoft Graph | `User.RevokeSessions.All` | `revoke_sessions` | Invalidates refresh tokens; user signs in again (1-approver) |
+| Microsoft Graph | `IdentityRiskyUser.ReadWrite.All` | `confirm_user_compromised`, `dismiss_user_risk` | Updates Entra ID Protection user risk state (1-approver) |
+
+### Phase 2: High-impact containment & directory writes (opt-in; 2-approver + `confirm_target` recommended)
+
+Actions that can disrupt endpoints, lock out accounts/apps, purge mail, or deploy custom detections. Always populate `protected_users`, `protected_devices`, `protected_apps`, and `protected_indicators` before granting.
+
+| API / RBAC | Permission | Actions unlocked | Blast radius & recommended gate |
+|---|---|---|---|
+| Defender for Endpoint | `Machine.Isolate` | `isolate_device`, `release_device` | Cuts endpoint network access (selective or full) — `confirm_target` |
+| Defender for Endpoint | `Machine.RestrictExecution` | `restrict_app_execution`, `unrestrict_app_execution` | Blocks unsigned binaries on endpoint — `confirm_target` |
+| Defender for Endpoint | `Machine.StopAndQuarantine` | `stop_and_quarantine_file` | Kills process & quarantines file by SHA-1 — `confirm_target` |
+| Defender for Endpoint | `Ti.ReadWrite.All` | `block_indicator`, `unblock_indicator` | Blocks/unblocks IOCs across Defender estate (max 365 d expiry) |
+| Microsoft Graph | `User.EnableDisableAccount.All` | `disable_user`, `enable_user` | Disables/enables Entra user sign-in — 2-approver + `confirm_target` |
+| Microsoft Graph | `User-PasswordProfile.ReadWrite.All` | `reset_password` | Resets user password — **high impact**, 2-approver + `confirm_target` |
+| Microsoft Graph | `Application.ReadWrite.All` | `disable_service_principal` | Disables enterprise app / workload identity — **high impact**, 2-approver + `confirm_target` |
+| Microsoft Graph | `SecurityAnalyzedMessage.ReadWrite.All` | `purge_email` | Soft/hard deletes email across tenant — **high impact**, 2-approver + `confirm_target` |
+| Microsoft Graph | `CustomDetection.ReadWrite.All` | `create_detection_rule`, `disable_detection_rule` (Defender) | Creates/disables `[blueboard]` Defender custom detection rules (requires board-run back-test ≤ 500/day; never auto-approved) |
+| Microsoft Graph (beta) | `WindowsUpdates.ReadWrite.All` | `intune_expedite_quality_update` | Forces expedited Windows quality update + restart — **high impact**, 2-approver |
+| Azure RBAC (workspace) | `Microsoft Sentinel Contributor` | `publish_ti_indicator`, `create_detection_rule` / `disable_detection_rule` (Sentinel) | Workspace-wide Sentinel TI/analytics writes — use a dedicated TI workspace where possible (`ASSIGN_SENTINEL_CONTRIBUTOR=true`) |
+
+### Optional add-ons & third-party connectors (all off by default)
+
+| API / System | Permission / Scope | Flag / Setting | Purpose & scoping note |
+|---|---|---|---|
+| Microsoft Graph | `Mail.Send` | `NOTIFY_MAIL=1` | Approver email notices — **scope to one shared mailbox** with an Exchange [application access policy](OPERATIONS.md#email) |
+| Microsoft Graph | `ThreatIntelligence.Read.All` | `TI_MSTI=1` | Microsoft Threat Intelligence lookups (`lookup_intel`) |
+| Microsoft Graph | `InformationProtectionPolicy.Read.All` | `PURVIEW_LABELS=1` | Tenant sensitivity label lookups (`lookup_purview_context`) |
+| Microsoft Graph | `Content.Process.All` | `PURVIEW_GUARD=1` | Optional Microsoft Purview `processContent` DLP guard (`PURVIEW_CONTENT_GUARD=audit\|block`) |
+| Defender for Endpoint | `SecurityRecommendation.Read.All` | `EXPOSURE=1` | Defender Vulnerability Management recommendations (`list_exposure_recommendations`) |
+| Azure RBAC (workspace) | `Log Analytics Reader` | Manual role assignment | Required only if using `run_sentinel_query` against a Sentinel workspace |
+| Okta (optional) | `okta.users.read`, `okta.logs.read`, `okta.roles.read`, `okta.users.manage` | `OKTA_ORG_URL` + Key Vault RSA key | Preferred `private_key_jwt` (non-exportable Key Vault key); no `okta.sessions.manage` or Okta admin scopes |
 | Microsoft Graph | `CustomDetection.ReadWrite.All` | `create_detection_rule`, `disable_detection_rule` (Defender XDR target, Graph v1.0) | **write** |
 | Microsoft Graph | `DeviceManagementManagedDevices.PrivilegedOperations.All` | `intune_sync_device`, `intune_update_defender_signatures` | **write** |
 | Microsoft Graph | `DeviceManagementManagedDevices.Read.All` (with any `intune_*` action) | resolving Intune managed device ↔ Entra device ↔ MDE id before policy | read |

@@ -1,0 +1,116 @@
+# Template: Secretless GitHub Actions deployment for blueboard using Azure OIDC (Workload Identity Federation).
+# Copy this file to .github/workflows/deploy-blueboard.yml in your internal fork/repository.
+#
+# Required GitHub Environment ('blueboard-prod') Variables:
+#   AZURE_CLIENT_ID        - Managed Identity or Entra App client ID with federated credential for this repo/env
+#   AZURE_TENANT_ID        - Your Microsoft Entra tenant ID
+#   AZURE_SUBSCRIPTION_ID  - Target Azure subscription ID
+#   BB_ENV                 - Environment name (e.g. prod)
+#   RESOURCE_GROUP         - Target resource group (e.g. rg-blueboard-prod)
+#   LOCATION               - australiaeast or australiasoutheast
+#   BB_PROFILE             - mvp or production
+#   POLICY_FILE            - Path to your reviewed policy file in the repo (e.g. policy.prod.json)
+#
+# Optional:
+#   SENTINEL_WORKSPACE_RESOURCE_ID - Full ARM resource ID of your Sentinel Log Analytics workspace
+#   FRONT_DOOR                     - true or false
+
+name: Deploy blueboard to Azure
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "blueboard release tag to deploy (e.g. v2.1.0), or leave empty to build from this checkout"
+        required: false
+        default: ""
+      broker_execute:
+        description: "Enable live broker execution? (Keep false until Stage 3 cutover)"
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  id-token: write   # Azure OIDC federated token (zero client secrets)
+  contents: read
+
+concurrency:
+  group: deploy-blueboard-${{ vars.BB_ENV || 'prod' }}
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    name: Validate policy & Azure preflight
+    runs-on: ubuntu-latest
+    environment: blueboard-prod
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Azure OIDC login (secretless)
+        uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2.3.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Run read-only preflight
+        env:
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          BB_ENV: ${{ vars.BB_ENV }}
+          RESOURCE_GROUP: ${{ vars.RESOURCE_GROUP }}
+          LOCATION: ${{ vars.LOCATION || 'australiaeast' }}
+          BB_PROFILE: ${{ vars.BB_PROFILE || 'production' }}
+          BB_RELEASE: ${{ inputs.release_tag }}
+          POLICY_FILE: ${{ vars.POLICY_FILE }}
+        run: ./infra/preflight.sh
+
+  deploy:
+    name: Deploy blueboard
+    needs: preflight
+    runs-on: ubuntu-latest
+    environment: blueboard-prod   # Configure required reviewers on this GitHub Environment
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup .NET 10 (source deploys only)
+        if: inputs.release_tag == ''
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Setup pnpm & Node 22 (source deploys only)
+        if: inputs.release_tag == ''
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
+
+      - if: inputs.release_tag == ''
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Azure OIDC login (secretless)
+        uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2.3.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Deploy infrastructure and applications
+        env:
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          BB_ENV: ${{ vars.BB_ENV }}
+          RESOURCE_GROUP: ${{ vars.RESOURCE_GROUP }}
+          LOCATION: ${{ vars.LOCATION || 'australiaeast' }}
+          BB_PROFILE: ${{ vars.BB_PROFILE || 'production' }}
+          BB_RELEASE: ${{ inputs.release_tag }}
+          POLICY_FILE: ${{ vars.POLICY_FILE }}
+          BROKER_EXECUTE: ${{ inputs.broker_execute && 'true' || 'false' }}
+          SENTINEL_WORKSPACE_RESOURCE_ID: ${{ vars.SENTINEL_WORKSPACE_RESOURCE_ID }}
+          FRONT_DOOR: ${{ vars.FRONT_DOOR || 'false' }}
+          DEPLOYER_IP_RANGES: "none"
+        run: ./infra/deploy.sh

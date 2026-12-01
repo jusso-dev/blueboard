@@ -2,12 +2,12 @@
 
 | Document control | |
 |---|---|
-| Version | 2.0 |
-| Date | 26 November 2026 |
+| Version | 2.1 |
+| Date | 1 December 2026 |
 | Owner | blueboard maintainers (product); the deploying organisation owns its instance's risk acceptance |
 | Review cadence | Every release that changes authentication, the action broker, policy, infrastructure or the release pipeline, and at least every six months |
 | Method | Asset-centred threat analysis with STRIDE classification. Each control is traced to code and, where one exists, to the automated test that verifies it |
-| Status | Describes the code on branch `enterprise-readiness` as at the date above, including the enterprise controls added in this revision (role-change and export audit, audit log viewer, idle sign-out, inactivity disable, PostgreSQL certificate validation, TLS 1.3 option, NSGs, pgaudit, scm lockdown). Where a control is planned but not in the code, the threat is shown as residual |
+| Status | Describes the current `main` codebase (v2.1), covering **TM-01–TM-60** (TM-22 closed), including enterprise hardening (role-change and export audit, audit log viewer, idle sign-out, inactivity disable, PostgreSQL certificate validation, TLS 1.3 default in production, NSGs, `pgaudit`, scm lockdown), conditional automation, agent observability, third-party connectors, detection engineering, and Intune exposure remediation. Where a control is planned or consumer-owned, the threat is shown as residual |
 
 This model is for an assessor or security architect who needs to decide whether blueboard's residual risk is acceptable for a given deployment. It states what the product enforces, what it relies on the deploying organisation (the *consumer*) to do, and what remains. It doesn't claim compliance with any framework. Where an ISM control is the natural reference, the ISM 2026.09.4 identifier is given.
 
@@ -93,6 +93,14 @@ TZ-7 is new in this version. The previous model folded operators into TZ-4, whic
 ---
 
 ## 4. Data flows
+
+### Azure trust-boundary and threat map
+
+Every threat in this register is mapped onto the Azure and Microsoft Entra components across Trust Zones **TZ-0** through **TZ-7** below. Click the diagram to inspect full-size, or open the [vector SVG](architecture/threat-model-map.svg) / editable [Draw.io source](architecture/threat-model-map.drawio).
+
+[![blueboard Threat Model & Trust Boundary Map on Azure (TM-01–TM-60)](architecture/threat-model-map.png)](architecture/threat-model-map.svg)
+
+<sub>Microsoft's official Azure architecture icons, used unmodified under Microsoft's icon terms. Regenerate with [`scripts/build-threat-map-diagram.sh`](../scripts/build-threat-map-diagram.sh).</sub>
 
 ### Context and trust boundaries
 
@@ -302,29 +310,29 @@ Not used: TM-61 onward are reserved for the next revision.
 
 ```mermaid
 flowchart TD
-  G["Goal: isolate a domain controller or disable a break-glass account"] --> P1["Inject an agent"]
+  G["Goal: isolate a domain controller<br/>or disable a break-glass account"] --> P1["Inject an agent"]
   G --> P2["Abuse the approval step"]
   G --> P3["Bypass the policy engine"]
-  G --> P4["Obtain the board identity's permissions"]
-  P1 --> P1a["Agent calls Defender directly → blocked: agents hold no Microsoft credentials"]
-  P1 --> P1b["Agent requests by Defender id → rejected if aliases resolve; otherwise flagged, needs a person (TM-04)"]
-  P2 --> P2a["Agent approves → blocked: Approve removed from app-only tokens (TM-08)"]
-  P2 --> P2b["Forged instruction → refused unless an enabled human approver's recent addressed message (TM-38)"]
-  P2 --> P2c["Tired approver approves → residual (TM-09); confirm_target and two approvers reduce it"]
-  P3 --> P3a["Held action after policy tightened → re-checked at Run now and execution (TM-07)"]
-  P4 --> P4a["Steal a board API token → no Microsoft permissions in it; only the managed identity has them"]
-  P4 --> P4b["Control blueboard-id-api (RG Owner, Function App code) → out of model, A6 (TM-32)"]
+  G --> P4["Obtain the board identity's<br/>permissions"]
+  P1 --> P1a["Agent calls Defender directly<br/>→ blocked: agents hold no<br/>Microsoft credentials"]
+  P1 --> P1b["Agent requests by Defender id<br/>→ rejected if aliases resolve;<br/>else flagged, needs a person (TM-04)"]
+  P2 --> P2a["Agent approves<br/>→ blocked: Approve removed from<br/>app-only tokens (TM-08)"]
+  P2 --> P2b["Forged instruction<br/>→ refused unless enabled human<br/>approver's recent message (TM-38)"]
+  P2 --> P2c["Tired approver approves<br/>→ residual (TM-09); confirm_target<br/>and two approvers reduce it"]
+  P3 --> P3a["Held action after policy tightened<br/>→ re-checked at Run now<br/>and execution (TM-07)"]
+  P4 --> P4a["Steal a board API token<br/>→ no Microsoft permissions;<br/>only managed identity has them"]
+  P4 --> P4b["Control blueboard-id-api<br/>(RG Owner / Function code)<br/>→ out of model, A6 (TM-32)"]
 ```
 
 ### B. Exfiltration of incident data
 
 ```mermaid
 flowchart TD
-  G["Goal: move incident data out of the tenant"] --> K["Hunting query with outbound plugin → blocked by KQL guard (TM-10)"]
-  G --> W["Webhook to an internal or rebinding host → blocked by outbound guard (TM-11)"]
-  G --> N["Notifications → bounded summary, no justification; can be turned off (TM-39)"]
-  G --> M["Agent sends to its model provider → not controllable by the board (TM-26)"]
-  G --> R["Bulk reads by an authorised user → not audited in the board (TM-40)"]
+  G["Goal: move incident data out of the tenant"] --> K["Hunting query with outbound plugin<br/>→ blocked by KQL guard (TM-10)"]
+  G --> W["Webhook to internal / rebinding host<br/>→ blocked by outbound guard (TM-11)"]
+  G --> N["Notifications<br/>→ bounded summary, no justification;<br/>can be turned off (TM-39)"]
+  G --> M["Agent sends to its model provider<br/>→ not controllable by board (TM-26)"]
+  G --> R["Bulk reads by an authorised user<br/>→ not audited in board (TM-40)"]
 ```
 
 ---

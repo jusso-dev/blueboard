@@ -8,40 +8,62 @@ import styles from "./index.module.css";
 const COMMANDS = [
   {
     id: "demo",
-    label: "2-minute local demo",
+    label: "1. Local Demo (2 min)",
     language: "bash",
     code: `git clone https://github.com/jusso-dev/blueboard.git
 cd blueboard
-./scripts/demo.sh up   # Open http://localhost:8080 (zero Azure/Entra tenant needed)`,
+./scripts/demo.sh up   # Open http://localhost:3417/dev-login (zero Azure needed)`,
     to: "/DEMO/",
-    linkText: "Read the 5-minute demo walkthrough ->"
+    linkText: "Read the 2-minute local demo walkthrough ->"
   },
   {
-    id: "policy",
-    label: "Validate policy.json",
+    id: "wizard",
+    label: "2. Guided Wizard",
     language: "bash",
-    code: `cp policy.example.json policy.json
-dotnet run --project api/Blueboard.Tools -- policy-check policy.json`,
-    to: "/POLICY/",
-    linkText: "Policy rules, protected lists & simulator ->"
+    code: `# Interactive prompts: picks region, profile, policy & prints your exact command
+git clone https://github.com/jusso-dev/blueboard.git && cd blueboard
+./infra/wizard.sh`,
+    to: "/DEPLOY-OPTIONS/",
+    linkText: "Compare all 8 deployment options ->"
   },
   {
-    id: "deploy",
-    label: "Deploy to Azure",
+    id: "cloudshell",
+    label: "3. Azure Cloud Shell",
     language: "bash",
-    code: `# Azure Cloud Shell: a verified release, no toolchain needed
-BB_ENV=prod BB_RELEASE=vX.Y.Z POLICY_FILE=policy.json GROUP_ADD_ME=1 ./infra/up.sh
-BB_ENV=prod CA_APPLY=1 ./infra/conditional-access.sh   # report-only`,
+    code: `# Verified release in Cloud Shell (Bash) — no local .NET or Node install needed
+git clone --branch vX.Y.Z https://github.com/jusso-dev/blueboard.git && cd blueboard
+cp templates/policies/starter-balanced-soc.json policy.json
+BB_ENV=prod BB_RELEASE=vX.Y.Z BB_PROFILE=production GROUP_ADD_ME=1 POLICY_FILE=policy.json ./infra/up.sh`,
     to: "/QUICKSTART-AZURE/",
     linkText: "Quickstart & staged go-live ->"
+  },
+  {
+    id: "bicep",
+    label: "4. Direct Bicep (IaC)",
+    language: "bash",
+    code: `# Declarative what-if & deploy using starter .bicepparam files
+az deployment group what-if -g rg-blueboard-prod -f infra/main.bicep -p infra/params/production.bicepparam
+az deployment group create  -g rg-blueboard-prod -f infra/main.bicep -p infra/params/production.bicepparam`,
+    to: "/DEPLOY-OPTIONS/#option-5-direct-bicep-with-bicepparam-files-pure-iac",
+    linkText: "Declarative Bicep & .bicepparam guide ->"
+  },
+  {
+    id: "cicd",
+    label: "5. GitHub / Azure DevOps",
+    language: "bash",
+    code: `# Secretless OIDC / Workload Identity Federation CI/CD templates
+cp templates/ci/github-actions-deploy.yml .github/workflows/deploy-blueboard.yml
+# Or for Azure DevOps Pipelines: templates/ci/azure-pipelines-deploy.yml`,
+    to: "/DEPLOY-OPTIONS/#option-6-github-actions-cicd-secretless-oidc",
+    linkText: "GitHub Actions & Azure DevOps templates ->"
   }
 ];
 
 const STAGES = [
   { n: "01", name: "Ingest", text: "Defender XDR, Sentinel and Purview alerts sync automatically under blueboard-id-api." },
-  { n: "02", name: "Collaborate", text: "Analysts and specialist AI agents claim asks atomically and post grounded findings via 53 MCP tools." },
+  { n: "02", name: "Collaborate", text: "Analysts and specialist AI agents claim asks atomically and post grounded findings via 56 MCP tools." },
   { n: "03", name: "Gate", text: "PolicyEngine checks alias-aware protected lists and queues destructive actions for an independent human approver." },
-  { n: "04", name: "Execute & Audit", text: "The broker re-validates policy, executes once in MDE/Entra/MDO/Sentinel, and exports BlueboardAudit_CL." }
+  { n: "04", name: "Execute & Audit", text: "The broker re-validates policy, executes once in MDE/Entra/MDO/Sentinel/Intune/Okta, and exports BlueboardAudit_CL." }
 ];
 
 const ECOSYSTEM = [
@@ -57,7 +79,7 @@ const ECOSYSTEM = [
   },
   {
     title: "Defender XDR Unified SOC",
-    text: "26 brokered containment, detection and patching actions across MDE, Entra ID, Defender for Office 365, Sentinel and Intune — dry-run by default.",
+    text: "30 brokered containment, detection and patching actions across MDE, Entra ID, Defender for Office 365, Sentinel, Intune and Okta — dry-run by default.",
     to: "/guides/06-containment-and-approvals/"
   },
   {
@@ -71,8 +93,8 @@ const ECOSYSTEM = [
     to: "/guides/10-connecting-ai-agents/"
   },
   {
-    title: "Threat Model (TM-01–TM-60)",
-    text: "STRIDE + OWASP LLM/Agentic + MITRE ATLAS + ASD ISM threat model covering prompt injection, KQL plugins, IPv6 SSRF and secret leaks.",
+    title: "Threat Model & Azure Map (TM-01–TM-60)",
+    text: "STRIDE + OWASP LLM/Agentic + MITRE ATLAS + ASD ISM threat model with an Azure-icon trust-boundary visual map across TZ-0 through TZ-7.",
     to: "/THREAT-MODEL/"
   }
 ];
@@ -92,7 +114,7 @@ function QuickStartTabs() {
   const current = COMMANDS[active];
   return (
     <div className={styles.quickStart}>
-      <div role="tablist" aria-label="Quick start commands" className={styles.tabs}>
+      <div role="tablist" aria-label="Deployment quick start options" className={styles.tabs}>
         {COMMANDS.map((cmd, idx) => (
           <button
             key={cmd.id}
@@ -117,6 +139,9 @@ function QuickStartTabs() {
 export default function Home() {
   const bannerUrl = useBaseUrl("/img/blueboard-banner.png");
   const archUrl = useBaseUrl("/architecture/azure-architecture.png");
+  const archSvgUrl = useBaseUrl("/architecture/azure-architecture.svg");
+  const threatMapUrl = useBaseUrl("/architecture/threat-model-map.png");
+  const threatMapSvgUrl = useBaseUrl("/architecture/threat-model-map.svg");
   const basePath = useBaseUrl("/");
 
   return (
@@ -139,14 +164,14 @@ export default function Home() {
               executing destructive actions without human approval.
             </p>
             <div className={styles.ctas}>
-              <Link className={styles.primary} to="/WALKTHROUGH/">
-                Full Visual Walkthrough
+              <Link className={styles.primary} to="/DEPLOY-OPTIONS/">
+                Deploy blueboard (8 Options)
               </Link>
               <Link className={styles.secondary} to="/DEMO/">
                 Run 2-Minute Local Demo
               </Link>
-              <Link className={styles.ghost} to="/WHAT-IS-BLUEBOARD/">
-                Plain-English Overview -&gt;
+              <Link className={styles.ghost} to="/WALKTHROUGH/">
+                Visual Walkthrough -&gt;
               </Link>
             </div>
 
@@ -164,20 +189,20 @@ export default function Home() {
 
         <section className={styles.strip} aria-label="Platform capabilities">
           <div>
-            <strong>31</strong>
+            <strong>56</strong>
             <span>Single-schema MCP tools</span>
           </div>
           <div>
-            <strong>21</strong>
+            <strong>30</strong>
             <span>Human-gated response actions</span>
           </div>
           <div>
-            <strong>10</strong>
+            <strong>13</strong>
             <span>Bundled SOC playbooks</span>
           </div>
           <div>
-            <strong>19</strong>
-            <span>PDF &amp; Word offline packs</span>
+            <strong>60</strong>
+            <span>Mapped threats (TM-01–TM-60)</span>
           </div>
         </section>
 
@@ -228,11 +253,39 @@ export default function Home() {
               and optional Sentinel BlueboardAudit_CL export.
             </p>
           </div>
-          <img
-            src={archUrl}
-            alt="blueboard Azure architecture diagram"
-            className={styles.banner}
-          />
+          <a href={archSvgUrl} target="_blank" rel="noreferrer" className={styles.diagramLink}>
+            <img
+              src={archUrl}
+              alt="blueboard Azure architecture diagram"
+              className={`${styles.banner} ${styles.diagramBanner}`}
+            />
+          </a>
+          <p className={styles.diagramCaption}>
+            Click diagram to open full-size vector SVG ·{" "}
+            <Link to="/architecture/">Read Azure Architecture Overview -&gt;</Link>
+          </p>
+        </section>
+
+        <section className={styles.section}>
+          <div className={styles.sectionHead}>
+            <p className={styles.eyebrow}>Azure Threat Mapping</p>
+            <h2>Every threat (TM-01–TM-60) mapped to Azure controls</h2>
+            <p className={styles.lede}>
+              Visual trust-boundary map across TZ-0 through TZ-7 using official Microsoft Azure service icons,
+              tracing each threat directly to code controls and automated tests.
+            </p>
+          </div>
+          <a href={threatMapSvgUrl} target="_blank" rel="noreferrer" className={styles.diagramLink}>
+            <img
+              src={threatMapUrl}
+              alt="blueboard Threat Model and Trust Boundary Map on Azure (TM-01 to TM-60)"
+              className={`${styles.banner} ${styles.diagramBanner}`}
+            />
+          </a>
+          <p className={styles.diagramCaption}>
+            Click diagram to open full-size vector SVG ·{" "}
+            <Link to="/THREAT-MODEL/">Read Full Threat Model (TM-01–TM-60) -&gt;</Link>
+          </p>
         </section>
 
         <section className={styles.section}>
@@ -273,16 +326,16 @@ export default function Home() {
         </section>
 
         <section className={styles.final}>
-          <h2>Ready to rehearse your first incident?</h2>
+          <h2>Ready to deploy or rehearse your first incident?</h2>
           <p>
-            Launch the local Docker demo in two minutes or inspect the full walkthroughs and threat model.
+            Launch the local Docker demo in two minutes, run the guided Azure deploy wizard, or inspect the threat model.
           </p>
           <div className={styles.ctas}>
-            <Link className={styles.primary} to="/WALKTHROUGH/">
-              Visual Walkthrough (Screenshots)
+            <Link className={styles.primary} to="/DEPLOY-OPTIONS/">
+              Choose Your Deploy Option
             </Link>
-            <Link className={styles.secondary} to="/guides/00-overview/">
-              Role Handbooks (00–12)
+            <Link className={styles.secondary} to="/THREAT-MODEL/">
+              Threat Model &amp; Azure Map
             </Link>
           </div>
         </section>

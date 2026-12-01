@@ -97,12 +97,12 @@ const config: Config = {
         {
           title: "Start",
           items: [
+            { label: "Deploy Options (8 Paths)", to: "/DEPLOY-OPTIONS/" },
             { label: "Visual Walkthrough", to: "/WALKTHROUGH/" },
             { label: "What is blueboard?", to: "/WHAT-IS-BLUEBOARD/" },
             { label: "Azure Quickstart", to: "/QUICKSTART-AZURE/" },
             { label: "2-Minute Local Demo", to: "/DEMO/" },
-            { label: "Sentinel MCP & Purview", to: "/INTEGRATIONS/" },
-            { label: "Walkthroughs 00–12", to: "/guides/00-overview/" }
+            { label: "Sentinel MCP & Purview", to: "/INTEGRATIONS/" }
           ]
         },
         {
@@ -141,7 +141,13 @@ const config: Config = {
       darkTheme: darkCode,
       additionalLanguages: ["bash", "powershell", "json", "yaml", "kusto", "csharp", "python", "typescript", "diff"]
     },
-    mermaid: { theme: { light: "neutral", dark: "dark" } }
+    mermaid: {
+      theme: { light: "neutral", dark: "dark" },
+      options: {
+        flowchart: { useMaxWidth: true, htmlLabels: true, curve: "basis" },
+        sequence: { useMaxWidth: true, wrap: true }
+      }
+    }
   } satisfies Preset.ThemeConfig
 };
 

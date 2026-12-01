@@ -32,6 +32,12 @@ Blueboard speaks standard Streamable HTTP MCP (`/runtime/webhooks/mcp`) with Ent
 - [`kql/sentinel-blueboard-audit.kql`](kql/sentinel-blueboard-audit.kql) — Auditing Blueboard itself via `BlueboardAudit_CL`.
 - [`kql/detection-backtest-samples.kql`](kql/detection-backtest-samples.kql) — Candidate detections to run through `backtest_detection` before `create_detection_rule`.
 
+## CI/CD & Declarative Bicep Deployment Templates (`templates/ci/`, `infra/params/`)
+
+- [`ci/github-actions-deploy.yml`](ci/github-actions-deploy.yml) — Secretless GitHub Actions workflow using Azure OIDC Workload Identity Federation (`azure/login@v2`) with Environment approval gates.
+- [`ci/azure-pipelines-deploy.yml`](ci/azure-pipelines-deploy.yml) — Secretless Azure DevOps Pipeline using a Workload Identity Federation service connection and staged `Preflight` → `Deploy` approval gates.
+- [`../infra/params/mvp.bicepparam`](../infra/params/mvp.bicepparam) & [`../infra/params/production.bicepparam`](../infra/params/production.bicepparam) — Declarative Bicep parameter templates for `az deployment group what-if` / `create`.
+
 ## Sample Defender, Sentinel & Purview Incident Fixtures (`templates/incidents/`)
 
 Realistic Graph Security API incident payloads exercising cloud app, service principal, mailbox rule, Purview DLP / Insider Risk, blob storage, DNS, and Azure resource evidence:

@@ -41,14 +41,14 @@ Think of it as a team whiteboard for each alert.
 
 ## What to be aware of
 
-blueboard is an early version. Before you rely on it:
+Before you rely on blueboard in production:
 
-- **It hasn't been used against a live Microsoft environment yet.** It has been tested thoroughly with realistic simulated data, but every real action (locking accounts, isolating devices and so on) should be tried in a test environment first.
-- **The example AI assistant sends alert details outside Australia.** It uses Anthropic's Claude through Microsoft, which isn't offered in an Australian region yet. The board itself stays in Australia. If that matters to you, use an assistant hosted in Australia instead.
-- **It needs someone technical to set up and look after it.** Setup takes one command, but it needs a Microsoft administrator to grant permissions, and someone to review the safety rules.
-- **There's no formal support.** It's an open-source project, not a supported product.
-- **Old data isn't removed automatically.** You'll need to decide how long to keep alert history and arrange clean-up to match your record-keeping rules.
-- **Running costs.** Expect a modest monthly Azure bill for a small web server, a database and the background service. The exact amount depends on your settings and usage.
+- **Test every write action in a non-production tenant first.** The `mvp` profile has been deployed against a live Defender tenant in read-only, dry-run mode, and the test suite exercises every policy and approval rule, but live brokered containment actions (`BROKER_EXECUTE=true`) and the private-network `production` profile should be validated in your own non-production tenant before production cutover.
+- **The example AI assistant sends alert details outside Australia.** It uses Anthropic's Claude through Microsoft Foundry, which isn't offered in an Australian region yet. The board itself stays in Australia (`australiaeast` or `australiasoutheast`). If prompts must remain in Australia, connect an agent backed by an Australian-hosted model instead.
+- **It needs someone technical to set up and look after it.** Setup can be guided with `./infra/wizard.sh` or `./infra/up.sh`, but a Microsoft Entra administrator must review and grant permissions, and your SOC must populate `policy.json` protected lists and enforce Conditional Access.
+- **There's no formal commercial support or certification.** It's open-source software (MIT licence) you run in your own subscription; see the [Trust Center](assurance/TRUST-CENTER.md) for assurance evidence and known limitations.
+- **Automated retention is opt-in.** By default records are kept indefinitely until you set `RETENTION_DAYS` (minimum 30 days) to purge resolved incidents, threads and finished actions on a daily schedule; `audit_log` is always retained append-only.
+- **Running costs.** Expect a modest monthly Azure bill for App Service, Azure Functions (Flex Consumption) and PostgreSQL; see [Quickstart § Costs](QUICKSTART-AZURE.md#costs).
 
 ## Who it's for
 

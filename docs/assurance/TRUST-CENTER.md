@@ -4,13 +4,37 @@ This is the starting point for a security, risk or procurement review of blueboa
 
 blueboard is open-source software (MIT licence) that **you deploy and run in your own Azure subscription and Microsoft Entra tenant**. It isn't a hosted service. There is no vendor cloud, no telemetry back to the authors and no vendor access to your deployment.
 
+## Assessor snapshot
+
+| Dimension | What blueboard enforces | Verification evidence |
+|---|---|---|
+| **Hosting & residency** | Customer-owned single-tenant resource group locked to `australiaeast` or `australiasoutheast` (`@allowed` in `infra/main.bicep`) | Bicep template + `infra/tests/up-test.sh` |
+| **Credentials & auth** | Secretless core: Entra JWT per call (PKCE for humans, app-only for agents), Entra-only PostgreSQL, managed identities (`blueboard-id-api` / `blueboard-id-db`) | `SecurityTests`, `RuntimeRoleTests`, `/setup` |
+| **Separation of duties** | Agents never hold `Board.Approve` or `Board.Admin` (stripped in code & refused by scripts); SQL enforces `decided_by <> requested_by`; optional 2-approver + typed `confirm_target` | `ApprovalTests`, `BoardTests`, `AutomationTests` |
+| **Execution safety** | Read-only permissions (`READ_ONLY=1`) and dry-run (`BROKER_EXECUTE=false`) by default; alias-aware `protected_*` lists re-checked at request, approval, Run now and execution | `PolicyTests`, `AdversarialAndIntegrationsTests` |
+| **Audit & tamper-evidence** | Append-only `audit_log` (triggers block `UPDATE`/`DELETE`/`TRUNCATE` for all roles including owner); `pgaudit` DDL logging; 1-min export to `BlueboardAudit_CL` (365 d) in `production` | `RuntimeRoleTests`, `OpsTests`, 9 Sentinel rules |
+| **Supply chain** | SHA-pinned GitHub Actions, CodeQL, `pnpm audit` & NuGet vulnerability gates, SPDX SBOM, SHA-256 checksums and Sigstore build provenance on releases | `.github/workflows/{ci,codeql,release}.yml` |
+
+> **What blueboard does not claim (read before risk acceptance):**
+> - **No formal certification or third-party penetration test** has been published; assessors should run the self-collected evidence checks in [Assurance evidence](PEN-TEST-AND-ASSURANCE-EVIDENCE.md) and scope an independent test before `BROKER_EXECUTE=true`.
+> - **Consumer-owned controls still matter:** Conditional Access policies are created in **report-only** mode until you enforce them (`CA_STATE=on`), `policy.json` protected lists must be populated for your estate, and any AI agent's LLM provider data residency is controlled by where you host that agent.
+> - **Deployment maturity:** The `mvp` profile has been deployed against a live Defender tenant in read-only dry-run mode; preview the `production` profile with `az deployment group what-if` and test write actions in a non-production tenant first.
+
+### Visual trust-boundary & threat map (TM-01–TM-60)
+
+[![blueboard Threat Model & Trust Boundary Map on Azure](../architecture/threat-model-map.png)](../architecture/threat-model-map.svg)
+
+<sub>All 60 threats mapped across Trust Zones TZ-0 to TZ-7 using official Microsoft Azure icons. Click for full-size SVG, or inspect the full register in [Threat model](../THREAT-MODEL.md).</sub>
+
+## Assurance pack
+
 | Assurance document | What it answers |
 |---|---|
 | [Shared responsibility](SHARED-RESPONSIBILITY.md) | What the code does for you, what Microsoft does, and what you must do |
 | [Data flows and inventory](DATA-FLOWS.md) | What data is stored, where it lives, how long it's kept and every outbound connection |
 | [Assurance evidence and pen testing](PEN-TEST-AND-ASSURANCE-EVIDENCE.md) | Evidence you can collect yourself and a suggested scope for an independent test |
-| [Security guide](../SECURITY.md) | Trust boundaries, controls in the code, Microsoft permissions, hardening checklist, incident runbook |
-| [Threat model](../THREAT-MODEL.md) | 42 threats with inherent and residual ratings, control ownership, test evidence and risk acceptance |
+| [Security guide](../SECURITY.md) | Trust boundaries, controls in the code, staged Microsoft permissions & blast radius, hardening checklist, incident runbook |
+| [Threat model](../THREAT-MODEL.md) | 60 threats (TM-01–TM-60; TM-22 closed) with Azure visual map, inherent/residual ratings, control ownership, test evidence and risk acceptance |
 | [Operational assurance review](../OPERATIONS.md#admin-centre-and-assurance-review) | Readiness checks, configuration posture, access review, audit evidence and deployment verification |
 | [ISM statement of applicability](ISM-SOA.md) | Optional ISM-specific mapping for organisations that require it |
 

@@ -6,7 +6,7 @@ Key architectural properties:
 
 - **Australian data residency by construction**: `infra/main.bicep` deploys every component into `australiaeast` or `australiasoutheast` and refuses all other regions.
 - **Zero-secret cloud posture**: Entra ID delegated tokens (PKCE) for browsers, Entra workload identities for agents, and a single user-assigned managed identity (`blueboard-id-api`) for Microsoft Graph, Defender for Endpoint, Log Analytics, PostgreSQL, Storage, Key Vault and Azure Monitor.
-- **Single-schema API interoperability**: C# contract records in `api/Blueboard.Contracts` generate the 31 MCP tool schemas (`/runtime/webhooks/mcp`), the REST API OpenAPI 3.1 specification (`/api/openapi.json`) and the typed .NET Agent SDK simultaneously.
+- **Single-schema API interoperability**: C# contract records in `api/Blueboard.Contracts` generate the 56 MCP tool schemas (`/runtime/webhooks/mcp`), the REST API OpenAPI 3.1 specification (`/api/openapi.json`) and the typed .NET Agent SDK simultaneously.
 - **Deterministic, model-free truth**: Incident summaries, verdict disagreements, IOC evidence grounding, playbook step unlocking and SOC MTTx reports are computed deterministically in C# and PostgreSQL — never hallucinated by an LLM.
 
 # Azure deployment architecture

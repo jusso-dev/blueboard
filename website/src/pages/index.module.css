@@ -40,8 +40,13 @@
   display: block; width: 100%; height: auto; border-radius: 14px;
   border: 1px solid var(--bb-rule); box-shadow: 0 20px 50px -24px rgba(0, 0, 0, 0.55);
 }
+.diagramLink { display: block; }
+.diagramBanner { background: #ffffff; cursor: zoom-in; }
+.diagramCaption {
+  margin: 0.75rem 0 0; text-align: center; font-size: 0.88rem; color: var(--bb-muted);
+}
 
-.quickStart { max-width: 48rem; margin: 2rem auto 0; text-align: left; }
+.quickStart { max-width: 56rem; margin: 2rem auto 0; text-align: left; min-width: 0; }
 .tabs { display: flex; gap: 0.35rem; margin-bottom: 0.5rem; flex-wrap: wrap; }
 .tab, .tabActive {
   font: inherit; font-size: 0.85rem; font-weight: 600; padding: 0.38rem 0.85rem;
@@ -99,8 +104,11 @@
 .card p { margin: 0 0 1rem; font-size: 0.92rem; color: var(--bb-muted); line-height: 1.58; }
 .more { font-size: 0.87rem; font-weight: 600; color: var(--bb-accent); }
 
-.packsWrap { overflow-x: auto; border: 1px solid var(--bb-rule); border-radius: 14px; background: var(--bb-surface); }
-.packs { width: 100%; margin: 0; border-collapse: collapse; font-size: 0.94rem; }
+.packsWrap {
+  overflow-x: auto; -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--bb-rule); border-radius: 14px; background: var(--bb-surface);
+}
+.packs { width: 100%; min-width: 520px; margin: 0; border-collapse: collapse; font-size: 0.94rem; }
 .packs th, .packs td { border: 0; border-bottom: 1px solid var(--bb-rule); padding: 0.9rem 1.1rem; text-align: left; }
 .packs tr:last-child td { border-bottom: 0; }
 .packs thead th { background: var(--bb-soft); font-size: 0.83rem; text-transform: uppercase; letter-spacing: 0.08em; }
@@ -116,7 +124,11 @@
 
 @media (max-width: 996px) {
   .strip, .stages, .cards { grid-template-columns: repeat(2, 1fr); }
+  .section { padding: 3.75rem 1rem 0; }
 }
 @media (max-width: 600px) {
+  .hero { padding: 3rem 0.9rem 2rem; }
   .strip, .stages, .cards { grid-template-columns: 1fr; }
+  .packs th, .packs td { padding: 0.7rem 0.85rem; font-size: 0.88rem; }
+  .final { margin: 3.5rem 0.9rem 3rem; padding: 2.2rem 1.1rem; }
 }

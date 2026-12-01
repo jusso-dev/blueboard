@@ -35,6 +35,7 @@ done
 if [[ "$check_only" -eq 0 ]]; then
   if [[ "$skip_diagram" -eq 0 ]]; then
     ./scripts/build-architecture-diagram.sh
+    ./scripts/build-threat-map-diagram.sh
   fi
   if [[ "$combined_only" -eq 1 ]]; then
     ./tools/docs/build-all.sh --combined-only

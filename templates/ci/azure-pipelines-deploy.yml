@@ -1,0 +1,97 @@
+# Template: Secretless Azure DevOps Pipeline for blueboard using Workload Identity Federation.
+# Prerequisites:
+#   1. Create an Azure Resource Manager service connection using Workload Identity Federation
+#      with Owner (or Contributor + conditioned RBAC Admin) on your target resource group.
+#   2. Run ./infra/entra-app.sh, ./infra/entra-groups.sh, and ./infra/grant-permissions.sh once
+#      under your Entra administrator roles (separation of duties).
+#   3. Create an Azure DevOps Environment ('blueboard-prod') with manual approval checks.
+
+trigger: none
+
+parameters:
+  - name: environmentName
+    displayName: "Environment name (BB_ENV)"
+    type: string
+    default: "prod"
+  - name: location
+    displayName: "Australian Azure region"
+    type: string
+    default: "australiaeast"
+    values:
+      - australiaeast
+      - australiasoutheast
+  - name: profile
+    displayName: "Security profile"
+    type: string
+    default: "production"
+    values:
+      - production
+      - mvp
+  - name: releaseTag
+    displayName: "Published blueboard release tag (e.g. v2.1.0)"
+    type: string
+    default: "v2.1.0"
+  - name: policyFile
+    displayName: "Reviewed policy file path in repo"
+    type: string
+    default: "policy.json"
+
+variables:
+  # Replace with your Workload Identity Federation Azure service connection name
+  azureServiceConnection: "blueboard-azure-wif"
+  resourceGroup: "rg-blueboard-${{ parameters.environmentName }}"
+
+stages:
+  - stage: Preflight
+    displayName: "Preflight & Policy Check"
+    jobs:
+      - job: Verify
+        pool:
+          vmImage: "ubuntu-latest"
+        steps:
+          - task: AzureCLI@2
+            displayName: "Run read-only preflight"
+            inputs:
+              azureSubscription: "$(azureServiceConnection)"
+              scriptType: "bash"
+              scriptLocation: "inlineScript"
+              inlineScript: |
+                set -euo pipefail
+                BB_ENV="${{ parameters.environmentName }}" \
+                RESOURCE_GROUP="$(resourceGroup)" \
+                LOCATION="${{ parameters.location }}" \
+                BB_PROFILE="${{ parameters.profile }}" \
+                BB_RELEASE="${{ parameters.releaseTag }}" \
+                POLICY_FILE="${{ parameters.policyFile }}" \
+                  ./infra/preflight.sh
+
+  - stage: Deploy
+    displayName: "Deploy to Azure"
+    dependsOn: Preflight
+    jobs:
+      - deployment: DeployBlueboard
+        displayName: "Deploy Bicep + Verified Release Packages"
+        environment: "blueboard-${{ parameters.environmentName }}"
+        pool:
+          vmImage: "ubuntu-latest"
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - task: AzureCLI@2
+                  displayName: "Deploy blueboard (dry-run by default)"
+                  inputs:
+                    azureSubscription: "$(azureServiceConnection)"
+                    scriptType: "bash"
+                    scriptLocation: "inlineScript"
+                    inlineScript: |
+                      set -euo pipefail
+                      BB_ENV="${{ parameters.environmentName }}" \
+                      RESOURCE_GROUP="$(resourceGroup)" \
+                      LOCATION="${{ parameters.location }}" \
+                      BB_PROFILE="${{ parameters.profile }}" \
+                      BB_RELEASE="${{ parameters.releaseTag }}" \
+                      POLICY_FILE="${{ parameters.policyFile }}" \
+                      DEPLOYER_IP_RANGES="none" \
+                        ./infra/deploy.sh

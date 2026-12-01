@@ -49,9 +49,10 @@ const sidebars: SidebarsConfig = {
     { type: "doc", id: "security/01-security", label: "Security Controls Pack (Printable)" }
   ],
   operations: [
+    { type: "doc", id: "DEPLOY-OPTIONS", label: "Deploy Options (Start Here)" },
     { type: "doc", id: "QUICKSTART-AZURE", label: "Quickstart & Staged Go-Live" },
     { type: "doc", id: "ENTERPRISE-ACCESS", label: "SSO & Role-Based Access" },
-    { type: "doc", id: "DEPLOYMENT", label: "Azure Deployment" },
+    { type: "doc", id: "DEPLOYMENT", label: "Azure Deployment Reference" },
     { type: "doc", id: "OPERATIONS", label: "Operations & Monitoring" },
     { type: "doc", id: "MIGRATION", label: "Migration Notes" },
     { type: "doc", id: "admin/deployment-guide", label: "Admin Deployment Guide" },

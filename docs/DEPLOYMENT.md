@@ -1,6 +1,6 @@
 # Deploying blueboard to Azure
 
-> **New here?** [QUICKSTART-AZURE.md](QUICKSTART-AZURE.md) is the short, staged path (who does what, Cloud Shell or workstation, go-live stages). [ENTERPRISE-ACCESS.md](ENTERPRISE-ACCESS.md) covers single sign-on, group-based roles, Conditional Access and PIM. This page is the full reference.
+> **Looking for the simplest path?** Start with [Deploy Options](DEPLOY-OPTIONS.md) (compare all 8 ways to deploy — interactive wizard `./infra/wizard.sh`, local Docker demo, Cloud Shell, declarative `.bicepparam`, GitHub Actions OIDC, and Azure DevOps Pipelines) or [QUICKSTART-AZURE.md](QUICKSTART-AZURE.md) for the staged go-live. [ENTERPRISE-ACCESS.md](ENTERPRISE-ACCESS.md) covers single sign-on, group-based roles, Conditional Access and PIM. This page is the full reference.
 
 This guide takes a new Azure subscription to a running board in **Australia East** (or Australia Southeast): a React front end on an **App Service Web App**, a C# back end on **Azure Functions (Flex Consumption, .NET 10)**, and **PostgreSQL**. Every resource goes in the one Australian region you choose. The scripts in [`infra/`](../infra) do the work: each one is idempotent, checks your sign-in before it changes anything, and prints what it changes.
 
