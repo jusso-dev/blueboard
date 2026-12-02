@@ -81,6 +81,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - The setup check "Approver notifications" is now "Notifications" and covers the new events.
+- Schedule runs, system job heartbeats (`/schedules` System jobs) and Sentinel watchlist sync and discovery errors now store and show a board error's message, or only the exception type for anything else (transport, driver and parser errors can carry hosts, ports and query text). Full details stay in the application log.
+- A schedule run cancelled part-way (host shutdown, aborted Run now) is recorded as `error` ("cancelled before it finished") instead of staying `running`.
+- A cron expression that never fires in the next year (for example `0 0 30 2 *`) is refused when a schedule is created or updated, instead of being saved with no next run.
 
 ### Security
 

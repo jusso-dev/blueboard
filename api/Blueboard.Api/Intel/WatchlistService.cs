@@ -312,7 +312,7 @@ public sealed class WatchlistService(Db db, Audit audit, MsClient ms, Settings s
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                armError = ex.Message;
+                armError = ErrorText.Safe(ex);
                 log.LogWarning(ex, "Sentinel ARM watchlist discovery failed; attempting Log Analytics KQL fallback");
             }
         }
@@ -414,7 +414,7 @@ public sealed class WatchlistService(Db db, Audit audit, MsClient ms, Settings s
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            var err = ex.Message.Length > 300 ? ex.Message[..300] : ex.Message;
+            var err = ErrorText.Safe(ex);
             await using var cmd = db.Command("update watchlists set last_synced_at = now(), last_sync_status = 'error', last_sync_error = @e, updated_at = now() where id = @id")
                 .With("e", err).With("id", wl.Id);
             await cmd.ExecuteNonQueryAsync(CancellationToken.None);
@@ -552,7 +552,7 @@ public sealed class WatchlistService(Db db, Audit audit, MsClient ms, Settings s
             }
             catch (Exception ex) when (ex is not OperationCanceledException && sourceMode == "auto")
             {
-                armError = ex.Message;
+                armError = ErrorText.Safe(ex);
                 log.LogWarning(ex, "Sentinel ARM watchlist fetch failed for {Alias}; falling back to KQL", sentinelAlias);
             }
         }

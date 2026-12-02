@@ -108,6 +108,24 @@ public class WatchlistAndScheduleTests
     }
 
     [Fact]
+    public void Cron_schedule_for_an_impossible_date_has_no_next_run()
+    {
+        // 30 February parses but never fires: the schedule service refuses it instead of saving next_run_at = null.
+        Assert.Null(CronSchedule.Parse("0 0 30 2 *").NextUtc(DateTimeOffset.UtcNow));
+        Assert.Equal(new DateTimeOffset(2027, 2, 28, 0, 0, 0, TimeSpan.Zero),
+            CronSchedule.Parse("0 0 28 2 *").NextUtc(new DateTimeOffset(2026, 3, 1, 0, 0, 0, TimeSpan.Zero)));
+    }
+
+    [Fact]
+    public void Background_job_errors_show_board_messages_but_only_the_type_of_anything_else()
+    {
+        Assert.Equal("watchlist 'x' not found", ErrorText.Safe(BoardException.NotFound("watchlist 'x'")));
+        var driver = new InvalidOperationException("Host=db.internal;Username=blueboard_app failed: select * from secrets");
+        Assert.Equal("InvalidOperationException", ErrorText.Safe(driver));
+        Assert.Equal(10, ErrorText.Safe(new BoardException(new string('x', 50)), 10).Length);
+    }
+
+    [Fact]
     public void Playbooks_carry_deterministic_sha256_content_hash()
     {
         var set = Playbooks.Load(Path.Combine(AppContext.BaseDirectory, "playbooks"));

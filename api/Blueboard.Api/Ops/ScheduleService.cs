@@ -232,6 +232,7 @@ public sealed class ScheduleService(
         string? summary = null;
         string? error = null;
         Guid? msgId = null;
+        OperationCanceledException? cancelled = null;
 
         try
         {
@@ -307,10 +308,19 @@ public sealed class ScheduleService(
                     throw new BoardException($"unsupported schedule kind '{s.Kind}'");
             }
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (OperationCanceledException ex)
         {
+            // Host shutdown or an aborted Run now: record it, so the run doesn't show "running" for ever.
+            cancelled = ex;
             status = "error";
-            error = ex.Message.Length > 400 ? ex.Message[..400] : ex.Message;
+            error = "cancelled before it finished";
+            summary = $"Failed: {error}";
+        }
+        catch (Exception ex)
+        {
+            if (ex is not BoardException) log.LogWarning(ex, "schedule {ScheduleId} ({Name}) failed", s.Id, s.Name);
+            status = "error";
+            error = ErrorText.Safe(ex, 400);
             summary = $"Failed: {error}";
         }
 
@@ -327,6 +337,7 @@ public sealed class ScheduleService(
             """).With("st", status).With("e", error).With("m", msgId).With("id", s.Id))
             await updSched.ExecuteNonQueryAsync(CancellationToken.None);
 
+        if (cancelled is not null) throw cancelled;
         return (await ListRunsAsync(s.Id, 1, ct)).First();
     }
 
@@ -406,8 +417,7 @@ public sealed class ScheduleService(
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             sw.Stop();
-            var err = ex.Message.Length > 300 ? ex.Message[..300] : ex.Message;
-            await UpsertSystemJobAsync(jobId, "error", (int)sw.ElapsedMilliseconds, null, err);
+            await UpsertSystemJobAsync(jobId, "error", (int)sw.ElapsedMilliseconds, null, ErrorText.Safe(ex));
             throw;
         }
     }
@@ -487,6 +497,8 @@ public sealed class ScheduleService(
         var kind = input.Kind.Trim().ToLowerInvariant();
         if (!Kinds.Contains(kind)) throw new BoardException($"kind must be one of {string.Join(", ", Kinds)}");
         var cron = CronSchedule.Parse(input.CronExpr);
+        if (cron.NextUtc(DateTimeOffset.UtcNow) is null)
+            throw new BoardException($"cron_expr '{cron.Expression}' never fires in the next year (check the day and month)");
         var minGap = cron.MinIntervalMinutes(DateTimeOffset.UtcNow);
         if (kind is "kql_hunt" or "watchlist_sync" && minGap < 15)
             throw new BoardException($"{kind} schedules must run at most once every 15 minutes");

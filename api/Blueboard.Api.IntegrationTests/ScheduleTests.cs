@@ -1,5 +1,6 @@
 using Blueboard.Api.Board;
 using Blueboard.Api.Core;
+using Blueboard.Api.Data;
 using Blueboard.Api.Graph;
 using Blueboard.Api.Intel;
 using Blueboard.Api.Ops;
@@ -14,9 +15,9 @@ public sealed class ScheduleTests(TestBoard t) : IClassFixture<TestBoard>
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    private ScheduleService Service()
+    private ScheduleService Service(HttpClient? http = null, MsOrigins? origins = null)
     {
-        var ms = new MsClient(new HttpClient());
+        var ms = new MsClient(http ?? new HttpClient(), origins: origins);
         var runner = new PlaybookRunner(t.Db, t.Board, t.System, t.Playbooks);
         var enrich = new Enrichment(t.Db, t.Audit, t.Board, ms);
         var watchlists = new WatchlistService(t.Db, t.Audit, ms, t.Settings, NullLogger<WatchlistService>.Instance);
@@ -48,6 +49,47 @@ public sealed class ScheduleTests(TestBoard t) : IClassFixture<TestBoard>
     }
 
     [DbFact]
+    public async Task A_cron_that_never_fires_is_refused()
+    {
+        var me = await t.As("analyst");
+        var ex = await Assert.ThrowsAsync<BoardException>(() => Service().CreateAsync(me, Prompt("Thirtieth of February", "0 0 30 2 *"), Ct));
+        Assert.Contains("never fires", ex.Message);
+    }
+
+    [DbFact]
+    public async Task A_failed_run_records_a_safe_error_and_a_cancelled_run_is_not_left_running()
+    {
+        var s = Service();
+        var me = await t.As("analyst");
+        // A watchlist_sync schedule whose watchlist was deleted after it was created: the run fails with a board error.
+        var row = await s.CreateAsync(me, Prompt("Run recording check"), Ct);
+        await using (var c = t.Db.Command("update schedules set kind = 'watchlist_sync', config = '{\"alias\":\"gone\"}'::jsonb where id = @id").With("id", row.Id))
+            await c.ExecuteNonQueryAsync(Ct);
+        var run = await s.RunNowAsync(me, row.Id, Ct);
+        Assert.Equal("error", run.Status);
+        Assert.Equal("watchlist 'gone' not found", run.Error);
+        Assert.NotNull(run.FinishedAt);
+
+        // A transport failure (connection refused, DNS) carries hosts and ports: only its type is stored and shown.
+        var broken = Service(new HttpClient(new Throws(new HttpRequestException("Connection refused (internal-proxy.corp.local:3128)"))), MsOrigins.Real with { Mocked = true });
+        var failing = await broken.CreateAsync(me, new ScheduleInput("Unreachable hunt", null, "kql_hunt", "0 8 * * *", "UTC", "triage",
+            A1.El(new { query = "DeviceProcessEvents | take 1", target = "defender" }), true), Ct);
+        run = await broken.RunNowAsync(me, failing.Id, Ct);
+        Assert.Equal("error", run.Status);
+        Assert.Equal("HttpRequestException", run.Error);
+        Assert.DoesNotContain("corp.local", (await broken.GetAsync(failing.Id, Ct))!.LastError);
+
+        // Cancelled mid-run (host shutdown while the hunting query is in flight): the run is closed, not left running.
+        using var cts = new CancellationTokenSource();
+        var hunting = Service(new HttpClient(new CancelOnSend(cts)), MsOrigins.Real with { Mocked = true });
+        var hunt = await hunting.CreateAsync(me, new ScheduleInput("Cancelled hunt", null, "kql_hunt", "0 8 * * *", "UTC", "triage",
+            A1.El(new { query = "DeviceProcessEvents | take 1", target = "defender" }), true), Ct);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => hunting.RunNowAsync(me, hunt.Id, cts.Token));
+        Assert.Equal(0, await t.ScalarAsync("select count(*) from schedule_runs where schedule_id = @s and status = 'running'", ("s", hunt.Id)));
+        Assert.Equal(1, await t.ScalarAsync("select count(*) from schedule_runs where schedule_id = @s and status = 'error' and error = 'cancelled before it finished'", ("s", hunt.Id)));
+    }
+
+    [DbFact]
     public async Task Overview_tells_an_agent_it_cannot_edit()
     {
         var s = Service();
@@ -55,5 +97,20 @@ public sealed class ScheduleTests(TestBoard t) : IClassFixture<TestBoard>
         Assert.False(overview.GetProperty("can_edit").GetBoolean());
         overview = A1.El(await s.OverviewAsync(await t.As("analyst"), Ct));
         Assert.True(overview.GetProperty("can_edit").GetBoolean());
+    }
+
+    private sealed class Throws(Exception ex) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) => Task.FromException<HttpResponseMessage>(ex);
+    }
+
+    private sealed class CancelOnSend(CancellationTokenSource cts) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            await cts.CancelAsync();
+            ct.ThrowIfCancellationRequested();
+            throw new OperationCanceledException(cts.Token);
+        }
     }
 }
