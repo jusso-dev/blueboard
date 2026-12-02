@@ -13,11 +13,35 @@ import { completeShortcode, insertAtCaret, replaceShortcodes } from "../lib/emoj
 import { isAllowedGifUrl, parseGifCommand, searchLocalGifs, type GifItem, type GifPayload, type GifSearchResponse } from "../lib/gifs";
 import { useMe } from "./shell";
 import { useListNav } from "./shortcuts";
+import { FOCUSABLE, trapTarget } from "../lib/focus";
 import { cx, Empty, ErrorLine, Input, Select, Spinner, useMediaQuery, useStoredState } from "./ui";
 import { IconArrowDown, IconAt, IconBack, IconClose, IconGif, IconSend, IconSmilePlus } from "./icons";
 
-const POST_TYPES = ["chat", "question", "finding", "ioc", "verdict", "status"] as const;
+export const POST_TYPES = ["chat", "question", "finding", "ioc", "verdict", "status"] as const;
 const NEW_IOC: IocDraft = { kind: "ip", value: "", verdict: "suspicious" };
+
+export type PostPlan =
+  | { kind: "gif"; query: string }
+  | { kind: "invalid"; error: string }
+  | { kind: "empty" }
+  | { kind: "post"; request: { channel: string; type: string; body: string; payload?: { indicators: IocDraft[] }; parent_id?: string; incident?: string } };
+
+/**
+ * What pressing Send does with the composer's contents: start a /gif search, refuse an invalid indicator, do nothing
+ * for an empty message, or post this request. An IOC needs no prose: the body defaults to a one-line description.
+ */
+export function planPost(d: { body: string; type: (typeof POST_TYPES)[number]; ioc: IocDraft; channel: string; parentId?: string; incident?: string | null }): PostPlan {
+  const isIoc = d.type === "ioc";
+  if (!isIoc) {
+    const cmd = parseGifCommand(d.body);
+    if (cmd) return { kind: "gif", query: cmd.query };
+  }
+  const payload = isIoc ? iocPayload(d.ioc) : undefined;
+  if (typeof payload === "string") return { kind: "invalid", error: payload };
+  const text = replaceShortcodes(d.body.trim()) || (isIoc ? `Indicator: ${d.ioc.kind} ${d.ioc.value.trim()} (${d.ioc.verdict})` : "");
+  if (!text) return { kind: "empty" };
+  return { kind: "post", request: { channel: d.channel, type: d.type, body: text, payload, parent_id: d.parentId, incident: d.incident ?? undefined } };
+}
 
 /** The composer grows with its text up to this share of the viewport, then scrolls. */
 const GROW_MAX = 0.4;
@@ -119,27 +143,19 @@ export function Composer({
   };
 
   const submit = async () => {
-    if (!isIoc) {
-      const cmd = parseGifCommand(body);
-      if (cmd) {
-        setBody("");
-        ping.reset();
-        await startGifShuffle(cmd.query);
-        return;
-      }
+    const plan = planPost({ body, type, ioc, channel, parentId, incident });
+    if (plan.kind === "gif") {
+      setBody("");
+      ping.reset();
+      await startGifShuffle(plan.query);
+      return;
     }
-    const payload = isIoc ? iocPayload(ioc) : undefined;
-    if (typeof payload === "string") return setErr(payload);
-    // An IOC needs no prose: the body defaults to a one-line description of the indicator.
-    const text = replaceShortcodes(body.trim()) || (isIoc ? `Indicator: ${ioc.kind} ${ioc.value.trim()} (${ioc.verdict})` : "");
-    if (!text || busy) return;
+    if (plan.kind === "invalid") return setErr(plan.error);
+    if (plan.kind === "empty" || busy) return;
     setBusy(true);
     setErr(null);
     try {
-      await api("/messages", {
-        method: "POST",
-        body: JSON.stringify({ channel, type, body: text, payload, parent_id: parentId, incident: incident ?? undefined }),
-      });
+      await api("/messages", { method: "POST", body: JSON.stringify(plan.request) });
       setBody("");
       ping.reset();
       setType("chat");
@@ -366,11 +382,16 @@ const PANEL_DEFAULT = 420;
 const PANEL_MIN = 320;
 /** The channel column keeps at least this much room beside the panel. */
 const CHANNEL_MIN = 480;
-const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-function clampWidth(w: number, room: number) {
-  const max = Math.max(PANEL_MIN, Math.min(window.innerWidth * 0.5, room - CHANNEL_MIN));
+/** The thread panel's width: at least PANEL_MIN, at most half the window and never squeezing the channel below CHANNEL_MIN. */
+export function clampWidth(w: number, room: number, viewport = typeof window === "undefined" ? 1600 : window.innerWidth) {
+  const max = Math.max(PANEL_MIN, Math.min(viewport * 0.5, room - CHANNEL_MIN));
   return Math.round(Math.max(PANEL_MIN, Math.min(max, w)));
+}
+
+/** Docked beside the channel on a wide screen with room for both; otherwise a modal overlay sheet. */
+export function panelDocked(wide: boolean, room: number) {
+  return wide && room >= CHANNEL_MIN + PANEL_MIN;
 }
 
 /**
@@ -421,7 +442,7 @@ export function ThreadPanel({
     ro.observe(parent);
     return () => ro.disconnect();
   }, []);
-  const docked = wide && room >= CHANNEL_MIN + PANEL_MIN;
+  const docked = panelDocked(wide, room);
   const shown = clampWidth(width, room);
 
   const loaded = !!data;
@@ -461,15 +482,10 @@ export function ThreadPanel({
     // As an overlay sheet the panel is modal: Tab stays inside.
     if (e.key === "Tab" && !docked) {
       const els = [...(ref.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])].filter((x) => x.offsetParent !== null);
-      if (!els.length) return;
-      const first = els[0]!;
-      const last = els[els.length - 1]!;
-      if (e.shiftKey && document.activeElement === first) {
+      const next = trapTarget(els, document.activeElement as HTMLElement | null, e.shiftKey);
+      if (next) {
         e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
+        next.focus();
       }
     }
   };

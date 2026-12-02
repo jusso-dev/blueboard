@@ -35,3 +35,47 @@ export function recordActivity(storage: Pick<Storage, "setItem"> | null, now: nu
     // The calling tab keeps its own timestamp; only cross-tab sharing is unavailable.
   }
 }
+
+export const ACTIVITY_EVENTS = ["keydown", "pointerdown", "wheel", "touchstart"] as const;
+
+export type IdleEnv = {
+  target: Pick<EventTarget, "addEventListener" | "removeEventListener">;
+  store: (Pick<Storage, "getItem" | "setItem">) | null;
+  now: () => number;
+  onState: (s: IdleState) => void;
+  onExpire: () => void;
+};
+
+/**
+ * Watches for input and checks the clock every second. Input in this tab or (through storage) any other resets the
+ * clock; storage is written at most every 5 s so typing doesn't hammer it. Calls onExpire once, then stops. Returns
+ * a cleanup. With minutes <= 0 it does nothing.
+ */
+export function watchIdle(minutes: number, env: IdleEnv): { touch: () => void; stop: () => void } {
+  if (minutes <= 0) return { touch: () => {}, stop: () => {} };
+  let local = env.now();
+  let lastWrite = Number.NEGATIVE_INFINITY;
+  const touch = () => {
+    const now = env.now();
+    local = now;
+    if (now - lastWrite > 5000) {
+      lastWrite = now;
+      recordActivity(env.store, now);
+    }
+  };
+  touch();
+  for (const e of ACTIVITY_EVENTS) env.target.addEventListener(e, touch, { passive: true });
+  const tick = setInterval(() => {
+    const s = idleState(env.now(), lastActivity(env.store, local), minutes);
+    env.onState(s);
+    if (s.phase === "expired") {
+      stop();
+      env.onExpire();
+    }
+  }, 1000);
+  function stop() {
+    clearInterval(tick);
+    for (const e of ACTIVITY_EVENTS) env.target.removeEventListener(e, touch);
+  }
+  return { touch, stop };
+}

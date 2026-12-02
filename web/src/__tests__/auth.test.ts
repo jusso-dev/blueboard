@@ -1,6 +1,6 @@
 import type { AccountInfo, SilentRequest } from "@azure/msal-browser";
 import { describe, expect, it, vi } from "vitest";
-import { acquireEntraHeaders, devApiConfirms, resolveAccount } from "../lib/auth";
+import { acquireEntraHeaders, devApiConfirms, parseConfig, resolveAccount } from "../lib/auth";
 
 describe("dev sign-in is honoured only when the API has DEV_AUTH", () => {
   it("accepts when the API takes a dev identity", async () => {
@@ -101,5 +101,21 @@ describe("Entra account resolution and token acquisition", () => {
       }),
     };
     await expect(acquireEntraHeaders(pca, "api://board/Board.Access")).rejects.toThrow("offline");
+  });
+});
+
+describe("web host configuration (/config.json)", () => {
+  const good = { tenant_id: "t", client_id: "c", authority: "https://login.microsoftonline.com/t", api_base_url: "https://api.example/api", scope: "api://board/Board.Use" };
+  it("accepts a complete Entra config and a dev config", () => {
+    expect(parseConfig(JSON.stringify(good))).toEqual(good);
+    expect(parseConfig(JSON.stringify({ mode: "dev", api_base_url: "/api" }))).toEqual({ mode: "dev", api_base_url: "/api" });
+  });
+  it("names the problem when the host serves the app page instead", () => {
+    expect(() => parseConfig("<!doctype html><title>blueboard</title>")).toThrow(/isn't JSON/);
+    expect(() => parseConfig("null")).toThrow(/JSON object/);
+  });
+  it("names missing or empty fields before MSAL sees them", () => {
+    expect(() => parseConfig(JSON.stringify({ ...good, client_id: "", scope: undefined }))).toThrow("is missing client_id, scope");
+    expect(() => parseConfig(JSON.stringify({ mode: "dev" }))).toThrow("is missing api_base_url");
   });
 });

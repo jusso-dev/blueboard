@@ -30,12 +30,37 @@ export async function devApiConfirms(apiBase: string, fetcher: typeof fetch = fe
   }
 }
 
+const REQUIRED = ["tenant_id", "client_id", "authority", "api_base_url", "scope"] as const;
+
+/**
+ * The web host's /config.json, checked before MSAL sees it: a host that serves index.html for every path, or a
+ * config missing a field, fails with a message naming the problem instead of a JSON parse error or an MSAL one.
+ */
+export function parseConfig(text: string): PublicConfig | DevConfig {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new Error("web host configuration (/config.json) isn't JSON: check the web host serves it and not the app page");
+  }
+  if (!raw || typeof raw !== "object") throw new Error("web host configuration (/config.json) must be a JSON object");
+  const c = raw as Record<string, unknown>;
+  const str = (k: string) => typeof c[k] === "string" && (c[k] as string).trim() !== "";
+  if (c.mode === "dev") {
+    if (!str("api_base_url")) throw new Error("web host configuration (/config.json) is missing api_base_url");
+    return c as DevConfig;
+  }
+  const missing = REQUIRED.filter((k) => !str(k));
+  if (missing.length) throw new Error(`web host configuration (/config.json) is missing ${missing.join(", ")}`);
+  return c as PublicConfig;
+}
+
 export async function initAuth(): Promise<Auth> {
   if (auth) return auth;
   if (import.meta.env.DEV) return (auth = { mode: "dev", apiBase: "/api" });
   const res = await fetch("/config.json", { cache: "no-store" });
-  if (!res.ok) throw new Error("web host configuration missing (/config.json)");
-  const raw = (await res.json()) as PublicConfig | DevConfig;
+  if (!res.ok) throw new Error(`web host configuration missing (/config.json: HTTP ${res.status})`);
+  const raw = parseConfig(await res.text());
   if (raw.mode === "dev") {
     if (!(await devApiConfirms(raw.api_base_url))) throw new Error("the web host is in dev mode but the API does not accept dev sign-in");
     return (auth = { mode: "dev", apiBase: raw.api_base_url });

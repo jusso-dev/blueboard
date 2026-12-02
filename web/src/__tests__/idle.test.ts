@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { idleState, lastActivity, recordActivity, WARN_MS } from "../lib/idle";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ACTIVITY_KEY, idleState, lastActivity, recordActivity, WARN_MS, watchIdle } from "../lib/idle";
 
 describe("idleState", () => {
   const t0 = 1_000_000;
@@ -27,5 +27,70 @@ describe("lastActivity", () => {
     expect(lastActivity({ getItem: denied }, 1000)).toBe(1000);
     expect(() => recordActivity({ setItem: denied }, 1000)).not.toThrow();
     expect(idleState(901_000, lastActivity({ getItem: denied }, 1000), 15).phase).toBe("expired");
+  });
+});
+
+describe("watchIdle (the idle sign-out timer)", () => {
+  const setup = (minutes: number) => {
+    vi.useFakeTimers();
+    let now = 1_000_000;
+    const target = new EventTarget();
+    const items = new Map<string, string>();
+    const store = { getItem: (k: string) => items.get(k) ?? null, setItem: (k: string, v: string) => void items.set(k, v) };
+    const states: string[] = [];
+    const onExpire = vi.fn();
+    const w = watchIdle(minutes, { target, store, now: () => now, onState: (s) => states.push(s.phase), onExpire });
+    // One second at a time, so each tick sees the time it fires at.
+    const advance = (ms: number) => {
+      for (let i = 0; i < ms; i += 1000) {
+        now += 1000;
+        vi.advanceTimersByTime(1000);
+      }
+    };
+    return { w, target, items, states, onExpire, advance, setNow: (v: number) => (now = v), getNow: () => now };
+  };
+  afterEach(() => vi.useRealTimers());
+
+  it("warns in the last minute and signs out once at the limit", () => {
+    const t = setup(2);
+    t.advance(50_000);
+    expect(t.states.at(-1)).toBe("active");
+    t.advance(40_000);
+    expect(t.states.at(-1)).toBe("warning");
+    t.advance(30_000);
+    expect(t.onExpire).toHaveBeenCalledTimes(1);
+    t.advance(60_000);
+    expect(t.onExpire).toHaveBeenCalledTimes(1);
+  });
+
+  it("input in this tab resets the clock", () => {
+    const t = setup(2);
+    t.advance(100_000);
+    t.target.dispatchEvent(new Event("keydown"));
+    t.advance(100_000);
+    expect(t.onExpire).not.toHaveBeenCalled();
+    t.w.stop();
+  });
+
+  it("activity in another tab (shared storage) keeps this one signed in", () => {
+    const t = setup(2);
+    t.advance(100_000);
+    t.items.set(ACTIVITY_KEY, String(t.getNow()));
+    t.advance(100_000);
+    expect(t.onExpire).not.toHaveBeenCalled();
+    t.w.stop();
+  });
+
+  it("Stay signed in (touch) restarts the clock, and off means off", () => {
+    const t = setup(2);
+    t.advance(100_000);
+    t.w.touch();
+    t.advance(100_000);
+    expect(t.onExpire).not.toHaveBeenCalled();
+    t.w.stop();
+    const off = setup(0);
+    off.advance(10 * 3600_000);
+    expect(off.onExpire).not.toHaveBeenCalled();
+    expect(off.states).toEqual([]);
   });
 });

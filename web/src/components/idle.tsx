@@ -1,20 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { signOut } from "../lib/auth";
-import { idleState, lastActivity, recordActivity, type IdleState } from "../lib/idle";
+import { watchIdle, type IdleState } from "../lib/idle";
 import { Button } from "./ui";
-
-const EVENTS = ["keydown", "pointerdown", "wheel", "touchstart"] as const;
 
 /**
  * Signs the browser out after `minutes` without input (0: off). Shows a warning bar for the last minute with
  * "Stay signed in". Activity is shared across tabs through localStorage.
  */
 export function IdleSignOut({ minutes }: { minutes: number }) {
-  const local = useRef(Date.now());
   const [state, setState] = useState<IdleState>({ phase: "active", remainingMs: Infinity });
+  const watch = useRef<{ touch: () => void } | null>(null);
 
   useEffect(() => {
-    if (minutes <= 0) return;
     const store = (() => {
       try {
         return window.localStorage;
@@ -22,40 +19,13 @@ export function IdleSignOut({ minutes }: { minutes: number }) {
         return null;
       }
     })();
-    let lastWrite = 0;
-    const touch = () => {
-      const now = Date.now();
-      local.current = now;
-      // At most every 5 s, so typing doesn't hammer storage.
-      if (store && now - lastWrite > 5000) {
-        lastWrite = now;
-        recordActivity(store, now);
-      }
-    };
-    touch();
-    for (const e of EVENTS) window.addEventListener(e, touch, { passive: true });
-    const tick = window.setInterval(() => {
-      const s = idleState(Date.now(), lastActivity(store, local.current), minutes);
-      setState(s);
-      if (s.phase === "expired") {
-        window.clearInterval(tick);
-        void signOut();
-      }
-    }, 1000);
-    return () => {
-      for (const e of EVENTS) window.removeEventListener(e, touch);
-      window.clearInterval(tick);
-    };
+    const w = watchIdle(minutes, { target: window, store, now: Date.now, onState: setState, onExpire: () => void signOut() });
+    watch.current = w;
+    return w.stop;
   }, [minutes]);
 
   const staySignedIn = () => {
-    const now = Date.now();
-    local.current = now;
-    try {
-      recordActivity(window.localStorage, now);
-    } catch {
-      // ignore storage refusal; local timestamp is already refreshed
-    }
+    watch.current?.touch();
     setState({ phase: "active", remainingMs: minutes * 60_000 });
   };
 
