@@ -3,6 +3,7 @@ import { useNavigate } from "react-router";
 import { useLiveQuery, type Channel, type Incident, type Me } from "../lib/api";
 import { createKeyReader, matches, SHORTCUTS, type Intent } from "../lib/keys";
 import { Button, cx, Kbd } from "./ui";
+import { FOCUSABLE } from "../lib/focus";
 
 /**
  * Every keyboard shortcut lives here. The provider owns one keydown listener; pages register what j/k/Enter/r/Esc
@@ -216,7 +217,6 @@ export function useListNav<T>(
 
 // ── dialogs ─────────────────────────────────────────────────────────────────────────────────
 
-const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /** Modal dialog: focus moves in and is trapped, Esc closes, focus returns to where it was. No motion. */
 function Dialog({ label, onClose, children, initialFocus, className }: { label: string; onClose: () => void; children: ReactNode; initialFocus?: RefObject<HTMLElement | null>; className?: string }) {
