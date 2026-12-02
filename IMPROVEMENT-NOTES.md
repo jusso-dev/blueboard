@@ -48,8 +48,49 @@ broker safety, incident ingest, audit export and watchlist sync fixes.
 
 ## Changes
 
-(filled in as commits land)
+| # | Commit | Finding | What changed | Tests |
+|---|---|---|---|---|
+| 1 | `3cd6125` | 1 | `ScheduleService` management (create, update, toggle, run now, delete) needs a human principal with `Board.Hunt` or `Board.Admin`; `can_edit` is false for agents. Threat model TM-12 and CHANGELOG updated. | Integration `ScheduleTests.Agents_cannot_create_or_run_schedules_even_with_hunt`, `Overview_tells_an_agent_it_cannot_edit` (both red before) |
+| 2 | `452baac` | 2, 3, 4 | `ErrorText.Safe` (BoardException message, else exception type) for schedule runs, system job heartbeats and watchlist sync / discovery errors; cancelled schedule runs recorded as `error`; never-firing cron refused. | Unit `Background_job_errors_show_board_messages_but_only_the_type_of_anything_else`, `Cron_schedule_for_an_impossible_date_has_no_next_run`; integration `A_cron_that_never_fires_is_refused`, `A_failed_run_records_a_safe_error_and_a_cancelled_run_is_not_left_running` (red before) |
+| 3 | `4ef99af` | 10 | `Broker.RequestAsync`: an identical open request (same requester, kind, params, incident) returns the waiting one, serialised by an advisory lock, audited `action.request_repeated`. `docs/AGENTS.md` notes retries are safe. The pending-cap test now files three distinct requests. | Integration `ApprovalTests.Repeating_an_identical_pending_request_returns_the_one_already_waiting` (red before, includes 3 concurrent repeats) |
+| 4 | `0ed7ac1` | 5, 6, 11 | `api()` refuses non-JSON or empty 2xx; error text falls back to `HTTP <status>`; `download()` surfaces JSON errors; forced token refresh at most every 30 s; sign-in screen shows the reason and sign-in errors, demo mode opens `/dev-login`, 403 gets its own screen. | vitest `api.test.ts` (5 of 10 red before), `shell.test.ts` |
+| 5 | `b28412b` | 7, 8 | `showsError()` keeps last good data on transient (0, 429, 5xx) poll failures in six views; `Loading` status replaces blank pages; Reports and Access review exports show failures. | vitest `showsError` cases in `api.test.ts` |
+| 6 | `4a546b2` | 9 | 22 labels associated via `useId`/`htmlFor`; accessible names for placeholder-only fields; Approvals and Search announce counts instead of live lists. | vitest `a11y-source.test.ts` (4 of 4 red before) |
+| 7 | `e09e860` | web audit | Message action sheet moves focus in, traps Tab, restores focus on close; `lib/focus.ts` shared with the shortcuts dialog. | vitest `focus.test.ts` |
+
+## Final results
+
+| Command | Result |
+|---|---|
+| `dotnet build api/Blueboard.slnx -c Release` | Pass, 0 warnings (the NuGet audit feed was reachable for this run) |
+| `BLUEBOARD_TEST_DATABASE_URL=<local Postgres 16> dotnet test --solution api/Blueboard.slnx -c Release --no-build` | Pass, 1086 / 1086 (baseline 1079; +7 new) |
+| `dotnet run --project api/Blueboard.Tools -c Release --no-build -- policy-check policy.example.json` | Pass |
+| `dotnet build agents/Blueboard.AgentTemplate -c Release -p:NuGetAudit=false`, `dotnet build dev/mock-msapi -c Release` | Pass |
+| `dotnet test --project agents/Blueboard.Agent.Sdk.Tests -c Release -p:NuGetAudit=false` | Pass, 33 / 33 |
+| `dotnet build agents/Blueboard.EnrichmentAgent -c Release` | Not run to completion: `NU1301`, a package missing from the local cache and nuget.org unreachable through the proxy. Nothing under `agents/` or `api/Blueboard.Contracts` changed on this branch. |
+| `dotnet build web/host -c Release -p:NuGetAudit=false` | Pass |
+| `pnpm typecheck`, `pnpm test`, `pnpm build` (web) | Pass: 26 files, 206 / 206 tests (baseline 181) |
+| `pnpm audit --prod --audit-level high` | No known vulnerabilities |
+
+Environment notes: the outbound proxy intermittently returned HTTP 429 for nuget.org and registry.npmjs.org, so some
+builds needed `-p:NuGetAudit=false` locally (never committed). Integration tests ran against a throwaway local
+PostgreSQL 16 (`initdb` in `/tmp`, port 55432), not any shared or live database. The demo smoke test (Docker
+compose) and the Bicep/shellcheck CI jobs were not run.
 
 ## Left for later
 
-(filled in at the end)
+- **Schedule timezone is a display label only.** `timezone` is free text ("UTC (AEST +10)") and cron is always UTC.
+  Real zone support (DST-aware next-run) is a feature, not a fix; the form label already says "UTC Cron expression".
+- **`RunDueAsync` advances `next_run_at` before the run.** A crash after the claim commits skips that occurrence
+  rather than double-running it. That is the safer choice for posting schedules; documenting it is enough for now.
+- **`kql_hunt` schedules run with an elevated principal.** A timer run executes as the system principal with
+  `Board.Hunt` added, and the query was validated when saved. Now that only people can create schedules this is
+  bounded; re-validating the stored query at run time would be a cheap follow-up.
+- **No error boundary in the SPA router.** A render-time exception still shows react-router's default screen. With
+  the `api()` fix the known trigger is gone; adding `errorElement` deserves its own small change with a design pass.
+- **Request-action dedupe is per requester.** Two different agents asking for the same isolation still file two
+  requests, by design (each is a separate opinion an approver may want to see). Revisit if approvers find it noisy.
+- **Further SPA coverage:** Composer, ThreadPanel, request-action submit flow, `initAuth` (config and redirect
+  errors) and the idle sign-out component still have no tests.
+- **Watchlist ARM error detail.** Discovery now shows only the exception type for non-board errors from the ARM
+  path; Graph and ARM HTTP errors are already `BoardException`s and keep their text.
