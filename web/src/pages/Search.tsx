@@ -152,7 +152,10 @@ export default function SearchPage() {
       </div>
 
       <div className="flex min-h-0 flex-1">
-        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden" aria-live="polite" aria-busy={loading}>
+        <p role="status" aria-live="polite" className="sr-only">
+          {loading ? "Searching" : data ? `${data.total.toLocaleString()} ${data.total === 1 ? "message" : "messages"} found` : ""}
+        </p>
+        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden" aria-busy={loading}>
           {error && <Empty title="Search failed">{error.message}</Empty>}
           {data && data.hits.length === 0 && (
             <Empty title={q ? `No messages match "${q}"` : "No messages match these filters"}>

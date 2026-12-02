@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { PageHeader } from "../components/shell";
 import { api, refreshAll, useLiveQuery, type Channel, type Incident } from "../lib/api";
@@ -215,6 +215,7 @@ export default function PlaybooksPage() {
 }
 
 function PlaybookInspector({ pb, canSchedule }: { pb: PlaybookCatalogItem; canSchedule: boolean }) {
+  const fid = useId();
   const navigate = useNavigate();
   const { data: incidents } = useLiveQuery<Incident[]>(pb.scope === "incident" ? "/incidents?limit=30" : null);
   const { data: channels } = useLiveQuery<Channel[]>("/channels");
@@ -290,8 +291,8 @@ function PlaybookInspector({ pb, canSchedule }: { pb: PlaybookCatalogItem; canSc
           <p className="label text-ink-2">Launch {pb.title}</p>
           {pb.scope === "incident" && (
             <div>
-              <label className="mb-1 block text-xs text-ink-2">Attach to open incident (optional — or run standalone in a channel)</label>
-              <Select className="w-full" value={incidentId} onChange={(e) => setIncidentId(e.target.value)}>
+              <label htmlFor={`${fid}-f1`} className="mb-1 block text-xs text-ink-2">Attach to open incident (optional — or run standalone in a channel)</label>
+              <Select id={`${fid}-f1`} className="w-full" value={incidentId} onChange={(e) => setIncidentId(e.target.value)}>
                 <option value="">Run standalone in a channel</option>
                 {(incidents ?? []).map((i) => (
                   <option key={i.id} value={i.id}>
@@ -305,8 +306,8 @@ function PlaybookInspector({ pb, canSchedule }: { pb: PlaybookCatalogItem; canSc
             <>
               <div className="grid gap-2 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-xs text-ink-2">Channel</label>
-                  <Select className="w-full" value={channel} onChange={(e) => setChannel(e.target.value)}>
+                  <label htmlFor={`${fid}-f2`} className="mb-1 block text-xs text-ink-2">Channel</label>
+                  <Select id={`${fid}-f2`} className="w-full" value={channel} onChange={(e) => setChannel(e.target.value)}>
                     {(channels ?? [{ name: "triage" }, { name: "intel" }, { name: "general" }]).map((c) => (
                       <option key={c.name} value={c.name}>
                         # {c.name}
@@ -315,8 +316,8 @@ function PlaybookInspector({ pb, canSchedule }: { pb: PlaybookCatalogItem; canSc
                   </Select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs text-ink-2">Run title (optional)</label>
-                  <Input className="w-full" value={runTitle} onChange={(e) => setRunTitle(e.target.value)} placeholder={pb.title} />
+                  <label htmlFor={`${fid}-f3`} className="mb-1 block text-xs text-ink-2">Run title (optional)</label>
+                  <Input id={`${fid}-f3`} className="w-full" value={runTitle} onChange={(e) => setRunTitle(e.target.value)} placeholder={pb.title} />
                 </div>
               </div>
               <textarea

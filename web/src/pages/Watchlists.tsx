@@ -1,4 +1,4 @@
-import { useMemo, useState, type DragEvent } from "react";
+import { useId, useMemo, useState, type DragEvent } from "react";
 import { Link } from "react-router";
 import { PageHeader, useMe } from "../components/shell";
 import { api, download, refreshAll, showsError, useLiveQuery } from "../lib/api";
@@ -650,6 +650,7 @@ function CsvJsonImporter({
   canEdit: boolean;
   onImported: (alias: string) => void;
 }) {
+  const fid = useId();
   const [target, setTarget] = useState<string>("__new");
   const [newName, setNewName] = useState("");
   const [newAlias, setNewAlias] = useState("");
@@ -753,8 +754,8 @@ function CsvJsonImporter({
     <section className="mx-auto max-w-4xl space-y-4 px-6 py-6 max-sm:px-4">
       <div className="grid gap-3 sm:grid-cols-3">
         <div>
-          <label className="mb-1 block text-xs text-ink-2">Destination watchlist</label>
-          <Select className="w-full" value={target} onChange={(e) => { setTarget(e.target.value); setPreview(null); }}>
+          <label htmlFor={`${fid}-f1`} className="mb-1 block text-xs text-ink-2">Destination watchlist</label>
+          <Select id={`${fid}-f1`} className="w-full" value={target} onChange={(e) => { setTarget(e.target.value); setPreview(null); }}>
             <option value="__new">+ Create new watchlist</option>
             {existing.map((w) => (
               <option key={w.alias} value={w.alias}>
@@ -764,15 +765,15 @@ function CsvJsonImporter({
           </Select>
         </div>
         <div>
-          <label className="mb-1 block text-xs text-ink-2">Format</label>
-          <Select className="w-full" value={format} onChange={(e) => setFormat(e.target.value as "csv" | "json")}>
+          <label htmlFor={`${fid}-f2`} className="mb-1 block text-xs text-ink-2">Format</label>
+          <Select id={`${fid}-f2`} className="w-full" value={format} onChange={(e) => setFormat(e.target.value as "csv" | "json")}>
             <option value="csv">CSV (header row first)</option>
             <option value="json">JSON array of objects</option>
           </Select>
         </div>
         <div>
-          <label className="mb-1 block text-xs text-ink-2">Import mode</label>
-          <Select className="w-full" value={mode} onChange={(e) => setMode(e.target.value as "replace" | "merge")}>
+          <label htmlFor={`${fid}-f3`} className="mb-1 block text-xs text-ink-2">Import mode</label>
+          <Select id={`${fid}-f3`} className="w-full" value={mode} onChange={(e) => setMode(e.target.value as "replace" | "merge")}>
             <option value="replace">Replace all rows</option>
             <option value="merge">Merge (upsert by search_key)</option>
           </Select>
@@ -782,8 +783,8 @@ function CsvJsonImporter({
       {target === "__new" && (
         <div className="grid gap-3 rounded-lg border border-rule bg-paper-2 p-3.5 sm:grid-cols-4">
           <div className="sm:col-span-2">
-            <label className="mb-1 block text-xs text-ink-2">Watchlist name</label>
-            <Input
+            <label htmlFor={`${fid}-f4`} className="mb-1 block text-xs text-ink-2">Watchlist name</label>
+            <Input id={`${fid}-f4`}
               className="w-full"
               value={newName}
               onChange={(e) => {
@@ -794,12 +795,12 @@ function CsvJsonImporter({
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs text-ink-2">Alias</label>
-            <Input className="w-full font-mono" value={newAlias} onChange={(e) => setNewAlias(e.target.value)} placeholder="finance-approvers" />
+            <label htmlFor={`${fid}-f5`} className="mb-1 block text-xs text-ink-2">Alias</label>
+            <Input id={`${fid}-f5`} className="w-full font-mono" value={newAlias} onChange={(e) => setNewAlias(e.target.value)} placeholder="finance-approvers" />
           </div>
           <div>
-            <label className="mb-1 block text-xs text-ink-2">Entity kind</label>
-            <Select className="w-full" value={entityKind} onChange={(e) => setEntityKind(e.target.value as EntityKind)}>
+            <label htmlFor={`${fid}-f6`} className="mb-1 block text-xs text-ink-2">Entity kind</label>
+            <Select id={`${fid}-f6`} className="w-full" value={entityKind} onChange={(e) => setEntityKind(e.target.value as EntityKind)}>
               {ENTITY_KINDS.map((k) => (
                 <option key={k.value} value={k.value}>
                   {k.label}
