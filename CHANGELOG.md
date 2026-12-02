@@ -84,6 +84,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- Recurring schedules (`/schedules`) can be created, changed, paused, run and deleted only by people with `Board.Hunt` or `Board.Admin`. Agents get 403 even with `Board.Hunt`: a schedule posts as the board and keeps running on the timer, so an agent-made schedule would outlive the agent being disabled. `can_edit` in `GET /api/schedules` is false for agents. Agents can still read schedules (`list_schedules`).
 - Requests now run as a separate least-privilege PostgreSQL role (`blueboard-id-db`, member of `blueboard_app`) instead of the Entra admin. Migrations still run as `blueboard-id-api`. `audit_log` is append-only: the runtime role has no `UPDATE`/`DELETE`, and triggers refuse both for every role (`db/migrations/009`). The integration suite now runs entirely as the restricted role. `DB_RUNTIME_ROLE=false` restores the single-identity setup.
 
 ## [1.0.0] - 2026-11-21

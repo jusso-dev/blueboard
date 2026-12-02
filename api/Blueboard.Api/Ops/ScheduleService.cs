@@ -55,7 +55,7 @@ public sealed class ScheduleService(
         var systemJobs = await ListSystemJobsAsync(ct);
         return new
         {
-            can_edit = me.Has(Roles.Hunter) || me.Has(Roles.Admin),
+            can_edit = CanEdit(me),
             can_approve = me.Has(Roles.Approver) && me.Kind == "human",
             schedules,
             followups,
@@ -466,10 +466,16 @@ public sealed class ScheduleService(
 
     // ── Validation & mapping helpers ─────────────────────────────────────────────────────────────
 
+    /// <summary>
+    /// People with Board.Hunt or Board.Admin. Never an agent: a schedule posts as the board itself and keeps running on
+    /// the timer with no actor, so an agent-created schedule would outlive the agent being disabled.
+    /// </summary>
+    internal static bool CanEdit(Principal me) => me.IsHuman && (me.Has(Roles.Hunter) || me.Has(Roles.Admin));
+
     private static void RequireEditor(Principal me)
     {
-        if (!me.Has(Roles.Hunter) && !me.Has(Roles.Admin))
-            throw BoardException.Forbidden("managing schedules requires Board.Hunt or Board.Admin");
+        if (!me.IsHuman) throw BoardException.Forbidden("only people can manage schedules");
+        if (!CanEdit(me)) throw BoardException.Forbidden("managing schedules requires Board.Hunt or Board.Admin");
     }
 
     private async Task<(string Name, string? Description, string Kind, CronSchedule Cron, string Timezone, string Channel, JsonElement Config)>
