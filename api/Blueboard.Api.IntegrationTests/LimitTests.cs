@@ -168,7 +168,8 @@ public sealed class LimitTests(TestBoard t) : IClassFixture<TestBoard>
             await c.ExecuteNonQueryAsync(Ct);
         var app = A1.Build(t, new Policy { Limits = new Limits { PendingActionsPerIncident = 3, Human = new LimitSet { ActionRequest = new(100, 60) } } }, limited: true);
         var human = await NewPrincipal("human", ["poster", "requester"]);
-        for (var i = 0; i < 3; i++) await app.Broker.RequestAsync(human, A1.Isolate(), Ct);
+        // Three different requests (an identical repeat returns the one already waiting instead of filing another).
+        foreach (var user in new[] { "ana@contoso.com", "ben@contoso.com", "cho@contoso.com" }) await app.Broker.RequestAsync(human, A1.Disable(user), Ct);
         var ex = await Assert.ThrowsAsync<BoardException>(() => app.Broker.RequestAsync(human, A1.Isolate(), Ct));
         Assert.Equal(429, ex.Status);
         Assert.Contains("already has 3 actions waiting for approval", ex.Message);

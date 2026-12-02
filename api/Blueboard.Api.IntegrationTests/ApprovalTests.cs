@@ -214,4 +214,26 @@ public sealed class ApprovalTests(TestBoard t) : IClassFixture<TestBoard>
         Assert.True(iso.Expired >= 1);
         Assert.True(r.DryRun.WouldHaveRun >= 1);
     }
+
+    [DbFact]
+    public async Task Repeating_an_identical_pending_request_returns_the_one_already_waiting()
+    {
+        var app = await Fresh(new Policy());
+        var agent = await t.As("agent");
+        var first = await app.Broker.RequestAsync(agent, A1.Isolate(), Ct);
+        Assert.Equal("pending_approval", first.Status);
+
+        // An agent that timed out and retried, or two concurrent identical calls: one request, never two to approve.
+        var again = await Task.WhenAll(Enumerable.Range(0, 3).Select(_ => app.Broker.RequestAsync(agent, A1.Isolate("Retried after a timeout: encoded PowerShell download on ws-042."), Ct)));
+        Assert.All(again, a => Assert.Equal(first.Id, a.Id));
+        Assert.Equal(1, await t.ScalarAsync("select count(*) from actions where requested_by = @p and kind = 'isolate_device' and status = any(@s)", ("p", agent.Id), ("s", ActionStatus.Open)));
+        Assert.Equal(3, await t.ScalarAsync("select count(*) from audit_log where event = 'action.request_repeated' and subject = @a", ("a", first.Id.ToString())));
+
+        // A different target, a different requester, or a repeat after a decision files a new request.
+        Assert.NotEqual(first.Id, (await app.Broker.RequestAsync(agent, new ActionRequest("isolate_device", A1.El(new { machine_id = TestBoard.Device, isolation_type = "Selective" }),
+            "Selective isolation instead, to keep the EDR channel open.", TestBoard.IncidentGraphId), Ct)).Id);
+        Assert.NotEqual(first.Id, (await app.Broker.RequestAsync(await t.As("agent2"), A1.Isolate(), Ct)).Id);
+        await app.Broker.DecideAsync(await t.As("analyst"), first.Id, "deny", "not yet", Ct);
+        Assert.NotEqual(first.Id, (await app.Broker.RequestAsync(agent, A1.Isolate(), Ct)).Id);
+    }
 }

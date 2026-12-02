@@ -294,6 +294,26 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
                 }
             }
             var needsApproval = status == "pending_approval";
+            // Safe retry: an agent that times out and asks again for the same thing gets the request already waiting,
+            // not a second one that an approver could also approve (running the action twice). Serialised per
+            // requester, kind and target so two concurrent identical requests can't both file.
+            if (needsApproval && instruction is null)
+            {
+                await using (var lk = new NpgsqlCommand("select pg_advisory_xact_lock(hashtext('req:' || @r || ':' || @k || ':' || @p::jsonb::text))", conn, tx)
+                                 .With("r", p.Id.ToString()).With("k", def.Kind).WithJson("p", prms))
+                    await lk.ExecuteNonQueryAsync(ct);
+                await using var dup = new NpgsqlCommand("""
+                    select id from actions
+                    where requested_by = @r and kind = @k and params = @p::jsonb and incident_id is not distinct from @i and status = any(@open)
+                    order by created_at limit 1
+                    """, conn, tx).With("r", p.Id).With("k", def.Kind).WithJson("p", prms).With("i", incidentId).With("open", ActionStatus.Open);
+                if (await dup.ExecuteScalarAsync(ct) is Guid existing)
+                {
+                    await tx.RollbackAsync(ct);
+                    await audit.WriteAsync(p.Id, "action.request_repeated", existing.ToString(), new { kind = def.Kind }, ct);
+                    return (await GetAsync(existing, ct))!;
+                }
+            }
             var approvalsRequired = needsApproval ? Math.Max(1, policy.ApprovalsFor(def.Kind)) : Math.Max(1, decision.ApprovalsRequired);
             var revertAfter = status == "rejected" ? null : PolicyEngine.RevertAfter(def.Kind, policy, autoRule, req.RevertAfterMinutes);
             var label = instruction is not null ? $"approved on @{instruction.AuthorHandle}'s instruction" : status switch
