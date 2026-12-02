@@ -295,22 +295,33 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
             }
             var needsApproval = status == "pending_approval";
             // Safe retry: an agent that times out and asks again for the same thing gets the request already waiting,
-            // not a second one that an approver could also approve (running the action twice). Serialised per
-            // requester, kind and target so two concurrent identical requests can't both file.
+            // not a second one that an approver could also approve (running the action twice). The same holds across
+            // requesters: a second agent or person asking for the identical action joins the waiting request, and
+            // their justification is posted in its thread so approvers still see every opinion. Serialised per kind
+            // and target so two concurrent identical requests can't both file.
+            Guid? joined = null;
+            var mine = false;
             if (needsApproval && instruction is null)
             {
-                await using (var lk = new NpgsqlCommand("select pg_advisory_xact_lock(hashtext('req:' || @r || ':' || @k || ':' || @p::jsonb::text))", conn, tx)
-                                 .With("r", p.Id.ToString()).With("k", def.Kind).WithJson("p", prms))
+                await using (var lk = new NpgsqlCommand("select pg_advisory_xact_lock(hashtext('req:' || @k || ':' || @p::jsonb::text))", conn, tx)
+                                 .With("k", def.Kind).WithJson("p", prms))
                     await lk.ExecuteNonQueryAsync(ct);
                 await using var dup = new NpgsqlCommand("""
-                    select id from actions
-                    where requested_by = @r and kind = @k and params = @p::jsonb and incident_id is not distinct from @i and status = any(@open)
-                    order by created_at limit 1
+                    select id, requested_by = @r from actions
+                    where kind = @k and params = @p::jsonb and incident_id is not distinct from @i and status = any(@open)
+                    order by (requested_by = @r) desc, created_at limit 1
                     """, conn, tx).With("r", p.Id).With("k", def.Kind).WithJson("p", prms).With("i", incidentId).With("open", ActionStatus.Open);
-                if (await dup.ExecuteScalarAsync(ct) is Guid existing)
+                await using (var dr = await dup.ExecuteReaderAsync(ct))
+                    if (await dr.ReadAsync(ct))
+                    {
+                        joined = dr.GetGuid(0);
+                        mine = dr.GetBoolean(1);
+                    }
+                if (joined is { } existing)
                 {
-                    await tx.RollbackAsync(ct);
-                    await audit.WriteAsync(p.Id, "action.request_repeated", existing.ToString(), new { kind = def.Kind }, ct);
+                    if (!mine) await PostJoinedAsync(conn, tx, sys, p, existing, req.Justification, ct);
+                    await tx.CommitAsync(ct);
+                    await audit.WriteAsync(p.Id, mine ? "action.request_repeated" : "action.request_joined", existing.ToString(), new { kind = def.Kind }, ct);
                     return (await GetAsync(existing, ct))!;
                 }
             }
@@ -363,6 +374,23 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
 
         if (status == "approved") await ExecuteAsync(actionId, ct);
         return (await GetAsync(actionId, ct))!;
+    }
+
+    /// <summary>
+    /// A different requester asked for an action identical to one waiting for approval: post their justification in
+    /// the request's thread (inside the caller's transaction), so approvers see it without a second approvable request.
+    /// </summary>
+    private async Task PostJoinedAsync(NpgsqlConnection conn, NpgsqlTransaction tx, Principal sys, Principal p, Guid existing, string justification, CancellationToken ct)
+    {
+        Guid? root = null, incident = null;
+        await using (var q = new NpgsqlCommand("select request_message_id, incident_id from actions where id = @id", conn, tx).With("id", existing))
+        await using (var r = await q.ExecuteReaderAsync(ct))
+            if (await r.ReadAsync(ct))
+                (root, incident) = (r.IsDBNull(0) ? null : r.GetGuid(0), r.IsDBNull(1) ? null : r.GetGuid(1));
+        if (root is not { } parent) return;
+        await board.PostInTransactionAsync(conn, tx, sys, new PostInput("containment",
+            $"@{p.Handle} asked for the same action while this request was waiting, so it joined this request instead of filing another:\n\n> {justification.Replace("\n", "\n> ")}",
+            "status", Json.Element(new { state = "action_request_joined", action_id = existing, requested_by = p.Handle }), parent, incident?.ToString()), system: true, ct);
     }
 
     /// <summary>The cited instruction message and its author, with the checks that need the database (age, thread, reuse).</summary>

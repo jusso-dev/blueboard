@@ -229,11 +229,29 @@ public sealed class ApprovalTests(TestBoard t) : IClassFixture<TestBoard>
         Assert.Equal(1, await t.ScalarAsync("select count(*) from actions where requested_by = @p and kind = 'isolate_device' and status = any(@s)", ("p", agent.Id), ("s", ActionStatus.Open)));
         Assert.Equal(3, await t.ScalarAsync("select count(*) from audit_log where event = 'action.request_repeated' and subject = @a", ("a", first.Id.ToString())));
 
-        // A different target, a different requester, or a repeat after a decision files a new request.
+        // A different target, or a repeat after a decision, files a new request.
         Assert.NotEqual(first.Id, (await app.Broker.RequestAsync(agent, new ActionRequest("isolate_device", A1.El(new { machine_id = TestBoard.Device, isolation_type = "Selective" }),
             "Selective isolation instead, to keep the EDR channel open.", TestBoard.IncidentGraphId), Ct)).Id);
-        Assert.NotEqual(first.Id, (await app.Broker.RequestAsync(await t.As("agent2"), A1.Isolate(), Ct)).Id);
         await app.Broker.DecideAsync(await t.As("analyst"), first.Id, "deny", "not yet", Ct);
         Assert.NotEqual(first.Id, (await app.Broker.RequestAsync(agent, A1.Isolate(), Ct)).Id);
+    }
+
+    [DbFact]
+    public async Task A_second_requester_asking_for_the_same_action_joins_the_waiting_request()
+    {
+        var app = await Fresh(new Policy());
+        var first = await app.Broker.RequestAsync(await t.As("agent"), A1.Isolate(), Ct);
+        var agent2 = await t.As("agent2");
+
+        // Two agents reaching the same conclusion: one request to approve, never two runs of the same isolation.
+        var second = await app.Broker.RequestAsync(agent2, A1.Isolate("Independent hunt: same encoded PowerShell beacon from ws-042 to the C2."), Ct);
+        Assert.Equal(first.Id, second.Id);
+        Assert.Equal("agent", second.RequestedBy);
+        Assert.Equal(0, await t.ScalarAsync("select count(*) from actions where requested_by = @p", ("p", agent2.Id)));
+        Assert.Equal(1, await t.ScalarAsync("select count(*) from audit_log where event = 'action.request_joined' and subject = @a and actor_id = @p", ("a", first.Id.ToString()), ("p", agent2.Id)));
+        // Their reasoning is in the request's thread for the approver.
+        Assert.Equal(1, await t.ScalarAsync("select count(*) from messages where parent_id = @m and payload->>'state' = 'action_request_joined' and body like '%Independent hunt%'",
+            ("m", first.RequestMessageId)));
+
     }
 }
