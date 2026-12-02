@@ -107,6 +107,58 @@ public sealed class ScheduleTests(TestBoard t) : IClassFixture<TestBoard>
     }
 
     [DbFact]
+    public async Task A_run_a_stopped_host_left_running_is_closed_and_run_once_more_only_if_it_posted_nothing()
+    {
+        var s = Service();
+        var me = await t.As("analyst");
+        var quiet = await s.CreateAsync(me, Prompt("Interrupted before posting"), Ct);
+        var posted = await s.CreateAsync(me, Prompt("Interrupted after posting"), Ct);
+        var manual = await s.CreateAsync(me, Prompt("Interrupted manual run"), Ct);
+
+        async Task<Guid> Stale(Guid schedule, string by)
+        {
+            await using var c = t.Db.Command("""
+                insert into schedule_runs (schedule_id, triggered_by, status, started_at) values (@s, @t, 'running', now() - interval '40 minutes') returning id
+                """).With("s", schedule).With("t", by);
+            return (Guid)(await c.ExecuteScalarAsync(Ct))!;
+        }
+        var quietRun = await Stale(quiet.Id, "timer");
+        var postedRun = await Stale(posted.Id, "timer");
+        var manualRun = await Stale(manual.Id, "@analyst");
+        // This one's host got as far as posting the task before it stopped: re-running would post it twice.
+        await t.Board.PostAsync(await t.System.GetAsync(Ct), new PostInput("triage", "Scheduled task", "question",
+            A1.El(new { state = "scheduled_prompt", schedule_id = posted.Id })), system: true, Ct);
+
+        await s.RunDueAsync(Ct);
+
+        foreach (var id in new[] { quietRun, postedRun, manualRun })
+            Assert.Equal(1, await t.ScalarAsync("select count(*) from schedule_runs where id = @r and status = 'error' and error = @e and finished_at is not null",
+                ("r", id), ("e", ScheduleService.InterruptedError)));
+        Assert.Equal(1, await t.ScalarAsync("select count(*) from schedule_runs where schedule_id = @s and triggered_by = 'timer (catch-up)' and status = 'ok'", ("s", quiet.Id)));
+        Assert.Equal(0, await t.ScalarAsync("select count(*) from schedule_runs where schedule_id = @s and triggered_by = 'timer (catch-up)'", ("s", posted.Id)));
+        Assert.Equal(0, await t.ScalarAsync("select count(*) from schedule_runs where schedule_id = @s and triggered_by = 'timer (catch-up)'", ("s", manual.Id)));
+        Assert.Equal(ScheduleService.InterruptedError, (await s.GetAsync(posted.Id, Ct))!.LastError);
+
+        // A second sweep finds nothing left to recover.
+        await s.RunDueAsync(Ct);
+        Assert.Equal(1, await t.ScalarAsync("select count(*) from schedule_runs where schedule_id = @s and triggered_by = 'timer (catch-up)'", ("s", quiet.Id)));
+        Assert.Equal(0, await t.ScalarAsync("select count(*) from schedule_runs where status = 'running' and schedule_id = any(@s)", ("s", new[] { quiet.Id, posted.Id, manual.Id })));
+    }
+
+    [DbFact]
+    public async Task A_due_schedule_is_claimed_with_its_run_row_and_advanced()
+    {
+        var s = Service();
+        var me = await t.As("analyst");
+        var row = await s.CreateAsync(me, Prompt("Due right now"), Ct);
+        await using (var c = t.Db.Command("update schedules set next_run_at = now() - interval '1 minute' where id = @id").With("id", row.Id))
+            await c.ExecuteNonQueryAsync(Ct);
+        await s.RunDueAsync(Ct);
+        Assert.Equal(1, await t.ScalarAsync("select count(*) from schedule_runs where schedule_id = @s and triggered_by = 'timer' and status = 'ok'", ("s", row.Id)));
+        Assert.True((await s.GetAsync(row.Id, Ct))!.NextRunAt > DateTimeOffset.UtcNow);
+    }
+
+    [DbFact]
     public async Task Overview_tells_an_agent_it_cannot_edit()
     {
         var s = Service();

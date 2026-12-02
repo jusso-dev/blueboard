@@ -22,6 +22,16 @@ public sealed class ScheduleService(
     Enrichment enrichment, WatchlistService watchlists, Settings settings, ILogger<ScheduleService> log)
 {
     public const int MaxSchedules = 50;
+
+    /// <summary>
+    /// A run still "running" after this long outlived any host: the Functions timeout is 30 minutes on Flex Consumption.
+    /// </summary>
+    internal static readonly TimeSpan StaleRunAfter = TimeSpan.FromMinutes(35);
+
+    /// <summary>An interrupted timer run that posted nothing is re-run once, if it was due within this window.</summary>
+    internal static readonly TimeSpan CatchUpWithin = TimeSpan.FromHours(6);
+
+    internal const string InterruptedError = "interrupted: the host stopped before the run finished";
     public static readonly string[] Kinds = ["playbook", "kql_hunt", "watchlist_sync", "agent_prompt"];
 
     public sealed record ScheduleRow(
@@ -180,13 +190,21 @@ public sealed class ScheduleService(
         return await ExecuteOneAsync(s, $"@{me.Handle}", me, ct);
     }
 
-    /// <summary>Called every minute by the run-schedules timer. Claims due schedules with SKIP LOCKED and executes each.</summary>
+    /// <summary>
+    /// Called every minute by the run-schedules timer. Closes runs a stopped host left behind, then claims due schedules
+    /// with SKIP LOCKED and executes each. The claim advances next_run_at and files the run row in one transaction, so
+    /// a crash after the claim leaves a "running" row that the next sweep finds, instead of silently skipping the
+    /// occurrence.
+    /// </summary>
     public async Task<int> RunDueAsync(CancellationToken ct = default)
     {
-        var due = new List<ScheduleRow>();
+        var catchUp = await RecoverInterruptedAsync(ct);
+
+        var due = new List<(ScheduleRow Schedule, Guid RunId)>();
         await using (var conn = await db.OpenAsync(ct))
         await using (var tx = await conn.BeginTransactionAsync(ct))
         {
+            var picked = new List<ScheduleRow>();
             await using (var pick = new NpgsqlCommand("""
                 select s.id, s.name, s.description, s.kind, s.cron_expr, s.timezone, s.channel, s.config::text,
                        s.enabled, s.next_run_at, s.last_run_at, s.last_status, s.last_error, s.last_message_id,
@@ -197,36 +215,82 @@ public sealed class ScheduleService(
                 limit 10 for update of s skip locked
                 """, conn, tx))
             await using (var r = await pick.ExecuteReaderAsync(ct))
-                while (await r.ReadAsync(ct)) due.Add(ReadSchedule(r));
+                while (await r.ReadAsync(ct)) picked.Add(ReadSchedule(r));
 
             var now = DateTimeOffset.UtcNow;
-            foreach (var s in due)
+            foreach (var s in picked)
             {
                 var next = CronSchedule.Parse(s.CronExpr).NextUtc(now, ZoneOf(s.Timezone));
-                await using var adv = new NpgsqlCommand("update schedules set next_run_at = @n, updated_at = now() where id = @id", conn, tx)
-                    .With("n", next).With("id", s.Id);
-                await adv.ExecuteNonQueryAsync(ct);
+                await using (var adv = new NpgsqlCommand("update schedules set next_run_at = @n, updated_at = now() where id = @id", conn, tx)
+                    .With("n", next).With("id", s.Id))
+                    await adv.ExecuteNonQueryAsync(ct);
+                await using var ins = new NpgsqlCommand("insert into schedule_runs (schedule_id, triggered_by, status) values (@s, 'timer', 'running') returning id", conn, tx)
+                    .With("s", s.Id);
+                due.Add((s, (Guid)(await ins.ExecuteScalarAsync(ct))!));
             }
             await tx.CommitAsync(ct);
         }
 
-        foreach (var s in due)
-        {
-            try { await ExecuteOneAsync(s, "timer", null, ct); }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                log.LogWarning(ex, "scheduled job {ScheduleId} ({Name}) failed", s.Id, s.Name);
-            }
-        }
-        return due.Count;
+        foreach (var s in catchUp)
+            await RunLoggedAsync(s, "timer (catch-up)", null, ct);
+        foreach (var (s, runId) in due)
+            await RunLoggedAsync(s, "timer", runId, ct);
+        return due.Count + catchUp.Count;
     }
 
-    private async Task<ScheduleRunRow> ExecuteOneAsync(ScheduleRow s, string triggeredBy, Principal? actor, CancellationToken ct)
+    private async Task RunLoggedAsync(ScheduleRow s, string triggeredBy, Guid? runId, CancellationToken ct)
+    {
+        try { await ExecuteOneAsync(s, triggeredBy, null, ct, runId); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            log.LogWarning(ex, "scheduled job {ScheduleId} ({Name}) failed", s.Id, s.Name);
+        }
+    }
+
+    /// <summary>
+    /// Closes runs left "running" by a host that stopped mid-run (crash, deployment, timeout) as interrupted errors.
+    /// Returns the enabled schedules whose interrupted timer run was recent and posted nothing, to run once more:
+    /// a run that did post is never repeated, so a crash can't double-post a hunt or a task.
+    /// </summary>
+    internal async Task<IReadOnlyList<ScheduleRow>> RecoverInterruptedAsync(CancellationToken ct)
+    {
+        var interrupted = new List<(Guid ScheduleId, string TriggeredBy, bool Posted, DateTimeOffset StartedAt)>();
+        await using (var cmd = db.Command("""
+            update schedule_runs r set status = 'error', finished_at = now(), error = @e, summary = 'Failed: ' || @e
+            where r.status = 'running' and r.started_at < now() - make_interval(secs => @stale)
+            returning r.schedule_id, r.triggered_by, r.started_at,
+                      exists (select 1 from messages m where m.payload->>'schedule_id' = r.schedule_id::text and m.created_at >= r.started_at)
+            """).With("e", InterruptedError).With("stale", StaleRunAfter.TotalSeconds))
+        await using (var r = await cmd.ExecuteReaderAsync(ct))
+            while (await r.ReadAsync(ct))
+                interrupted.Add((r.GetGuid(0), r.GetString(1), r.GetBoolean(3), r.GetFieldValue<DateTimeOffset>(2)));
+        if (interrupted.Count == 0) return [];
+
+        var again = new List<ScheduleRow>();
+        foreach (var run in interrupted.GroupBy(x => x.ScheduleId))
+        {
+            await using (var upd = db.Command("""
+                update schedules set last_status = 'error', last_error = @e, updated_at = now()
+                where id = @id and (last_run_at is null or last_run_at <= @at)
+                """).With("e", InterruptedError).With("id", run.Key).With("at", run.Max(x => x.StartedAt)))
+                await upd.ExecuteNonQueryAsync(ct);
+            log.LogWarning("closed {Count} interrupted run(s) of schedule {ScheduleId}", run.Count(), run.Key);
+
+            var timer = run.Where(x => x.TriggeredBy == "timer").ToList();
+            if (timer.Count == 0 || timer.Any(x => x.Posted) || timer.Max(x => x.StartedAt) < DateTimeOffset.UtcNow - CatchUpWithin) continue;
+            if (await GetAsync(run.Key, ct) is { Enabled: true } s) again.Add(s);
+        }
+        return again;
+    }
+
+    private async Task<ScheduleRunRow> ExecuteOneAsync(ScheduleRow s, string triggeredBy, Principal? actor, CancellationToken ct, Guid? claimedRun = null)
     {
         Guid runId;
-        await using (var ins = db.Command("insert into schedule_runs (schedule_id, triggered_by, status) values (@s, @t, 'running') returning id")
-            .With("s", s.Id).With("t", triggeredBy))
-            runId = (Guid)(await ins.ExecuteScalarAsync(ct))!;
+        if (claimedRun is { } claimed) runId = claimed;
+        else
+            await using (var ins = db.Command("insert into schedule_runs (schedule_id, triggered_by, status) values (@s, @t, 'running') returning id")
+                .With("s", s.Id).With("t", triggeredBy))
+                runId = (Guid)(await ins.ExecuteScalarAsync(ct))!;
 
         var status = "ok";
         string? summary = null;
