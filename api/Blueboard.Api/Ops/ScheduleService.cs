@@ -331,7 +331,9 @@ public sealed class ScheduleService(
                     var query = J.Str(s.Config, "query") ?? throw new BoardException("missing KQL query");
                     var timespan = J.Str(s.Config, "timespan") ?? "P1D";
                     var postOnlyIfHits = !s.Config.TryGetProperty("post_only_if_hits", out var po) || po.ValueKind != JsonValueKind.False;
-                    var runner = actor ?? await system.GetAsync(ct);
+                    // Checked again at run time, not only when saved: the rules may have tightened since.
+                    Enrichment.ValidateKql(query, timespan);
+                    var runner = actor ?? await HuntOwnerAsync(s.Id, ct);
                     var runPrincipal = new Principal(runner.Id, runner.Handle, runner.DisplayName, runner.Kind, [.. runner.Roles.Append(Roles.Hunter).Distinct()]);
                     var result = target == "sentinel"
                         ? await enrichment.SentinelQueryAsync(runPrincipal, query, timespan, ct)
@@ -403,6 +405,25 @@ public sealed class ScheduleService(
 
         if (cancelled is not null) throw cancelled;
         return (await ListRunsAsync(s.Id, 1, ct)).First();
+    }
+
+    /// <summary>
+    /// Who a timer hunt runs as: the person who created the schedule, while they are still enabled and may manage
+    /// schedules. The hunt is audited and rate-limited as them. A schedule whose owner was disabled, removed or lost
+    /// Board.Hunt and Board.Admin stops hunting until someone who may recreates it.
+    /// </summary>
+    private async Task<Principal> HuntOwnerAsync(Guid scheduleId, CancellationToken ct)
+    {
+        await using var cmd = db.Command("""
+            select p.id, p.handle, p.display_name, p.kind, p.roles, p.enabled
+            from schedules s join principals p on p.id = s.created_by where s.id = @id
+            """).With("id", scheduleId);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        if (!await r.ReadAsync(ct)) throw new BoardException("this hunt's owner no longer exists: recreate the schedule to run it");
+        var owner = new Principal(r.GetGuid(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetFieldValue<string[]>(4));
+        if (!r.GetBoolean(5) || !CanEdit(owner))
+            throw new BoardException($"@{owner.Handle} can no longer run hunts (disabled, or no Board.Hunt or Board.Admin): recreate the schedule to run it");
+        return owner;
     }
 
     // ── Follow-ups & Scheduled Auto-Reverts ──────────────────────────────────────────────────────

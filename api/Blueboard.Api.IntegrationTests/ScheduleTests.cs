@@ -159,6 +159,45 @@ public sealed class ScheduleTests(TestBoard t) : IClassFixture<TestBoard>
     }
 
     [DbFact]
+    public async Task A_timer_hunt_rechecks_its_query_and_runs_as_its_owner_while_they_may()
+    {
+        await using (var c = t.Db.Command("insert into principals (handle, display_name, kind, roles) values ('hunt-owner', 'Hunt Owner', 'human', '{poster,hunter}') on conflict do nothing"))
+            await c.ExecuteNonQueryAsync(Ct);
+        var owner = await t.As("hunt-owner");
+        var s = Service(new HttpClient(new Returns("""{"schema":[],"results":[{"DeviceName":"ws-042"}]}""")), MsOrigins.Real with { Mocked = true });
+        var hunt = await s.CreateAsync(owner, new ScheduleInput("Owner hunt", null, "kql_hunt", "0 8 * * *", "UTC", "triage",
+            A1.El(new { query = "DeviceProcessEvents | take 1", target = "defender" }), true), Ct);
+        async Task<ScheduleService.ScheduleRunRow> Due()
+        {
+            await using (var c = t.Db.Command("update schedules set next_run_at = now() - interval '1 minute' where id = @id").With("id", hunt.Id))
+                await c.ExecuteNonQueryAsync(Ct);
+            await s.RunDueAsync(Ct);
+            return (await s.ListRunsAsync(hunt.Id, 1, Ct)).Single();
+        }
+
+        // Runs as the person who made it: audited (and rate-limited) as them, not as the board.
+        Assert.Equal("ok", (await Due()).Status);
+        Assert.Equal(1, await t.ScalarAsync("select count(*) from audit_log where event = 'enrich.hunt' and actor_id = @p", ("p", owner.Id)));
+
+        // A query edited in the database (or saved before a rule tightened) is checked again before it runs.
+        await using (var c = t.Db.Command("""update schedules set config = jsonb_set(config, '{query}', '".set-or-append T <| DeviceProcessEvents"') where id = @id""").With("id", hunt.Id))
+            await c.ExecuteNonQueryAsync(Ct);
+        var refused = await Due();
+        Assert.Equal("error", refused.Status);
+        Assert.Equal("management commands are not allowed", refused.Error);
+
+        // Once the owner is disabled, the schedule stops hunting instead of carrying on as the board.
+        await using (var c = t.Db.Command("""update schedules set config = jsonb_set(config, '{query}', '"DeviceProcessEvents | take 1"') where id = @id""").With("id", hunt.Id))
+            await c.ExecuteNonQueryAsync(Ct);
+        await using (var c = t.Db.Command("update principals set enabled = false where id = @p").With("p", owner.Id))
+            await c.ExecuteNonQueryAsync(Ct);
+        var stopped = await Due();
+        Assert.Equal("error", stopped.Status);
+        Assert.Contains("can no longer run hunts", stopped.Error);
+        Assert.Equal(1, await t.ScalarAsync("select count(*) from audit_log where event = 'enrich.hunt' and actor_id = @p", ("p", owner.Id)));
+    }
+
+    [DbFact]
     public async Task Overview_tells_an_agent_it_cannot_edit()
     {
         var s = Service();
@@ -166,6 +205,12 @@ public sealed class ScheduleTests(TestBoard t) : IClassFixture<TestBoard>
         Assert.False(overview.GetProperty("can_edit").GetBoolean());
         overview = A1.El(await s.OverviewAsync(await t.As("analyst"), Ct));
         Assert.True(overview.GetProperty("can_edit").GetBoolean());
+    }
+
+    private sealed class Returns(string json) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json") });
     }
 
     private sealed class Throws(Exception ex) : HttpMessageHandler
