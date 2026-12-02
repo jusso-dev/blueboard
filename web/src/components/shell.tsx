@@ -1,9 +1,9 @@
 import { Link, Outlet, useLocation, useNavigate, useSearchParams } from "react-router";
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, useContext, useState, type ReactNode } from "react";
 import { cx, Kbd, Select, Severity } from "./ui";
 import { ShortcutsProvider, useSearchShortcut, useShortcutDialogs } from "./shortcuts";
 import { IconBell } from "./icons";
-import { signIn, signOut } from "../lib/auth";
+import { isDevMode, signIn, signOut } from "../lib/auth";
 import { IdleSignOut } from "./idle";
 import { useLive, useLiveQuery, type Action, type BoardStatus, type Channel, type Incident, type Me } from "../lib/api";
 
@@ -13,7 +13,8 @@ export const useMe = () => useContext(MeContext);
 /** Side rail (N3) + main column. Every app page renders inside this. */
 export function Shell() {
   const { data: me, error } = useLiveQuery<Me>("/me");
-  if (error?.status === 401) return <SignedOut />;
+  if (error?.status === 401) return <SignedOut reason={error.message} />;
+  if (error?.status === 403 && !me) return <Blocked reason={error.message} />;
   if (error && !me) return <Unavailable reason={error.message} />;
   if (me && !me.roles.includes("poster")) return <NoRole me={me} />;
   return (
@@ -177,20 +178,62 @@ function Unavailable({ reason }: { reason: string }) {
   );
 }
 
-function SignedOut() {
+function Blocked({ reason }: { reason: string }) {
   return (
     <div className="flex h-dvh items-center justify-center px-6">
       <div className="max-w-sm">
         <p className="text-lg font-semibold tracking-tight">blueboard</p>
-        <p className="mt-2 text-sm text-ink-2">Sign in with your work account to open the board.</p>
+        <p className="mt-2 text-sm text-ink-2">The board refused your sign-in.</p>
+        <p className="label mt-4">{reason}</p>
+        <p className="mt-1 text-ui text-muted">If your access was disabled, ask a board admin to re-enable it on Access review.</p>
+        <button type="button" onClick={() => void signOut()} className="label mt-4 hover:text-accent">
+          Sign out
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Reasons that mean "no token yet", not a refusal worth showing the person. */
+const ROUTINE_SIGN_IN = new Set(["sign in required", "authentication required"]);
+
+export function SignedOut({ reason }: { reason?: string }) {
+  const dev = isDevMode();
+  const [state, setState] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
+  const start = async () => {
+    setState({ busy: true, error: null });
+    try {
+      await signIn();
+    } catch (e) {
+      // interaction_in_progress (a double click, or a sign-in still open in another tab), popup or network errors.
+      const code = (e as { errorCode?: string })?.errorCode;
+      setState({ busy: false, error: code ? `Sign-in failed (${code}). Close other blueboard sign-in tabs and try again.` : `Sign-in failed: ${String(e)}` });
+    }
+  };
+  return (
+    <div className="flex h-dvh items-center justify-center px-6">
+      <div className="max-w-sm">
+        <p className="text-lg font-semibold tracking-tight">blueboard</p>
+        <p className="mt-2 text-sm text-ink-2">{dev ? "Pick a demo identity to open the board." : "Sign in with your work account to open the board."}</p>
+        {reason && !ROUTINE_SIGN_IN.has(reason) && (
+          <p className="mt-2 text-ui text-muted">
+            The board said: <span className="text-ink-2">{reason}</span>
+          </p>
+        )}
         <button
           type="button"
-          onClick={() => void signIn()}
-          className="mt-4 inline-flex h-9 items-center rounded-[var(--radius-control)] bg-accent px-3 text-ui font-medium text-accent-ink transition-colors duration-150 hover:bg-focus"
+          disabled={state.busy}
+          onClick={() => void start()}
+          className="mt-4 inline-flex h-9 items-center rounded-[var(--radius-control)] bg-accent px-3 text-ui font-medium text-accent-ink transition-colors duration-150 hover:bg-focus disabled:opacity-50"
         >
-          Sign in with Microsoft
+          {dev ? "Choose a demo identity" : state.busy ? "Opening Microsoft sign-in" : "Sign in with Microsoft"}
         </button>
-        {import.meta.env.DEV && (
+        {state.error && (
+          <p role="alert" className="mt-3 text-ui text-critical">
+            {state.error}
+          </p>
+        )}
+        {import.meta.env.DEV && !dev && (
           <p className="mt-4 text-ui text-muted">
             Local development:{" "}
             <Link className="text-accent underline-offset-4 hover:underline" to="/dev-login">

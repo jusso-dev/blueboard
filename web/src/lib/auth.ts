@@ -86,9 +86,16 @@ export function account(): AccountInfo | null {
   return a.mode === "entra" ? resolveAccount(a.pca) : null;
 }
 
+/** True in local development and the local demo (dev identities, no Entra). */
+export function isDevMode(): boolean {
+  return auth?.mode === "dev";
+}
+
 export async function signIn() {
   const a = current();
   if (a.mode === "entra") await a.pca.loginRedirect({ scopes: [a.config.scope], redirectStartPage: location.href });
+  // The demo host has no Microsoft sign-in: choosing an identity is the sign-in.
+  else location.assign("/dev-login");
 }
 
 export async function signOut() {

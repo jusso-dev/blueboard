@@ -207,6 +207,18 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * A forced token refresh after a 401 happens at most this often. A 401 a new token can't fix (wrong tenant, missing
+ * scope, token issued to another app) would otherwise send every request of every poll tick to Entra.
+ */
+export const FORCED_REFRESH_MS = 30_000;
+let lastForcedRefresh = Number.NEGATIVE_INFINITY;
+
+/** Tests only: forget when the last forced refresh happened. */
+export function resetForcedRefresh() {
+  lastForcedRefresh = Number.NEGATIVE_INFINITY;
+}
+
 async function authedFetch(path: string, init?: RequestInit, defaultHeaders?: Record<string, string>): Promise<Response> {
   const headers = await authHeaders();
   if (headers === null) throw new ApiError("sign in required", 401);
@@ -218,12 +230,23 @@ async function authedFetch(path: string, init?: RequestInit, defaultHeaders?: Re
     });
   const res = await send(headers);
   // A cached Entra access token can expire right at a clock-skew boundary: refresh silently once before signing out.
-  if (res.status === 401 && current().mode === "entra") {
+  if (res.status === 401 && current().mode === "entra" && Date.now() - lastForcedRefresh >= FORCED_REFRESH_MS) {
+    lastForcedRefresh = Date.now();
     const fresh = await authHeaders(true);
     if (fresh === null) throw new ApiError("sign in required", 401);
     return send(fresh);
   }
   return res;
+}
+
+/**
+ * The API's `{ "error": "..." }` text when the body has one, otherwise the status line. HTTP/2 has no reason phrase,
+ * so a proxy's HTML 502 would otherwise become an empty message.
+ */
+async function errorFrom(res: Response): Promise<ApiError> {
+  const body: unknown = await res.json().catch(() => null);
+  const text = body && typeof body === "object" && typeof (body as { error?: unknown }).error === "string" ? (body as { error: string }).error : "";
+  return new ApiError(text || res.statusText || `HTTP ${res.status}`, res.status, res.headers.get("retry-after"));
 }
 
 /**
@@ -233,15 +256,17 @@ async function authedFetch(path: string, init?: RequestInit, defaultHeaders?: Re
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await authedFetch(path, init, { "content-type": "application/json" });
   if (res.status === 204) return undefined as T;
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(body.error ?? res.statusText, res.status, res.headers.get("retry-after"));
+  if (!res.ok) throw await errorFrom(res);
+  // A success that isn't JSON is a proxy sign-in page or a web host's index.html (a wrong api_base_url), never the API.
+  const body: unknown = await res.json().catch(() => undefined);
+  if (body === undefined || body === null) throw new ApiError("unexpected response from the board API (not JSON)", 502);
   return body as T;
 }
 
 /** Fetch a file from the API with auth and save it (CSV export). Links can't carry a bearer token. */
 export async function download(path: string, filename: string) {
   const res = await authedFetch(path);
-  if (!res.ok) throw new ApiError(res.statusText, res.status);
+  if (!res.ok) throw await errorFrom(res);
   const url = URL.createObjectURL(await res.blob());
   const a = document.createElement("a");
   a.href = url;
@@ -302,6 +327,17 @@ export function useLive() {
     return () => void statusListeners.delete(setOk);
   }, []);
   return ok;
+}
+
+/**
+ * Whether a page should give way to its error view. A transient failure (network, rate limit, 5xx) while the last good
+ * data is still on screen only greys the live dot: replacing the page would throw away an open thread or a half-typed
+ * request on one failed poll. A refusal (403, 404) always shows, since the data is no longer the caller's to see.
+ */
+export function showsError(error: ApiError | null, data: unknown): error is ApiError {
+  if (!error) return false;
+  if (data === undefined) return true;
+  return !(error.status === 0 || error.status === 429 || error.status >= 500);
 }
 
 const idle: Snapshot<never> = Object.freeze({ data: undefined, error: null, loading: false });
