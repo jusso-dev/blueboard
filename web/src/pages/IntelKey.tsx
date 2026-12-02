@@ -4,7 +4,7 @@ import { PageHeader } from "../components/shell";
 import { MessageRow } from "../components/message";
 import { Markdown } from "../components/markdown";
 import { BadgeTags, pct, useCveBadge } from "../components/cve";
-import { api, refreshAll, useLiveQuery, type Message } from "../lib/api";
+import { api, refreshAll, showsError, useLiveQuery, type Message } from "../lib/api";
 import { safeHref } from "../lib/gifs";
 import { Button, cx, Empty, ErrorLine, Severity, Tag, Time } from "../components/ui";
 
@@ -46,7 +46,7 @@ export default function IntelKeyPage() {
   const [postErr, setPostErr] = useState<string | null>(null);
   const [posted, setPosted] = useState<string | null>(null);
 
-  if (error) return <Empty title={`Couldn't look up ${key}`}>{error.message}</Empty>;
+  if (showsError(error, data)) return <Empty title={`Couldn't look up ${key}`}>{error.message}</Empty>;
   const post = async () => {
     setPosting(true);
     setPostErr(null);

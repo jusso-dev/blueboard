@@ -53,6 +53,16 @@ export function Spinner() {
   return <span aria-hidden className="size-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />;
 }
 
+/** Page-level loading state: a spinner people can see and words a screen reader announces. */
+export function Loading({ label = "Loading" }: { label?: string }) {
+  return (
+    <div role="status" className="flex items-center justify-center gap-2 py-16 text-ui text-muted">
+      <Spinner />
+      <span>{label}</span>
+    </div>
+  );
+}
+
 export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement> & { invalid?: boolean }>(function Input(
   { className, invalid, ...rest },
   ref,

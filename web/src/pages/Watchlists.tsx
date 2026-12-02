@@ -1,7 +1,7 @@
 import { useMemo, useState, type DragEvent } from "react";
 import { Link } from "react-router";
 import { PageHeader, useMe } from "../components/shell";
-import { api, download, refreshAll, useLiveQuery } from "../lib/api";
+import { api, download, refreshAll, showsError, useLiveQuery } from "../lib/api";
 import {
   ENTITY_KINDS,
   guessEntityKind,
@@ -15,7 +15,7 @@ import {
   type WatchlistSummary,
   type WatchlistTemplate,
 } from "../lib/watchlists";
-import { Button, cx, Empty, ErrorLine, Input, Segmented, Select, Tag, Time } from "../components/ui";
+import { Button, cx, Empty, ErrorLine, Input, Loading, Segmented, Select, Tag, Time } from "../components/ui";
 
 type Tab = "lists" | "sentinel" | "templates" | "import";
 
@@ -225,8 +225,8 @@ function WatchlistDetailPane({ alias, canEdit, onDeleted }: { alias: string; can
     }
   };
 
-  if (error) return <Empty title="Couldn't load watchlist">{error.message}</Empty>;
-  if (!wl) return null;
+  if (showsError(error, data)) return <Empty title="Couldn't load watchlist">{error.message}</Empty>;
+  if (!wl) return <Loading />;
 
   const isSentinel = wl.source_kind === "sentinel_arm" || wl.source_kind === "sentinel_kql";
 
