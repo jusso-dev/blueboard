@@ -291,7 +291,7 @@ function PlaybookInspector({ pb, canSchedule }: { pb: PlaybookCatalogItem; canSc
           <p className="label text-ink-2">Launch {pb.title}</p>
           {pb.scope === "incident" && (
             <div>
-              <label htmlFor={`${fid}-f1`} className="mb-1 block text-xs text-ink-2">Attach to open incident (optional — or run standalone in a channel)</label>
+              <label htmlFor={`${fid}-f1`} className="mb-1 block text-xs text-ink-2">Attach to open incident (optional, or run standalone in a channel)</label>
               <Select id={`${fid}-f1`} className="w-full" value={incidentId} onChange={(e) => setIncidentId(e.target.value)}>
                 <option value="">Run standalone in a channel</option>
                 {(incidents ?? []).map((i) => (
