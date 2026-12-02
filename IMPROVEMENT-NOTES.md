@@ -57,40 +57,43 @@ broker safety, incident ingest, audit export and watchlist sync fixes.
 | 5 | `b28412b` | 7, 8 | `showsError()` keeps last good data on transient (0, 429, 5xx) poll failures in six views; `Loading` status replaces blank pages; Reports and Access review exports show failures. | vitest `showsError` cases in `api.test.ts` |
 | 6 | `4a546b2` | 9 | 22 labels associated via `useId`/`htmlFor`; accessible names for placeholder-only fields; Approvals and Search announce counts instead of live lists. | vitest `a11y-source.test.ts` (4 of 4 red before) |
 | 7 | `e09e860` | web audit | Message action sheet moves focus in, traps Tab, restores focus on close; `lib/focus.ts` shared with the shortcuts dialog. | vitest `focus.test.ts` |
+| 8 | `67c5691` | Left for later 1 | Cron runs in the schedule's IANA time zone (DST-aware: skipped times don't run, repeated times run once). Free-text labels refused; migration 024 sets existing rows to `UTC` so run times don't change. Form offers common zones; Sydney presets and templates set the zone. | Unit `Cron_runs_at_wall_clock_time_in_the_schedule_time_zone_across_daylight_saving`, `Schedule_time_zones_are_IANA_ids_or_UTC`; integration `A_schedule_runs_in_its_time_zone_and_free_text_labels_are_refused` (red before); vitest `describeCronClient` zone case |
+| 9 | `c915037` | Left for later 2 | The timer files the run row in the claim transaction; each sweep closes runs `running` over 35 minutes as interrupted and re-runs a recent timer run once only if it posted nothing. | Integration `A_run_a_stopped_host_left_running_is_closed_and_run_once_more_only_if_it_posted_nothing` (red before), `A_due_schedule_is_claimed_with_its_run_row_and_advanced` |
+| 10 | `e68ab38` | Left for later 3 | Timer `kql_hunt` runs as the schedule's creator (audited and rate-limited as them), stops once they are disabled or lose hunt rights, and re-validates the stored query each run. TM-12 updated. | Integration `A_timer_hunt_rechecks_its_query_and_runs_as_its_owner_while_they_may` (red before) |
+| 11 | `de4005e` | Left for later 5 | An identical open action request from a different requester joins the waiting one: their justification is posted in its thread, audited `action.request_joined`. | Integration `ApprovalTests.A_second_requester_asking_for_the_same_action_joins_the_waiting_request` (red before) |
+| 12 | `4317016` | Left for later 4 | Router error screens: a page error shows inside the shell with Reload and Back to the board; a shell error gets the same screen at the top; a stale chunk after a deployment says to reload. Routes moved to `routes.tsx`. | vitest `page-error.test.ts` (route coverage red before) |
+| 13 | `e3a264a` | Left for later 6 | Pure logic pulled out of Composer (`planPost`), ThreadPanel (`clampWidth`, `panelDocked`, shared focus trap), request-action (`requestBody`, `requestLocation`, `requestError`) and idle sign-out (`watchIdle`); `/config.json` validated with a clear message. | vitest `composer.test.ts`, `watchIdle` cases in `idle.test.ts`, `parseConfig` cases in `auth.test.ts` (red before) |
 
 ## Final results
 
 | Command | Result |
 |---|---|
-| `dotnet build api/Blueboard.slnx -c Release` | Pass, 0 warnings (the NuGet audit feed was reachable for this run) |
-| `BLUEBOARD_TEST_DATABASE_URL=<local Postgres 16> dotnet test --solution api/Blueboard.slnx -c Release --no-build` | Pass, 1086 / 1086 (baseline 1079; +7 new) |
+| `dotnet build api/Blueboard.slnx -c Release` | First pass: pass, 0 warnings (audit feed reachable). Second pass: fails `NU1900` again (feed unreachable through the proxy); with `-p:NuGetAudit=false` pass, 0 warnings. |
+| `BLUEBOARD_TEST_DATABASE_URL=<local Postgres 16> dotnet test --solution api/Blueboard.slnx -c Release --no-build` | Pass, 1093 / 1093 (baseline 1079; +14 new) |
 | `dotnet run --project api/Blueboard.Tools -c Release --no-build -- policy-check policy.example.json` | Pass |
 | `dotnet build agents/Blueboard.AgentTemplate -c Release -p:NuGetAudit=false`, `dotnet build dev/mock-msapi -c Release` | Pass |
 | `dotnet test --project agents/Blueboard.Agent.Sdk.Tests -c Release -p:NuGetAudit=false` | Pass, 33 / 33 |
 | `dotnet build agents/Blueboard.EnrichmentAgent -c Release` | Not run to completion: `NU1301`, a package missing from the local cache and nuget.org unreachable through the proxy. Nothing under `agents/` or `api/Blueboard.Contracts` changed on this branch. |
 | `dotnet build web/host -c Release -p:NuGetAudit=false` | Pass |
-| `pnpm typecheck`, `pnpm test`, `pnpm build` (web) | Pass: 26 files, 206 / 206 tests (baseline 181) |
+| `pnpm typecheck`, `pnpm test`, `pnpm build` (web) | Pass: 28 files, 229 / 229 tests (baseline 181) |
 | `pnpm audit --prod --audit-level high` | No known vulnerabilities |
 
 Environment notes: the outbound proxy intermittently returned HTTP 429 for nuget.org and registry.npmjs.org, so some
 builds needed `-p:NuGetAudit=false` locally (never committed). Integration tests ran against a throwaway local
-PostgreSQL 16 (`initdb` in `/tmp`, port 55432), not any shared or live database. The demo smoke test (Docker
+PostgreSQL 16 (`initdb -E UTF8` in `/tmp`, port 55432), not any shared or live database. A cluster created with the
+default `SQL_ASCII` encoding fails 13 unrelated tests ("unsupported Unicode escape sequence"); use UTF-8. The demo smoke test (Docker
 compose) and the Bicep/shellcheck CI jobs were not run.
 
 ## Left for later
 
-- **Schedule timezone is a display label only.** `timezone` is free text ("UTC (AEST +10)") and cron is always UTC.
-  Real zone support (DST-aware next-run) is a feature, not a fix; the form label already says "UTC Cron expression".
-- **`RunDueAsync` advances `next_run_at` before the run.** A crash after the claim commits skips that occurrence
-  rather than double-running it. That is the safer choice for posting schedules; documenting it is enough for now.
-- **`kql_hunt` schedules run with an elevated principal.** A timer run executes as the system principal with
-  `Board.Hunt` added, and the query was validated when saved. Now that only people can create schedules this is
-  bounded; re-validating the stored query at run time would be a cheap follow-up.
-- **No error boundary in the SPA router.** A render-time exception still shows react-router's default screen. With
-  the `api()` fix the known trigger is gone; adding `errorElement` deserves its own small change with a design pass.
-- **Request-action dedupe is per requester.** Two different agents asking for the same isolation still file two
-  requests, by design (each is a separate opinion an approver may want to see). Revisit if approvers find it noisy.
-- **Further SPA coverage:** Composer, ThreadPanel, request-action submit flow, `initAuth` (config and redirect
-  errors) and the idle sign-out component still have no tests.
+The first pass deferred six items; all six were then fixed (changes 8 to 13 above). Still open:
+
 - **Watchlist ARM error detail.** Discovery now shows only the exception type for non-board errors from the ARM
   path; Graph and ARM HTTP errors are already `BoardException`s and keep their text.
+- **No DOM test environment in the SPA.** Component tests render to static markup, so effects, focus and clicks are
+  covered through pure functions pulled out of the components rather than by driving the DOM. Adding `happy-dom`
+  (not available offline here) would let the composer and panels be tested end to end.
+- **Catch-up after an interrupted run is one attempt within 6 hours.** An occurrence missed for longer, or a run that
+  posted before the host stopped, is recorded as interrupted and not repeated, by design.
+- **Time zones depend on the host's tz data.** Azure Functions on Linux ships it; a zone unknown to a host runs that
+  schedule in UTC rather than failing the timer.
