@@ -4,9 +4,11 @@ using Blueboard.Api.Core;
 namespace Blueboard.Api.Ops;
 
 /// <summary>
-/// Pure, zero-dependency 5-field UTC cron parser (minute hour day-of-month month day-of-week).
-/// Safe under InvariantGlobalization=true (no OS tzdata dependency).
+/// Pure 5-field cron parser (minute hour day-of-month month day-of-week), evaluated in UTC or in an IANA time zone.
 /// Supports *, */n, a, a-b, a-b/n and comma lists; dow accepts 0-7 (0 and 7 both Sunday).
+/// In a zone with daylight saving, a wall-clock time that doesn't exist (the hour skipped when clocks go forward) has
+/// no occurrence, and a time that happens twice (when clocks go back) fires once, at the first of the two.
+/// UTC needs no OS time zone data; other zones use the host's tzdata (resolved with <see cref="TryZone"/>).
 /// </summary>
 public sealed class CronSchedule
 {
@@ -52,16 +54,24 @@ public sealed class CronSchedule
     }
 
     /// <summary>Next matching UTC minute strictly after <paramref name="afterUtc"/>, scanning up to 1 year ahead.</summary>
-    public DateTimeOffset? NextUtc(DateTimeOffset afterUtc)
+    public DateTimeOffset? NextUtc(DateTimeOffset afterUtc) => NextUtc(afterUtc, TimeZoneInfo.Utc);
+
+    /// <summary>
+    /// Next occurrence strictly after <paramref name="afterUtc"/> with the fields read as wall-clock time in
+    /// <paramref name="zone"/>, as a UTC instant. Scans up to 1 year ahead.
+    /// </summary>
+    public DateTimeOffset? NextUtc(DateTimeOffset afterUtc, TimeZoneInfo zone)
     {
-        var t = afterUtc.UtcDateTime;
-        var cur = new DateTime(t.Year, t.Month, t.Day, t.Hour, t.Minute, 0, DateTimeKind.Utc).AddMinutes(1);
-        var limit = cur.AddYears(1);
+        var after = afterUtc.ToUniversalTime();
+        var local = TimeZoneInfo.ConvertTime(after, zone).DateTime;
+        // Start an hour back in wall-clock terms: when clocks went back, the next instant can have an earlier local time.
+        var cur = new DateTime(local.Year, local.Month, local.Day, local.Hour, local.Minute, 0, DateTimeKind.Unspecified).AddHours(-1);
+        var limit = cur.AddYears(1).AddHours(2);
         while (cur <= limit)
         {
             if (!_month[cur.Month])
             {
-                cur = new DateTime(cur.Year, cur.Month, 1, 0, 0, 0, DateTimeKind.Utc).AddMonths(1);
+                cur = new DateTime(cur.Year, cur.Month, 1, 0, 0, 0, DateTimeKind.Unspecified).AddMonths(1);
                 continue;
             }
             var domMatch = _dom[cur.Day];
@@ -74,7 +84,7 @@ public sealed class CronSchedule
             }
             if (!_hour[cur.Hour])
             {
-                cur = new DateTime(cur.Year, cur.Month, cur.Day, cur.Hour, 0, 0, DateTimeKind.Utc).AddHours(1);
+                cur = new DateTime(cur.Year, cur.Month, cur.Day, cur.Hour, 0, 0, DateTimeKind.Unspecified).AddHours(1);
                 continue;
             }
             if (!_min[cur.Minute])
@@ -82,18 +92,40 @@ public sealed class CronSchedule
                 cur = cur.AddMinutes(1);
                 continue;
             }
-            return new DateTimeOffset(cur, TimeSpan.Zero);
+            if (ToUtc(cur, zone) is { } at && at > after) return at;
+            cur = cur.AddMinutes(1);
         }
         return null;
     }
 
-    public IReadOnlyList<DateTimeOffset> NextOccurrences(DateTimeOffset afterUtc, int count)
+    /// <summary>The UTC instant of a wall-clock time: null in a daylight-saving gap, the earlier instant when it repeats.</summary>
+    private static DateTimeOffset? ToUtc(DateTime wall, TimeZoneInfo zone)
+    {
+        if (zone.IsInvalidTime(wall)) return null;
+        var offset = zone.IsAmbiguousTime(wall) ? zone.GetAmbiguousTimeOffsets(wall).Max() : zone.GetUtcOffset(wall);
+        return new DateTimeOffset(wall, offset).ToUniversalTime();
+    }
+
+    /// <summary>
+    /// The time zone for an IANA id ("Australia/Sydney") or "UTC". Null when the id is unknown on this host; Windows
+    /// ids and fixed offsets are refused so a schedule means the same thing on every host.
+    /// </summary>
+    public static TimeZoneInfo? TryZone(string? id)
+    {
+        if (string.IsNullOrWhiteSpace(id) || id.Trim() is "UTC" or "Etc/UTC") return TimeZoneInfo.Utc;
+        id = id.Trim();
+        if (id.Length > 64 || !id.Contains('/') || id.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '/' or '_' or '-' or '+')))
+            return null;
+        return TimeZoneInfo.TryFindSystemTimeZoneById(id, out var zone) && zone.HasIanaId ? zone : null;
+    }
+
+    public IReadOnlyList<DateTimeOffset> NextOccurrences(DateTimeOffset afterUtc, int count, TimeZoneInfo? zone = null)
     {
         var list = new List<DateTimeOffset>(count);
         var cur = afterUtc;
         for (var i = 0; i < count; i++)
         {
-            var next = NextUtc(cur);
+            var next = NextUtc(cur, zone ?? TimeZoneInfo.Utc);
             if (next is null) break;
             list.Add(next.Value);
             cur = next.Value;
@@ -102,9 +134,9 @@ public sealed class CronSchedule
     }
 
     /// <summary>Minimum minutes between two consecutive occurrences across the next 5 firings (for abuse/quota guards).</summary>
-    public double MinIntervalMinutes(DateTimeOffset fromUtc)
+    public double MinIntervalMinutes(DateTimeOffset fromUtc, TimeZoneInfo? zone = null)
     {
-        var next = NextOccurrences(fromUtc, 6);
+        var next = NextOccurrences(fromUtc, 6, zone);
         if (next.Count < 2) return 1440;
         var min = double.MaxValue;
         for (var i = 1; i < next.Count; i++)
@@ -113,20 +145,21 @@ public sealed class CronSchedule
     }
 
     /// <summary>Plain-English description of common SOC schedules, falling back to the expression.</summary>
-    public static string Describe(string expr)
+    public static string Describe(string expr, string zone = "UTC")
     {
+        var tz = string.IsNullOrWhiteSpace(zone) ? "UTC" : zone.Trim();
         var p = expr.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (p.Length != 5) return expr;
         var (m, h, dom, mon, dow) = (p[0], p[1], p[2], p[3], p[4]);
         if (m.StartsWith("*/") && h == "*" && dom == "*" && mon == "*" && dow == "*")
             return $"Every {m[2..]} minutes";
         if (int.TryParse(m, out var mi) && h == "*" && dom == "*" && mon == "*" && dow == "*")
-            return $"Every hour at :{mi:00} UTC";
+            return $"Every hour at :{mi:00} {tz}";
         if (int.TryParse(m, out mi) && h.StartsWith("*/") && dom == "*" && mon == "*" && dow == "*")
-            return $"Every {h[2..]} hours at :{mi:00} UTC";
+            return $"Every {h[2..]} hours at :{mi:00} {tz}";
         if (int.TryParse(m, out mi) && int.TryParse(h, out var hi) && dom == "*" && mon == "*")
         {
-            var time = $"{hi:00}:{mi:00} UTC";
+            var time = $"{hi:00}:{mi:00} {tz}";
             return dow switch
             {
                 "*" => $"Daily at {time}",
@@ -141,7 +174,7 @@ public sealed class CronSchedule
                 _ => $"At {time} (days {dow})",
             };
         }
-        return expr + " UTC";
+        return $"{expr} ({tz})";
     }
 
     private static bool[] ParseField(string field, int min, int max, string name)

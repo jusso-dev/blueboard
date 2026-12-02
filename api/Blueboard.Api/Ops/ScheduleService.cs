@@ -117,7 +117,7 @@ public sealed class ScheduleService(
                 throw new BoardException($"at most {MaxSchedules} schedules per board");
 
         var (name, desc, kind, cron, tz, channel, cfg) = await ValidateInputAsync(input, ct);
-        var next = input.Enabled ? cron.NextUtc(DateTimeOffset.UtcNow) : null;
+        var next = input.Enabled ? cron.NextUtc(DateTimeOffset.UtcNow, ZoneOf(tz)) : null;
 
         await using var cmd = db.Command("""
             insert into schedules (name, description, kind, cron_expr, timezone, channel, config, enabled, next_run_at, created_by)
@@ -135,7 +135,7 @@ public sealed class ScheduleService(
         RequireEditor(me);
         var existing = await GetAsync(id, ct) ?? throw BoardException.NotFound("schedule");
         var (name, desc, kind, cron, tz, channel, cfg) = await ValidateInputAsync(input, ct);
-        var next = input.Enabled ? cron.NextUtc(DateTimeOffset.UtcNow) : null;
+        var next = input.Enabled ? cron.NextUtc(DateTimeOffset.UtcNow, ZoneOf(tz)) : null;
 
         await using var cmd = db.Command("""
             update schedules
@@ -153,7 +153,7 @@ public sealed class ScheduleService(
     {
         RequireEditor(me);
         var existing = await GetAsync(id, ct) ?? throw BoardException.NotFound("schedule");
-        var next = enabled ? CronSchedule.Parse(existing.CronExpr).NextUtc(DateTimeOffset.UtcNow) : null;
+        var next = enabled ? CronSchedule.Parse(existing.CronExpr).NextUtc(DateTimeOffset.UtcNow, ZoneOf(existing.Timezone)) : null;
         await using var cmd = db.Command("update schedules set enabled = @en, next_run_at = @next, updated_at = now() where id = @id")
             .With("en", enabled).With("next", next).With("id", id);
         await cmd.ExecuteNonQueryAsync(ct);
@@ -202,7 +202,7 @@ public sealed class ScheduleService(
             var now = DateTimeOffset.UtcNow;
             foreach (var s in due)
             {
-                var next = CronSchedule.Parse(s.CronExpr).NextUtc(now);
+                var next = CronSchedule.Parse(s.CronExpr).NextUtc(now, ZoneOf(s.Timezone));
                 await using var adv = new NpgsqlCommand("update schedules set next_run_at = @n, updated_at = now() where id = @id", conn, tx)
                     .With("n", next).With("id", s.Id);
                 await adv.ExecuteNonQueryAsync(ct);
@@ -482,6 +482,9 @@ public sealed class ScheduleService(
     /// </summary>
     internal static bool CanEdit(Principal me) => me.IsHuman && (me.Has(Roles.Hunter) || me.Has(Roles.Admin));
 
+    /// <summary>A stored schedule's zone. Rows are validated on save; a zone this host doesn't know runs in UTC.</summary>
+    internal static TimeZoneInfo ZoneOf(string? tz) => CronSchedule.TryZone(tz) ?? TimeZoneInfo.Utc;
+
     private static void RequireEditor(Principal me)
     {
         if (!me.IsHuman) throw BoardException.Forbidden("only people can manage schedules");
@@ -497,15 +500,17 @@ public sealed class ScheduleService(
         var kind = input.Kind.Trim().ToLowerInvariant();
         if (!Kinds.Contains(kind)) throw new BoardException($"kind must be one of {string.Join(", ", Kinds)}");
         var cron = CronSchedule.Parse(input.CronExpr);
-        if (cron.NextUtc(DateTimeOffset.UtcNow) is null)
+        var zone = CronSchedule.TryZone(input.Timezone)
+                   ?? throw new BoardException("timezone must be UTC or an IANA time zone such as Australia/Sydney");
+        if (cron.NextUtc(DateTimeOffset.UtcNow, zone) is null)
             throw new BoardException($"cron_expr '{cron.Expression}' never fires in the next year (check the day and month)");
-        var minGap = cron.MinIntervalMinutes(DateTimeOffset.UtcNow);
+        var minGap = cron.MinIntervalMinutes(DateTimeOffset.UtcNow, zone);
         if (kind is "kql_hunt" or "watchlist_sync" && minGap < 15)
             throw new BoardException($"{kind} schedules must run at most once every 15 minutes");
         if (minGap < 5)
             throw new BoardException("schedules must run at most once every 5 minutes");
 
-        var tz = WatchlistCsv.CleanCell(string.IsNullOrWhiteSpace(input.Timezone) ? "UTC" : input.Timezone, 64);
+        var tz = zone.Id;
         var channel = string.IsNullOrWhiteSpace(input.Channel) ? "triage" : input.Channel.Trim().TrimStart('#').ToLowerInvariant();
         await board.ResolveChannelAsync(channel, ct);
 
@@ -550,7 +555,7 @@ public sealed class ScheduleService(
     {
         var expr = r.GetString(4);
         return new ScheduleRow(
-            r.GetGuid(0), r.GetString(1), r.Get<string>("description"), r.GetString(3), expr, CronSchedule.Describe(expr),
+            r.GetGuid(0), r.GetString(1), r.Get<string>("description"), r.GetString(3), expr, CronSchedule.Describe(expr, r.GetString(5)),
             r.GetString(5), r.GetString(6), JsonDocument.Parse(r.GetString(7)).RootElement.Clone(),
             r.GetBoolean(8), r.Get<DateTimeOffset?>("next_run_at"), r.Get<DateTimeOffset?>("last_run_at"),
             r.Get<string>("last_status"), r.Get<string>("last_error"), r.Get<Guid?>("last_message_id"),

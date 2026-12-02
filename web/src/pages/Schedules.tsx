@@ -3,6 +3,7 @@ import { Link, useSearchParams } from "react-router";
 import { PageHeader } from "../components/shell";
 import { api, refreshAll, useLiveQuery, type Channel } from "../lib/api";
 import {
+  COMMON_ZONES,
   CRON_PRESETS,
   describeCronClient,
   formatCountdown,
@@ -522,7 +523,7 @@ function ScheduleForm({
   const [description, setDescription] = useState(initial?.description ?? "");
   const [kind, setKind] = useState<ScheduleKind>(initKind);
   const [cronExpr, setCronExpr] = useState(initial?.cron_expr ?? (presetWatchlist ? "0 */6 * * *" : "0 21 * * *"));
-  const [timezone, setTimezone] = useState(initial?.timezone ?? "UTC (AEST +10)");
+  const [timezone, setTimezone] = useState(initial?.timezone ?? "UTC");
   const [channel, setChannel] = useState(initial?.channel ?? (presetPlaybook === "emerging-threat-detection" ? "intel" : "triage"));
   const [enabled, setEnabled] = useState(initial?.enabled ?? true);
 
@@ -607,7 +608,8 @@ function ScheduleForm({
                 setName("Morning news & emerging threats sweep");
                 setDescription("Check CISA KEV, new advisories, and configured tech-stack watches for anything affecting our tenant.");
                 setKind("agent_prompt");
-                setCronExpr("0 22 * * 0-4");
+                setCronExpr("0 8 * * 1-5");
+                setTimezone("Australia/Sydney");
                 setChannel("intel");
                 setPrompt("Check the last 24h of threat intel findings, CISA KEV additions, and our configured tech-stack watches (`list_ti_watches`, `list_ti_findings`). For any new CVE or active campaign that overlaps our environment, run `check_cve_exposure` and post a concise morning threat picture in #intel (or note 'all clear' if nothing new applies).");
                 setMentions("enrichment-agent");
@@ -622,7 +624,8 @@ function ScheduleForm({
                 setName("Midday environment & exposure check");
                 setDescription("Proactive daytime sweep of open incidents, risky sign-ins, VIP/HVA watchlist hits, and pending approvals.");
                 setKind("agent_prompt");
-                setCronExpr("0 2 * * 1-5");
+                setCronExpr("0 12 * * 1-5");
+                setTimezone("Australia/Sydney");
                 setChannel("triage");
                 setPrompt("Run a quick midday environment health check: review open incidents (`list_incidents`), check any VIP/HighValueAssets watchlist overlaps (`list_watchlists`), and run a quick Defender/Sentinel sweep for unusual sign-ins or high-severity exposure changes over the last 6 hours. Summarize only actionable items.");
                 setMentions("enrichment-agent");
@@ -637,7 +640,8 @@ function ScheduleForm({
                 setName("End-of-day SOC handover");
                 setDescription("Daily shift handover in #general covering resolved incidents, open work, and waiting approvals.");
                 setKind("agent_prompt");
-                setCronExpr("0 7 * * 1-5");
+                setCronExpr("0 17 * * 1-5");
+                setTimezone("Australia/Sydney");
                 setChannel("general");
                 setPrompt("Post a concise end-of-day SOC handover covering the last 12 hours: incidents triaged or resolved, open incidents needing follow-up, pending approvals waiting on a human, and any emerging threat intel items to watch overnight.");
                 setMentions("enrichment-agent");
@@ -652,7 +656,8 @@ function ScheduleForm({
                 setName("Daily threat brief playbook");
                 setDescription("Run the structured scheduled-threat-brief playbook every morning.");
                 setKind("playbook");
-                setCronExpr("0 21 * * *");
+                setCronExpr("0 7 * * *");
+                setTimezone("Australia/Sydney");
                 setChannel("intel");
                 setPlaybookId("scheduled-threat-brief");
               }}
@@ -680,13 +685,19 @@ function ScheduleForm({
 
         <div className="grid gap-3 sm:grid-cols-3">
           <div>
-            <label htmlFor={`${fid}-f3`} className="mb-1 block text-xs text-ink-2">UTC Cron expression (5 fields)</label>
+            <label htmlFor={`${fid}-f3`} className="mb-1 block text-xs text-ink-2">Cron expression (5 fields, in the time zone)</label>
             <Input id={`${fid}-f3`} className="w-full font-mono" required value={cronExpr} onChange={(e) => setCronExpr(e.target.value)} placeholder="0 21 * * *" />
-            <p className="mt-1 text-meta text-accent">{describeCronClient(cronExpr)}</p>
+            <p className="mt-1 text-meta text-accent">{describeCronClient(cronExpr, timezone.trim() || "UTC")}</p>
           </div>
           <div>
-            <label htmlFor={`${fid}-f4`} className="mb-1 block text-xs text-ink-2">Timezone display label</label>
-            <Input id={`${fid}-f4`} className="w-full" value={timezone} onChange={(e) => setTimezone(e.target.value)} placeholder="UTC (AEST +10)" />
+            <label htmlFor={`${fid}-f4`} className="mb-1 block text-xs text-ink-2">Time zone</label>
+            <Input id={`${fid}-f4`} className="w-full" list={`${fid}-zones`} value={timezone} onChange={(e) => setTimezone(e.target.value)} placeholder="UTC or Australia/Sydney" />
+            <datalist id={`${fid}-zones`}>
+              {COMMON_ZONES.map((z) => (
+                <option key={z} value={z} />
+              ))}
+            </datalist>
+            <p className="mt-1 text-meta text-faint">Follows daylight saving.</p>
           </div>
           <div>
             <label htmlFor={`${fid}-f5`} className="mb-1 block text-xs text-ink-2">Target channel</label>
@@ -707,7 +718,10 @@ function ScheduleForm({
               key={p.label}
               type="button"
               title={p.hint}
-              onClick={() => setCronExpr(p.expr)}
+              onClick={() => {
+                setCronExpr(p.expr);
+                if (p.zone) setTimezone(p.zone);
+              }}
               className="rounded-full border border-rule bg-paper px-2 py-0.5 text-meta text-muted hover:border-accent hover:text-ink"
             >
               {p.label}

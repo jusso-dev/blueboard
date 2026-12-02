@@ -117,6 +117,41 @@ public class WatchlistAndScheduleTests
     }
 
     [Fact]
+    public void Cron_runs_at_wall_clock_time_in_the_schedule_time_zone_across_daylight_saving()
+    {
+        var sydney = CronSchedule.TryZone("Australia/Sydney")!;
+        var seven = CronSchedule.Parse("0 7 * * *");
+        // Winter (AEST, +10): 07:00 Sydney is 21:00 UTC the day before.
+        Assert.Equal(new DateTimeOffset(2026, 6, 30, 21, 0, 0, TimeSpan.Zero), seven.NextUtc(new DateTimeOffset(2026, 6, 30, 12, 0, 0, TimeSpan.Zero), sydney));
+        // Summer (AEDT, +11): the same schedule moves to 20:00 UTC instead of drifting to 08:00 local.
+        Assert.Equal(new DateTimeOffset(2026, 12, 31, 20, 0, 0, TimeSpan.Zero), seven.NextUtc(new DateTimeOffset(2026, 12, 31, 12, 0, 0, TimeSpan.Zero), sydney));
+
+        // Clocks go forward at 02:00 on 4 October 2026: 02:30 doesn't exist that day, so the next run is the 5th.
+        var twoThirty = CronSchedule.Parse("30 2 * * *");
+        Assert.Equal(new DateTimeOffset(2026, 10, 4, 15, 30, 0, TimeSpan.Zero),
+            twoThirty.NextUtc(new DateTimeOffset(2026, 10, 3, 12, 0, 0, TimeSpan.Zero), sydney));
+        // Clocks go back at 03:00 on 5 April 2026: 02:30 happens twice and runs once, at the first (AEDT).
+        var april = new DateTimeOffset(2026, 4, 4, 12, 0, 0, TimeSpan.Zero);
+        var first = twoThirty.NextUtc(april, sydney)!.Value;
+        Assert.Equal(new DateTimeOffset(2026, 4, 4, 15, 30, 0, TimeSpan.Zero), first);
+        Assert.Equal(new DateTimeOffset(2026, 4, 5, 16, 30, 0, TimeSpan.Zero), twoThirty.NextUtc(first, sydney));
+
+        // The plain overload is still UTC.
+        Assert.Equal(new DateTimeOffset(2026, 6, 30, 7, 0, 0, TimeSpan.Zero), seven.NextUtc(new DateTimeOffset(2026, 6, 30, 0, 0, 0, TimeSpan.Zero)));
+        Assert.Equal("Weekdays at 07:00 Australia/Sydney", CronSchedule.Describe("0 7 * * 1-5", "Australia/Sydney"));
+    }
+
+    [Fact]
+    public void Schedule_time_zones_are_IANA_ids_or_UTC()
+    {
+        Assert.Same(TimeZoneInfo.Utc, CronSchedule.TryZone("UTC"));
+        Assert.Same(TimeZoneInfo.Utc, CronSchedule.TryZone(null));
+        Assert.Equal("Australia/Perth", CronSchedule.TryZone("Australia/Perth")!.Id);
+        foreach (var bad in new[] { "UTC (AEST +10)", "AEST", "+10:00", "Mars/Olympus_Mons", "AUS Eastern Standard Time", "../../etc/passwd" })
+            Assert.Null(CronSchedule.TryZone(bad));
+    }
+
+    [Fact]
     public void Background_job_errors_show_board_messages_but_only_the_type_of_anything_else()
     {
         Assert.Equal("watchlist 'x' not found", ErrorText.Safe(BoardException.NotFound("watchlist 'x'")));

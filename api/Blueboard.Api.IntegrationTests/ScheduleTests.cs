@@ -90,6 +90,23 @@ public sealed class ScheduleTests(TestBoard t) : IClassFixture<TestBoard>
     }
 
     [DbFact]
+    public async Task A_schedule_runs_in_its_time_zone_and_free_text_labels_are_refused()
+    {
+        var s = Service();
+        var me = await t.As("analyst");
+        var label = await Assert.ThrowsAsync<BoardException>(() => s.CreateAsync(me, Prompt("Old style label") with { Timezone = "UTC (AEST +10)" }, Ct));
+        Assert.Contains("IANA", label.Message);
+
+        var row = await s.CreateAsync(me, Prompt("Sydney weekday sweep", "0 7 * * 1-5") with { Timezone = "Australia/Sydney" }, Ct);
+        Assert.Equal("Australia/Sydney", row.Timezone);
+        Assert.Equal("Weekdays at 07:00 Australia/Sydney", row.CronDescription);
+        var sydney = TimeZoneInfo.FindSystemTimeZoneById("Australia/Sydney");
+        var local = TimeZoneInfo.ConvertTime(row.NextRunAt!.Value, sydney);
+        Assert.Equal((7, 0), (local.Hour, local.Minute));
+        Assert.InRange((int)local.DayOfWeek, 1, 5);
+    }
+
+    [DbFact]
     public async Task Overview_tells_an_agent_it_cannot_edit()
     {
         var s = Service();

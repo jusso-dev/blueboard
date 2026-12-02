@@ -90,6 +90,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Web accessibility: 22 form labels on Schedules, Watchlists and Playbooks are now associated with their fields, the audited "Reason" fields on Agents and the schedule description have accessible names, and Approvals and Search announce the number of results in a status region instead of re-reading the whole polled list.
 - Web accessibility: the message action sheet (long-press or the actions button on a message) now moves focus into the sheet, keeps Tab inside it and returns focus to the message when it closes, as its `aria-modal` promises.
 - A cron expression that never fires in the next year (for example `0 0 30 2 *`) is refused when a schedule is created or updated, instead of being saved with no next run.
+- Schedules run in their time zone (migration 024). `timezone` was a free-text label and every cron ran in UTC, so a "07:00 AEST" schedule moved to 08:00 local time each daylight-saving summer. It is now `UTC` or an IANA id such as `Australia/Sydney`; the cron fields are wall-clock time there and follow daylight saving (a time skipped when clocks go forward doesn't run that day; a time that repeats runs once). Free-text labels and Windows ids are refused. Existing schedules become `UTC`, so their run times don't change. The schedule form offers common zones, and the Sydney presets and quick templates set `Australia/Sydney` with local times.
 
 ### Security
 
