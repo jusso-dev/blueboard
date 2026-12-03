@@ -137,4 +137,12 @@ public static class DbExtensions
         var i = r.GetOrdinal(col);
         return r.IsDBNull(i) ? default : r.GetFieldValue<T>(i);
     }
+
+    public static async Task<List<T>> QueryAsync<T>(this NpgsqlCommand cmd, Func<NpgsqlDataReader, T> map, CancellationToken ct = default)
+    {
+        var list = new List<T>();
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct)) list.Add(map(r));
+        return list;
+    }
 }

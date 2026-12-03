@@ -90,7 +90,7 @@ public sealed class Endpoint(Authenticator auth, ILogger<Endpoint> log, McpObser
     public static string RouteLabel(string method, PathString path)
     {
         var segments = (path.Value ?? "").Split('/', StringSplitOptions.RemoveEmptyEntries)
-            .Select(s => Guid.TryParse(s, out _) || s.All(char.IsAsciiDigit) ? "{id}" : s.Length > 40 ? "{id}" : s);
+            .Select(s => Guid.TryParse(s, out _) || s.All(char.IsAsciiDigit) ? "{id}" : s.Length > 40 ? "{id}" : s.ToLowerInvariant());
         return $"rest:{method.ToUpperInvariant()} /{string.Join('/', segments)}";
     }
 

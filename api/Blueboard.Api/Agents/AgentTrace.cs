@@ -81,7 +81,7 @@ public sealed class AgentTrace(Db db, ILogger<AgentTrace>? log = null)
         await using var r = await cmd.ExecuteReaderAsync(ct);
         while (await r.ReadAsync(ct))
             list.Add(new TraceCall(r.GetInt64(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetString(4),
-                r.IsDBNull(5) ? null : JsonDocument.Parse(r.GetString(5)).RootElement.Clone(), r.Get<string>("kql"), r.Get<string>("error"),
+                r.IsDBNull(5) ? null : Json.ParseElement(r.GetString(5)), r.Get<string>("kql"), r.Get<string>("error"),
                 r.GetInt32(8), r.GetInt32(9), r.Get<Guid?>("message_id"), r.Get<Guid?>("claim_message_id"), r.Get<Guid?>("incident_id"),
                 r.GetBoolean(13), r.GetFieldValue<DateTimeOffset>(14)));
         return list;

@@ -18,8 +18,8 @@ public sealed partial class Enrichment(Db db, Audit audit, BoardService board, M
     [GeneratedRegex(@"\b(externaldata|http_request|http_request_post|sql_request|cosmosdb_sql_request|mysql_request|postgresql_request|azure_digital_twins_query_request)\b", RegexOptions.IgnoreCase)] private static partial Regex OutboundPlugin();
     /// <summary>Cross-resource functions: reach another workspace, app, cluster, database or Azure Resource Graph.</summary>
     [GeneratedRegex(@"(?<![\w.])(workspace|app|adx|cluster|database|arg)\s*\(", RegexOptions.IgnoreCase)] private static partial Regex CrossResource();
-    /// <summary>Time-relative or row-capping operators: make a back-test estimate depend on when or how it ran.</summary>
-    [GeneratedRegex(@"(?<![\w.])(ago|now)\s*\(|(?<![\w.])(take|limit|sample|sample-distinct)\b(?!\s*=)", RegexOptions.IgnoreCase)] private static partial Regex RelativeOrCapped();
+    /// <summary>Time-relative, hardcoded-time, random, or row-capping operators: make a back-test estimate depend on when or how it ran.</summary>
+    [GeneratedRegex(@"(?<![\w.])(ago|now|datetime|todatetime|make_datetime|ingestion_time|row_number|rand)\s*\(|(?<![\w.])(take|limit|sample|sample-distinct|top|top-nested|top-hitters)\b(?!\s*=)", RegexOptions.IgnoreCase)] private static partial Regex RelativeOrCapped();
     [GeneratedRegex(@"^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?$")] private static partial Regex IsoDuration();
     [GeneratedRegex("^[0-9a-f]{40}$", RegexOptions.IgnoreCase)] private static partial Regex MdeId();
     [GeneratedRegex(@"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", RegexOptions.IgnoreCase)] private static partial Regex GuidId();
@@ -34,7 +34,7 @@ public sealed partial class Enrichment(Db db, Audit audit, BoardService board, M
             """).With("id", id);
         await using var r = await cmd.ExecuteReaderAsync(ct);
         if (!await r.ReadAsync(ct)) throw BoardException.NotFound("incident");
-        var data = JsonDocument.Parse(r.GetString(9)).RootElement.Clone();
+        var data = Json.ParseElement(r.GetString(9));
         var alerts = new JsonArray();
         if (data.TryGetProperty("alerts", out var list) && list.ValueKind == JsonValueKind.Array)
             foreach (var a in list.EnumerateArray())
@@ -235,14 +235,16 @@ public sealed partial class Enrichment(Db db, Audit audit, BoardService board, M
                 }
                 continue;
             }
-            // Line comment //
+            // Line comment // (KQL terminates single-line comments on LF or CR)
             if (c == '/' && next == '/')
             {
                 sb.Append(' ');
                 i += 2;
-                while (i < query.Length && query[i] != '\n') i++;
+                while (i < query.Length && query[i] != '\n' && query[i] != '\r') i++;
                 continue;
             }
+            // Strip UTF-8 BOM so "\uFEFF.show" cannot evade line-start management command detection.
+            if (c == '\uFEFF') { i++; continue; }
             // Block comment /* ... */
             if (c == '/' && next == '*')
             {

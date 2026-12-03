@@ -28,9 +28,11 @@ public static partial class IncidentGraph
 
     private sealed class Node
     {
+        public required int Order;
         public required string Id;
         public required string Kind;
         public required string Label;
+        public required string FirstKey;
         public HashSet<string> Keys = new(StringComparer.OrdinalIgnoreCase);
         public HashSet<string> Alerts = new(StringComparer.Ordinal);
         public bool InEvidence = true;
@@ -44,7 +46,12 @@ public static partial class IncidentGraph
     {
         public readonly List<Node> Nodes = [];
         public readonly Dictionary<(string, string, string), (HashSet<string> Alerts, bool Inferred)> Edges = [];
+        public readonly HashSet<string> IncomingTargets = new(StringComparer.Ordinal);
+        public readonly HashSet<string> IncomingNonHostedTargets = new(StringComparer.Ordinal);
         public bool Truncated;
+
+        // O(1) lookup indexes preserving exact Nodes-order first-match semantics.
+        private readonly Dictionary<string, List<Node>> _byKey = new(StringComparer.OrdinalIgnoreCase);
 
         private static string Family(string kind) => kind switch
         {
@@ -53,30 +60,88 @@ public static partial class IncidentGraph
             _ => kind,
         };
 
+        public Node? FindByKey(string key, string? requiredKind = null)
+        {
+            if (!_byKey.TryGetValue(key, out var list)) return null;
+            if (requiredKind is null) return list[0];
+            foreach (var n in list)
+                if (n.Kind == requiredKind) return n;
+            return null;
+        }
+
+        public IEnumerable<Node> FindAllByKeys(IEnumerable<string> keys)
+        {
+            HashSet<Node>? seen = null;
+            foreach (var k in keys)
+            {
+                if (!_byKey.TryGetValue(k, out var list)) continue;
+                foreach (var n in list)
+                {
+                    if ((seen ??= []).Add(n)) yield return n;
+                }
+            }
+        }
+
         public Node? Get(string kind, string? label, params string?[] keys)
         {
-            var ks = keys.OfType<string>().Select(k => k.Trim()).Where(k => k.Length > 0).ToList();
+            var ks = new List<string>(keys.Length + 2);
+            foreach (var raw in keys)
+            {
+                if (raw is null) continue;
+                var t = raw.Trim();
+                if (t.Length > 0) ks.Add(t);
+            }
             if (ks.Count == 0 && string.IsNullOrWhiteSpace(label)) return null;
             if (ks.Count == 0) ks.Add(label!.Trim());
             if (kind == "device")
-                foreach (var k in ks.ToList())
+            {
+                var origCount = ks.Count;
+                for (var i = 0; i < origCount; i++)
                 {
+                    var k = ks[i];
                     if (deviceNames.TryGetValue(k, out var n)) ks.Add(n);
-                    if (k.Contains('.') && !System.Net.IPAddress.TryParse(k, out _)) ks.Add(k.Split('.')[0]);
+                    var dot = k.IndexOf('.');
+                    if (dot > 0 && !System.Net.IPAddress.TryParse(k, out _)) ks.Add(k[..dot]);
                 }
+            }
+
             var family = Family(kind);
-            var node = Nodes.FirstOrDefault(n => Family(n.Kind) == family && (n.Kind == kind || family == "identity" && n.Kind == "user") && n.Keys.Overlaps(ks))
-                       ?? Nodes.FirstOrDefault(n => Family(n.Kind) == family && n.Keys.Overlaps(ks));
+            Node? preferred = null;
+            Node? fallback = null;
+            foreach (var k in ks)
+            {
+                if (!_byKey.TryGetValue(k, out var candidates)) continue;
+                foreach (var n in candidates)
+                {
+                    if (Family(n.Kind) != family) continue;
+                    if (n.Kind == kind || (family == "identity" && n.Kind == "user"))
+                    {
+                        if (preferred is null || n.Order < preferred.Order) preferred = n;
+                    }
+                    else if (fallback is null || n.Order < fallback.Order)
+                    {
+                        fallback = n;
+                    }
+                }
+            }
+            var node = preferred ?? fallback;
             if (node is null)
             {
                 if (Nodes.Count >= MaxNodes) { Truncated = true; return null; }
-                node = new Node { Id = $"{kind}:{ks[0].ToLowerInvariant()}", Kind = kind, Label = (label ?? ks[0]).Trim() };
+                node = new Node { Order = Nodes.Count, Id = $"{kind}:{ks[0].ToLowerInvariant()}", Kind = kind, Label = (label ?? ks[0]).Trim(), FirstKey = ks[0] };
                 Nodes.Add(node);
             }
-            node.Keys.UnionWith(ks);
+            foreach (var k in ks)
+            {
+                if (node.Keys.Add(k))
+                {
+                    if (!_byKey.TryGetValue(k, out var list)) _byKey[k] = list = [];
+                    list.Add(node);
+                }
+            }
             if (kind == "user" && node.Kind == "mailbox") node.Kind = "user"; // a mailbox seen first is the same identity
             // Prefer a human label (UPN, host name, file name) over an id once one turns up.
-            if (label is { Length: > 0 } && (node.Label == node.Keys.First() || LooksLikeId(node.Label)) && !LooksLikeId(label)) node.Label = label.Trim();
+            if (label is { Length: > 0 } && (node.Label == node.FirstKey || LooksLikeId(node.Label)) && !LooksLikeId(label)) node.Label = label.Trim();
             return node;
         }
 
@@ -84,14 +149,25 @@ public static partial class IncidentGraph
         {
             if (from is null || to is null || from == to) return;
             var key = (from.Id, to.Id, relation);
-            if (!Edges.TryGetValue(key, out var e)) e = (new HashSet<string>(StringComparer.Ordinal), inferred);
+            if (!Edges.TryGetValue(key, out var e))
+            {
+                e = (new HashSet<string>(StringComparer.Ordinal), inferred);
+                IncomingTargets.Add(to.Id);
+                if (relation != "hosted on") IncomingNonHostedTargets.Add(to.Id);
+            }
             if (alert is not null) e.Alerts.Add(alert);
             Edges[key] = (e.Alerts, e.Inferred && inferred);
         }
     }
 
-    private static bool LooksLikeId(string s) =>
-        Guid.TryParse(s, out _) || Regex.IsMatch(s, "^[0-9a-f]{32,64}$", RegexOptions.IgnoreCase);
+    private static bool LooksLikeId(string s)
+    {
+        if (Guid.TryParse(s, out _)) return true;
+        if (s.Length is < 32 or > 64) return false;
+        for (var i = 0; i < s.Length; i++)
+            if (!char.IsAsciiHexDigit(s[i])) return false;
+        return true;
+    }
 
     public static IncidentGraphResult Build(
         Guid incidentId, string graphId, JsonElement data, IReadOnlyList<Message> messages, IReadOnlyList<GraphActionInput> actions,
@@ -99,7 +175,8 @@ public static partial class IncidentGraph
     {
         var entities = Graph.Entities.Extract(data);
         var deviceNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var d in entities.Devices.Where(d => d.MdeDeviceId is not null && d.Name is not null)) deviceNames[d.MdeDeviceId!] = d.Name!;
+        foreach (var d in entities.Devices)
+            if (d.MdeDeviceId is not null && d.Name is not null) deviceNames[d.MdeDeviceId] = d.Name;
         var b = new Builder(deviceNames);
 
         if (data.TryGetProperty("alerts", out var alerts) && alerts.ValueKind == JsonValueKind.Array)
@@ -111,11 +188,12 @@ public static partial class IncidentGraph
                 var alertId = Str(alert, "id") ?? $"alert-{ai}";
                 if (!alert.TryGetProperty("evidence", out var evList) || evList.ValueKind != JsonValueKind.Array) continue;
                 var inAlert = new List<Node>();
+                var inAlertSet = new HashSet<Node>();
                 Node Seen(Node n, JsonElement? ev = null)
                 {
                     n.Alerts.Add(alertId);
                     if (ev is { } e) ApplyEvidenceVerdict(n, e);
-                    if (!inAlert.Contains(n)) inAlert.Add(n);
+                    if (inAlertSet.Add(n)) inAlert.Add(n);
                     return n;
                 }
                 Node? Track(Node? n, JsonElement? ev = null) => n is null ? null : Seen(n, ev);
@@ -131,20 +209,23 @@ public static partial class IncidentGraph
 
                 foreach (var ev in evList.EnumerateArray())
                 {
-                    var type = (Str(ev, "@odata.type") ?? "").Replace("#microsoft.graph.security.", "");
+                    var rawType = Str(ev, "@odata.type") ?? "";
+                    var type = rawType.StartsWith("#microsoft.graph.security.", StringComparison.Ordinal) ? rawType[26..] : rawType;
                     switch (type)
                     {
                         case "deviceEvidence":
                         {
                             var dev = Track(b.Get("device", Str(ev, "deviceDnsName") ?? Str(ev, "hostName"), Str(ev, "mdeDeviceId"), Str(ev, "deviceDnsName"), Str(ev, "hostName")), ev);
-                            foreach (var ipk in new[] { "lastIpAddress", "lastExternalIpAddress" })
-                                if (Str(ev, ipk) is { } ip) Stated(dev, Track(b.Get("ip", ip, ip)), "connected from");
+                            if (Str(ev, "lastIpAddress") is { } ip1) Stated(dev, Track(b.Get("ip", ip1, ip1)), "connected from");
+                            if (Str(ev, "lastExternalIpAddress") is { } ip2) Stated(dev, Track(b.Get("ip", ip2, ip2)), "connected from");
                             if (O(ev, "loggedOnUsers") is { ValueKind: JsonValueKind.Array } lus)
                                 foreach (var lu in lus.EnumerateArray())
                                     if (Str(lu, "accountName") is { } acct)
                                     {
                                         var upn = Str(lu, "userPrincipalName");
-                                        var existing = b.Nodes.FirstOrDefault(n => n.Kind == "user" && (n.Keys.Contains(acct) || (upn is not null && n.Keys.Contains(upn))));
+                                        var existing = b.FindByKey(acct, "user") ?? (upn is not null ? b.FindByKey(upn, "user") : null);
+                                        if (existing is not null && upn is not null && b.FindByKey(upn, "user") is { } byUpn && byUpn.Order < existing.Order)
+                                            existing = byUpn;
                                         Stated(existing ?? Track(b.Get("user", upn ?? acct, upn, acct)), dev, "logged on to");
                                     }
                             break;
@@ -160,7 +241,10 @@ public static partial class IncidentGraph
                             var url = Str(ev, "url");
                             var u = Track(b.Get("url", url, url), ev);
                             if (url is not null && Uri.TryCreate(url, UriKind.Absolute, out var parsed) && parsed.Host.Length > 0)
-                                Stated(u, Track(b.Get("domain", parsed.Host.ToLowerInvariant(), parsed.Host.ToLowerInvariant())), "hosted on");
+                            {
+                                var host = parsed.Host.ToLowerInvariant();
+                                Stated(u, Track(b.Get("domain", host, host)), "hosted on");
+                            }
                             break;
                         }
                         case "dnsEvidence":
@@ -185,17 +269,18 @@ public static partial class IncidentGraph
                         {
                             var img = O(ev, "imageFile");
                             var name = Str(img, "fileName") ?? "process";
-                            var proc = Track(b.Get("process", name, ProcessKey(Str(ev, "mdeDeviceId"), Pid(ev, "processId"), img, name)), ev);
+                            var mdeDev = Str(ev, "mdeDeviceId");
+                            var proc = Track(b.Get("process", name, ProcessKey(mdeDev, Pid(ev, "processId"), img, name)), ev);
                             var imageFile = Track(FileNode(b, img, null, null));
                             Stated(proc, imageFile, "image");
-                            var dev = Str(ev, "mdeDeviceId") is { } pdev ? Track(b.Get("device", null, pdev)) : null;
+                            var dev = mdeDev is not null ? Track(b.Get("device", null, mdeDev)) : null;
                             Stated(dev, proc, "ran");
                             var user = Track(UserNode(b, O(ev, "userAccount")));
                             Stated(user, proc, "launched");
                             if (user is not null && dev is not null) Stated(user, dev, "logged on to");
                             if (O(ev, "parentProcessImageFile") is { ValueKind: JsonValueKind.Object } pimg && Str(pimg, "fileName") is { } pname)
                             {
-                                var parent = Track(b.Get("process", pname, ProcessKey(Str(ev, "mdeDeviceId"), Pid(ev, "parentProcessId"), pimg, pname)));
+                                var parent = Track(b.Get("process", pname, ProcessKey(mdeDev, Pid(ev, "parentProcessId"), pimg, pname)));
                                 Stated(parent, proc, "spawned");
                                 Stated(dev, parent, "ran");
                             }
@@ -219,15 +304,23 @@ public static partial class IncidentGraph
                             if (sender is not null) Stated(Track(b.Get("mailbox", sender, sender)), mail, "sent");
                             if (Str(ev, "recipientEmailAddress") is { } rcpt) Stated(mail, Track(MailboxNode(b, rcpt)), "delivered to");
                             if (O(ev, "urls") is { ValueKind: JsonValueKind.Array } urls)
-                                foreach (var u in urls.EnumerateArray().Select(x => x.GetString()).OfType<string>())
-                                    Stated(mail, Track(b.Get("url", u, u)), "contains link");
+                                foreach (var u in urls.EnumerateArray())
+                                    if (u.ValueKind == JsonValueKind.String && u.GetString() is { } us)
+                                        Stated(mail, Track(b.Get("url", us, us)), "contains link");
                             if (Str(ev, "senderIp") is { } sip) Stated(mail, Track(b.Get("ip", sip, sip)), "sent from");
                             break;
                         }
                         case "mailClusterEvidence":
                             if (O(ev, "networkMessageIds") is { ValueKind: JsonValueKind.Array } nmids)
-                                foreach (var id in nmids.EnumerateArray().Select(x => x.GetString()).OfType<string>().Take(20))
+                            {
+                                var taken = 0;
+                                foreach (var x in nmids.EnumerateArray())
+                                {
+                                    if (x.ValueKind != JsonValueKind.String || x.GetString() is not { } id) continue;
                                     Track(b.Get("email", id, id), ev);
+                                    if (++taken >= 20) break;
+                                }
+                            }
                             break;
                         case "mailboxEvidence":
                         {
@@ -268,30 +361,62 @@ public static partial class IncidentGraph
                 }
 
                 // Same-alert relationships the evidence implies but doesn't state.
-                var users = inAlert.Where(n => n.Kind == "user").ToList();
-                var devices = inAlert.Where(n => n.Kind == "device").ToList();
+                var users = new List<Node>();
+                var devices = new List<Node>();
+                var apps = new List<Node>();
+                var resources = new List<Node>();
+                var sps = new List<Node>();
+                var ipsInAlert = new List<Node>();
+                var filesInAlert = new List<Node>();
+                var urlsInAlert = new List<Node>();
+                var mailboxes = new List<Node>();
+                foreach (var n in inAlert)
+                {
+                    switch (n.Kind)
+                    {
+                        case "user": users.Add(n); break;
+                        case "device": devices.Add(n); break;
+                        case "cloud_app": apps.Add(n); break;
+                        case "service_principal": apps.Add(n); sps.Add(n); break;
+                        case "azure_resource": resources.Add(n); break;
+                        case "ip": ipsInAlert.Add(n); break;
+                        case "file": filesInAlert.Add(n); break;
+                        case "url": urlsInAlert.Add(n); break;
+                        case "mailbox": mailboxes.Add(n); break;
+                    }
+                }
+
                 void Infer(Node from, Node to, string rel)
                 {
                     if (!stated.Contains((from.Id, to.Id))) b.Edge(from, to, rel, alertId, inferred: true);
                 }
-                foreach (var app in inAlert.Where(n => n.Kind is "cloud_app" or "service_principal"))
+                foreach (var app in apps)
                     foreach (var u in users) Infer(app, u, "granted");
-                foreach (var res in inAlert.Where(n => n.Kind == "azure_resource"))
-                    foreach (var actor in users.Concat(inAlert.Where(n => n.Kind == "service_principal"))) Infer(actor, res, "accessed");
+                foreach (var res in resources)
+                {
+                    foreach (var u in users) Infer(u, res, "accessed");
+                    foreach (var sp in sps) Infer(sp, res, "accessed");
+                }
                 if (devices.Count == 1)
                 {
-                    foreach (var u in users) Infer(u, devices[0], "logged on to");
-                    foreach (var ip in inAlert.Where(n => n.Kind == "ip")) Infer(devices[0], ip, "connected to");
-                    foreach (var f in inAlert.Where(n => n.Kind == "file" && !b.Edges.Keys.Any(k => k.Item2 == n.Id))) Infer(devices[0], f, "has file");
-                    foreach (var u in inAlert.Where(n => n.Kind == "url" && !b.Edges.Keys.Any(k => k.Item2 == n.Id && k.Item3 != "hosted on"))) Infer(devices[0], u, "connected to");
+                    var d0 = devices[0];
+                    foreach (var u in users) Infer(u, d0, "logged on to");
+                    foreach (var ip in ipsInAlert) Infer(d0, ip, "connected to");
+                    foreach (var f in filesInAlert)
+                        if (!b.IncomingTargets.Contains(f.Id)) Infer(d0, f, "has file");
+                    foreach (var u in urlsInAlert)
+                        if (!b.IncomingNonHostedTargets.Contains(u.Id)) Infer(d0, u, "connected to");
                 }
                 else if (devices.Count == 0)
                     foreach (var u in users)
-                        foreach (var ip in inAlert.Where(n => n.Kind == "ip")) Infer(u, ip, "signed in from");
+                        foreach (var ip in ipsInAlert) Infer(u, ip, "signed in from");
                 foreach (var u in users)
-                    foreach (var mbx in inAlert.Where(n => n.Kind == "mailbox" && n.Keys.Overlaps(u.Keys))) Infer(u, mbx, "owns");
-                foreach (var mbx in inAlert.Where(n => n.Kind == "mailbox"))
-                    foreach (var u in users.Where(u => u.Keys.Overlaps(mbx.Keys))) if (mbx.Compromised) u.Compromised = true;
+                    foreach (var mbx in mailboxes)
+                        if (mbx.Keys.Overlaps(u.Keys))
+                        {
+                            Infer(u, mbx, "owns");
+                            if (mbx.Compromised) u.Compromised = true;
+                        }
             }
         }
 
@@ -309,7 +434,7 @@ public static partial class IncidentGraph
                     "user" => "user", "email" => "mailbox", "device" => "device", _ => null,
                 };
                 if (kind is null) continue;
-                var node = b.Nodes.FirstOrDefault(n => n.Keys.Contains(value.Trim()));
+                var node = b.FindByKey(value.Trim());
                 if (node is null)
                 {
                     if (!VerdictRank.ContainsKey(verdict) || verdict == "benign") continue; // don't add noise for unknowns
@@ -329,9 +454,8 @@ public static partial class IncidentGraph
             Targets targets;
             try { targets = def.TargetsOf(def.Validate(a.Params)); }
             catch (Exception ex) when (ex is Core.BoardException or InvalidOperationException or JsonException) { continue; }
-            var keys = targets.All.ToHashSet(StringComparer.OrdinalIgnoreCase);
             var pending = ActionStatus.Open.Contains(a.Status) || (a.Status is "approved" or "running" or "awaiting_provider");
-            foreach (var n in b.Nodes.Where(n => n.Keys.Overlaps(keys)))
+            foreach (var n in b.FindAllByKeys(targets.All))
             {
                 if (pending) n.Pending.Add(a.Kind);
                 else if (a.Status == "succeeded")
@@ -346,17 +470,34 @@ public static partial class IncidentGraph
         var pd = Lower(policy.ProtectedDevices);
         var pa = Lower(policy.ProtectedApps);
         var pi = Lower(policy.ProtectedIndicators);
+        var piSingletons = pi.Count > 0 ? pi.Select(e => (Entry: e, Set: new HashSet<string>(StringComparer.Ordinal) { e })).ToArray() : [];
         string? ProtectedEntry(Node n)
         {
-            var keys = n.Keys.Select(k => k.ToLowerInvariant().TrimEnd('.')).ToList();
             HashSet<string>? list = n.Kind switch
             {
                 "user" or "mailbox" => pu, "device" => pd, "cloud_app" or "service_principal" => pa, _ => null,
             };
-            if (list is not null && keys.FirstOrDefault(list.Contains) is { } hit) return hit;
-            if (n.Kind is "ip" or "domain" or "url" or "mailbox")
-                foreach (var k in keys)
-                    if (PolicyEngine.MatchesProtectedIndicator(k, pi)) return pi.FirstOrDefault(e => PolicyEngine.MatchesProtectedIndicator(k, new HashSet<string> { e })) ?? k;
+            if (list is { Count: > 0 })
+            {
+                foreach (var raw in n.Keys)
+                {
+                    var k = raw.ToLowerInvariant().TrimEnd('.');
+                    if (list.Contains(k)) return k;
+                }
+            }
+            if (pi.Count > 0 && n.Kind is "ip" or "domain" or "url" or "mailbox")
+            {
+                foreach (var raw in n.Keys)
+                {
+                    var k = raw.ToLowerInvariant().TrimEnd('.');
+                    if (PolicyEngine.MatchesProtectedIndicator(k, pi))
+                    {
+                        foreach (var (entry, set) in piSingletons)
+                            if (PolicyEngine.MatchesProtectedIndicator(k, set)) return entry;
+                        return k;
+                    }
+                }
+            }
             return null;
         }
 
@@ -395,8 +536,7 @@ public static partial class IncidentGraph
     private static Node? MailboxNode(Builder b, string? address)
     {
         if (string.IsNullOrWhiteSpace(address)) return null;
-        var user = b.Nodes.FirstOrDefault(n => n.Kind == "user" && n.Keys.Contains(address));
-        return user ?? b.Get("mailbox", address, address);
+        return b.FindByKey(address, "user") ?? b.Get("mailbox", address, address);
     }
 
     private static Node? FileNode(Builder b, JsonElement? f, string? algorithm, string? value)
@@ -420,10 +560,12 @@ public static partial class IncidentGraph
             case "noThreatsFound": Raise(n, "benign"); break;
         }
         if (O(ev, "roles") is { ValueKind: JsonValueKind.Array } roles)
-            foreach (var r in roles.EnumerateArray().Select(x => x.ValueKind == JsonValueKind.String ? x.GetString() : null))
+            foreach (var r in roles.EnumerateArray())
             {
-                if (r is "compromised") n.Compromised = true;
-                if (r is "attacker") Raise(n, "malicious");
+                if (r.ValueKind != JsonValueKind.String) continue;
+                var s = r.GetString();
+                if (s is "compromised") n.Compromised = true;
+                if (s is "attacker") Raise(n, "malicious");
             }
     }
 

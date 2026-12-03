@@ -106,7 +106,7 @@ public sealed partial class AuditExporter(HttpClient http, Db db, Settings setti
                 ["Actor"] = r.Get<string>("handle") ?? "board",
                 ["ActorKind"] = r.Get<string>("kind") ?? "system",
                 ["Subject"] = r.Get<string>("subject"),
-                ["Detail"] = r.Get<string>("detail") is { } d ? JsonDocument.Parse(d).RootElement.Clone() : null,
+                ["Detail"] = r.Get<string>("detail") is { } d ? Json.ParseElement(d) : null,
             };
             var size = Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(row)) + 1;
             if (rows.Count > 0 && bytes + size > MaxBytes) break;

@@ -74,13 +74,33 @@ public sealed class Authenticator(Settings settings, TokenValidator tokens, Db d
 
     internal async Task<Principal> UpsertAsync(CallerIdentity id, CancellationToken ct)
     {
+        var username = HumanUsername(id);
+        // Fast path: lock-free indexed SELECT. For 59 of every 60 seconds during steady polling/agent calls,
+        // roles, username and last_seen_at don't need an update, so we avoid opening a transaction or taking
+        // a FOR UPDATE row lock at all.
+        await using (var probe = db.Command("select id, handle, display_name, kind, roles, enabled, last_seen_at, username from principals where entra_oid = @o").With("o", id.Oid))
+        await using (var pr = await probe.ExecuteReaderAsync(ct))
+        {
+            if (await pr.ReadAsync(ct))
+            {
+                if (!pr.GetBoolean(5)) throw BoardException.Forbidden("principal disabled");
+                var storedRoles = pr.GetFieldValue<string[]>(4);
+                var lastSeen = pr.IsDBNull(6) ? (DateTimeOffset?)null : pr.GetFieldValue<DateTimeOffset>(6);
+                var storedUser = pr.IsDBNull(7) ? null : pr.GetString(7);
+                var rolesMatch = storedRoles.Length == id.Roles.Length && storedRoles.AsSpan().SequenceEqual(id.Roles);
+                var userMatch = username is null || string.Equals(storedUser, username, StringComparison.Ordinal);
+                var fresh = lastSeen is not null && lastSeen >= DateTimeOffset.UtcNow.AddMinutes(-1);
+                if (rolesMatch && userMatch && fresh)
+                    return new Principal(pr.GetGuid(0), pr.GetString(1), pr.GetString(2), pr.GetString(3), id.Roles);
+            }
+        }
         {
             // Updating the cached roles and recording the change must commit together. Lock the old row so concurrent
             // requests cannot both report the same change, or lose the old roles while waiting for another update.
             await using var conn = await db.OpenAsync(ct);
             await using var tx = await conn.BeginTransactionAsync(ct);
             (Guid Id, string Handle, string[] Before)? changed = null;
-            await using (var touch = new NpgsqlCommand(string.Format(TouchSql, "entra_oid = @o"), conn, tx).With("r", id.Roles).With("o", id.Oid).With("u", HumanUsername(id)))
+            await using (var touch = new NpgsqlCommand(string.Format(TouchSql, "entra_oid = @o"), conn, tx).With("r", id.Roles).With("o", id.Oid).With("u", username))
             await using (var tr = await touch.ExecuteReaderAsync(ct))
             {
                 if (await tr.ReadAsync(ct))
@@ -116,7 +136,7 @@ public sealed class Authenticator(Settings settings, TokenValidator tokens, Db d
             values (@h, @n, @k, @o, @a, @r, now(), @u)
             on conflict (entra_oid) do update set roles = excluded.roles, last_seen_at = now(), username = coalesce(excluded.username, principals.username)
             returning id, handle, display_name, kind, roles
-            """).With("h", handle).With("n", name).With("k", id.Kind).With("o", id.Oid).With("a", id.AppId).With("r", id.Roles).With("u", HumanUsername(id));
+            """).With("h", handle).With("n", name).With("k", id.Kind).With("o", id.Oid).With("a", id.AppId).With("r", id.Roles).With("u", username);
         Principal p;
         await using (var rd = await ins.ExecuteReaderAsync(ct))
         {

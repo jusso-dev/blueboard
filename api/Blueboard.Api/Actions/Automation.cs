@@ -33,11 +33,11 @@ public sealed record AutomationPolicy
 
     public IEnumerable<string> Validate(Policy p)
     {
-        if (MinConfidenceFloor is < 0.5 or > 1) yield return "automation.min_confidence_floor must be 0.5–1";
+        if (MinConfidenceFloor is not (>= 0.5 and <= 1)) yield return "automation.min_confidence_floor must be 0.5–1";
         if (MaxPerHour is < 1 or > 1000) yield return "automation.max_per_hour must be 1–1000";
         if (MaxPerIncident is < 1 or > 100) yield return "automation.max_per_incident must be 1–100";
         if (MaxRevertAfterMinutes is < 5 or > 10080) yield return "automation.max_revert_after_minutes must be 5–10080";
-        if (ChangeExpiryHours is < 1 or > 168) yield return "automation.change_expiry_hours must be 1–168";
+        if (ChangeExpiryHours is not (>= 1 and <= 168)) yield return "automation.change_expiry_hours must be 1–168";
         foreach (var (key, kinds) in new[] { ("conditional_auto_allowed", ConditionalAutoAllowed), ("irreversible_auto_allowed", IrreversibleAutoAllowed) })
             foreach (var k in kinds.Where(k => !Catalog.All.ContainsKey(k)))
                 yield return $"automation.{key}: unknown action kind {k}";
@@ -183,7 +183,7 @@ public static partial class AutomationRules
             yield return $"{kind} has no automatic revert and is not in automation.irreversible_auto_allowed";
         if (file.Disabled.Contains(kind)) yield return $"{kind} is disabled in policy.json";
         if (file.RequireTwoApprovers.Contains(kind)) yield return $"{kind} needs two approvers in policy.json";
-        if (r.MinConfidence < c.MinConfidenceFloor || r.MinConfidence > 1)
+        if (double.IsNaN(r.MinConfidence) || !(r.MinConfidence >= c.MinConfidenceFloor && r.MinConfidence <= 1))
             yield return $"min_confidence must be {c.MinConfidenceFloor}–1 (automation.min_confidence_floor)";
         if (r.Severities is not { Length: > 0 } sev || sev.Any(s => !Severities.Contains(s)))
             yield return $"severities must list at least one of {string.Join(", ", Severities)}";
@@ -291,7 +291,7 @@ public static partial class AutomationRules
         if (a is null) return true;
         static bool Wider(string[]? from, string[]? to) =>
             from is { Length: > 0 } f && (to is not { Length: > 0 } t || t.Any(x => !f.Contains(x, StringComparer.OrdinalIgnoreCase)));
-        return b.MinConfidence < a.MinConfidence
+        return !(b.MinConfidence >= a.MinConfidence)
                || (b.Severities ?? []).Any(s => !(a.Severities ?? []).Contains(s, StringComparer.OrdinalIgnoreCase))
                || Wider(a.Sources, b.Sources)
                || Wider(a.Requesters, b.Requesters)

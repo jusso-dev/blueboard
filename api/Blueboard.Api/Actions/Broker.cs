@@ -52,10 +52,10 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
         """;
 
     private static ActionRow Read(NpgsqlDataReader r) => new(
-        r.GetGuid(0), r.GetString(1), JsonDocument.Parse(r.GetString(2)).RootElement.Clone(), r.Get<Guid?>("incident_id"), r.Get<string>("incident_graph_id"),
+        r.GetGuid(0), r.GetString(1), Json.ParseElement(r.GetString(2)), r.Get<Guid?>("incident_id"), r.Get<string>("incident_graph_id"),
         r.Get<Guid?>("request_message_id"), r.GetString(6), r.GetString(7), r.GetString(8), r.GetBoolean(9), r.GetFieldValue<string[]>(10),
         r.Get<string>("decided_by"), r.Get<DateTimeOffset?>("decided_at"), r.Get<string>("decision_note"),
-        r.Get<string>("result") is { } res ? JsonDocument.Parse(res).RootElement.Clone() : null, r.Get<string>("error"), r.GetFieldValue<DateTimeOffset>(16),
+        r.Get<string>("result") is { } res ? Json.ParseElement(res) : null, r.Get<string>("error"), r.GetFieldValue<DateTimeOffset>(16),
         r.Get<DateTimeOffset?>("expires_at"), r.GetInt32(18), r.GetFieldValue<string[]>(19), r.Get<DateTimeOffset?>("held_at"), r.Get<Guid?>("on_behalf_of"),
         r.Get<string>("auto_rule"), r.Get<int?>("revert_after_minutes"), r.Get<DateTimeOffset?>("revert_at"), r.Get<string>("revert_state"),
         r.Get<Guid?>("revert_action_id"), r.Get<Guid?>("revert_of"));
@@ -145,7 +145,7 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
     {
         await using var ic = db.Command("select graph_id, data::text from incidents where id = @id").With("id", id);
         await using var ir = await ic.ExecuteReaderAsync(ct);
-        return await ir.ReadAsync(ct) ? new IncidentContext(ir.GetString(0), JsonDocument.Parse(ir.GetString(1)).RootElement.Clone()) : null;
+        return await ir.ReadAsync(ct) ? new IncidentContext(ir.GetString(0), Json.ParseElement(ir.GetString(1))) : null;
     }
 
     /// <summary>Validate params and resolve the linked incident: the shared first half of request, preview and simulate.</summary>
@@ -263,6 +263,8 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
         Instruction? instruction = null;
         if (req.OnBehalfOf is { } instructedIn && decision.Outcome == Outcome.NeedsApproval)
         {
+            if (decision.Notes.Count > 0)
+                throw new BoardException($"this request needs approval on the Approvals page because of policy notes: {string.Join("; ", decision.Notes)}");
             if (InstructionRules.CheckPolicy(def.Kind, policy, (await GetPauseAsync(ct)).Paused, decision.ApprovalsRequired) is { } refused)
                 throw new BoardException(refused);
             instruction = await LoadInstructionAsync(instructedIn, p, def.Kind, ct);
@@ -883,6 +885,8 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
     {
         if (!p.IsHuman || !p.Has(Roles.Approver)) throw BoardException.Forbidden("only human approvers can keep or revert actions");
         var a = await GetAsync(id, ct) ?? throw BoardException.NotFound("action");
+        if (string.Equals(a.RequestedBy, p.Handle, StringComparison.OrdinalIgnoreCase))
+            throw BoardException.Forbidden("you cannot keep or revert your own action");
         if (!Reversal.IsReversible(a.Kind)) throw new BoardException($"{a.Kind} has no automatic revert");
         if (input.Op == "keep")
         {
@@ -1049,14 +1053,15 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
             "status", Json.Element(new { state = "action_held", action_id = id }), a.RequestMessageId, a.IncidentId?.ToString()), system: true, ct);
     }
 
+    private static readonly JsonSerializerOptions IndentedRaw = new() { WriteIndented = true };
+
     /// <summary>Dry run: the exact request that would be sent. Live: the result fields (for example the STIX id and where to find it).</summary>
     private static string ResultDetail(bool executed, JsonObject? prepared, object? result)
     {
-        var indented = new JsonSerializerOptions { WriteIndented = true };
         if (!executed && prepared is not null)
-            return $"\n\nExact request that would be sent:\n\n```\n{prepared.ToJsonString(indented)}\n```";
+            return $"\n\nExact request that would be sent:\n\n```\n{prepared.ToJsonString(IndentedRaw)}\n```";
         if (executed && prepared is not null && result is not null)
-            return $"\n\n```\n{JsonSerializer.Serialize(result, indented)}\n```";
+            return $"\n\n```\n{JsonSerializer.Serialize(result, IndentedRaw)}\n```";
         return "";
     }
 

@@ -27,7 +27,7 @@ public sealed class IntelStore(Db db)
 
     private static StoredRecord Read(NpgsqlDataReader r) => new(
         r.GetGuid(0), r.GetString(1), r.GetString(2), r.GetString(3), r.Get<string>("title"), r.Get<string>("severity"), r.Get<string>("url"),
-        r.GetString(7), JsonDocument.Parse(r.GetString(8)).RootElement.Clone(), r.Get<DateTimeOffset?>("published_at"), r.Get<DateTimeOffset?>("updated_at"),
+        r.GetString(7), Json.ParseElement(r.GetString(8)), r.Get<DateTimeOffset?>("published_at"), r.Get<DateTimeOffset?>("updated_at"),
         r.GetFieldValue<DateTimeOffset>(11), r.GetBoolean(12));
 
     /// <summary>Bulk upsert in one transaction. Returns the keys that were new to the store.</summary>
@@ -147,8 +147,12 @@ public sealed class IntelStore(Db db)
     }
 
     // ── sources ────────────────────────────────────────────────────────────────────────────────
+    private string? _syncedSourcesKey;
+
     public async Task SyncSourcesAsync(TiSettings ti, CancellationToken ct = default)
     {
+        var key = string.Concat(Sources.All.Where(s => s.Id != Sources.CveWatch).Select(s => Sources.Enabled(ti, s.Id) ? '1' : '0'));
+        if (_syncedSourcesKey == key) return;
         foreach (var s in Sources.All.Where(s => s.Id != Sources.CveWatch))
         {
             await using var cmd = db.Command("""
@@ -158,6 +162,7 @@ public sealed class IntelStore(Db db)
                 """).With("id", s.Id).With("n", s.Name).With("e", Sources.Enabled(ti, s.Id));
             await cmd.ExecuteNonQueryAsync(ct);
         }
+        _syncedSourcesKey = key;
     }
 
     public async Task SetStatusAsync(string id, string status, string? error, DateTimeOffset? dataAsOf = null, CancellationToken ct = default)

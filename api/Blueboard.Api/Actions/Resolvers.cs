@@ -46,7 +46,12 @@ public static class Resolvers
     {
         var freq = Iso(frequency) ?? TimeSpan.FromHours(1);
         var window = target == "sentinel" ? Iso(lookback) ?? freq : freq;
-        return b.PeakHitsPerDay * Math.Max(1, window / freq);
+        // When rows omit Timestamp/TimeGenerated (PeakHitsPerDay == 0 despite TotalHits > 0, or dated peak is
+        // below the average rate), assume worst-case clustering so undated queries cannot bypass the alert-flood cap.
+        var effectivePeak = b.PeakHitsPerDay == 0 && b.TotalHits > 0
+            ? (double)b.TotalHits
+            : Math.Max(b.PeakHitsPerDay, b.EstAlertsPerDay);
+        return effectivePeak * Math.Max(1, window / freq);
     }
 
     private static TimeSpan? Iso(string? d)

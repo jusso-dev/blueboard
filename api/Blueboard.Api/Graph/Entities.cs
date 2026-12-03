@@ -1,9 +1,10 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Blueboard.Api.Graph;
 
 public sealed record DeviceRef(string? MdeDeviceId, string? Name);
-public sealed record UserRef(string? Upn, string? AadUserId, string? Name);
+public sealed record UserRef(string? Upn, string? AadUserId, string? Name, [property: JsonIgnore] string[]? Aliases = null);
 public sealed record FileRef(string? Sha256, string? Sha1, string? Name, string? Md5 = null);
 public sealed record EmailRef(string? NetworkMessageId, string? Recipient, string? Sender, string? Subject);
 public sealed record CloudAppRef(string? AppId, string? ObjectId, string? DisplayName, string? Kind = null);
@@ -26,7 +27,12 @@ public sealed record IncidentEntities(
         var k = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         void Add(string? v) { if (!string.IsNullOrEmpty(v)) k.Add(v); }
         foreach (var d in Devices) { Add(d.MdeDeviceId); Add(d.Name); }
-        foreach (var u in Users) { Add(u.Upn); Add(u.AadUserId); }
+        foreach (var u in Users)
+        {
+            Add(u.Upn);
+            Add(u.AadUserId);
+            if (u.Aliases is not null) foreach (var a in u.Aliases) Add(a);
+        }
         Ips.ForEach(Add); Urls.ForEach(Add); Domains.ForEach(Add);
         foreach (var f in Files) { Add(f.Sha256); Add(f.Sha1); Add(f.Md5); }
         foreach (var m in Emails) { Add(m.NetworkMessageId); Add(m.Recipient); Add(m.Sender); }
@@ -223,20 +229,32 @@ public static class Entities
         return merged;
     }
 
-    /// <summary>Merges user evidence across alerts so UPN, Entra object id and display name stay linked (including transitive bridges).</summary>
+    /// <summary>Merges user evidence across alerts so UPN, Entra object id and display name stay linked (including transitive bridges and renamed UPNs).</summary>
     private static List<UserRef> MergeUsers(List<UserRef> raw)
     {
+        static IEnumerable<string> IdsOf(UserRef r)
+        {
+            if (r.Upn is { Length: > 0 }) yield return r.Upn;
+            if (r.AadUserId is { Length: > 0 }) yield return r.AadUserId;
+            if (r.Aliases is not null) foreach (var a in r.Aliases) if (a.Length > 0) yield return a;
+        }
         var merged = new List<UserRef>();
         foreach (var u in raw)
         {
             var cur = u;
+            var allIds = new HashSet<string>(IdsOf(cur), StringComparer.OrdinalIgnoreCase);
             for (var i = merged.Count - 1; i >= 0; i--)
             {
                 var x = merged[i];
-                if ((cur.AadUserId is not null && string.Equals(x.AadUserId, cur.AadUserId, StringComparison.OrdinalIgnoreCase)) ||
-                    (cur.Upn is not null && string.Equals(x.Upn, cur.Upn, StringComparison.OrdinalIgnoreCase)))
+                if (IdsOf(x).Any(allIds.Contains))
                 {
-                    cur = new UserRef(x.Upn ?? cur.Upn, x.AadUserId ?? cur.AadUserId, x.Name ?? cur.Name);
+                    allIds.UnionWith(IdsOf(x));
+                    var primaryUpn = x.Upn ?? cur.Upn;
+                    var primaryOid = x.AadUserId ?? cur.AadUserId;
+                    var extras = allIds.Where(id =>
+                        !string.Equals(id, primaryUpn, StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(id, primaryOid, StringComparison.OrdinalIgnoreCase)).ToArray();
+                    cur = new UserRef(primaryUpn, primaryOid, x.Name ?? cur.Name, extras.Length > 0 ? extras : null);
                     merged.RemoveAt(i);
                 }
             }

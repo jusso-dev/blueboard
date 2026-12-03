@@ -1,3 +1,4 @@
+using System.Buffers;
 using Blueboard.Contracts;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -48,6 +49,8 @@ public sealed partial class BoardService(Db db, Audit audit, Settings settings, 
     [GeneratedRegex(@"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", RegexOptions.CultureInvariant)]
     private static partial Regex JwtShape();
 
+    private static readonly SearchValues<char> SecretHintChars = SearchValues.Create(['-', '_', '=', '.']);
+
     /// <summary>
     /// The first characters of a credential in <paramref name="text"/>, or null. Recognised formats only (private keys,
     /// bearer and bare JWTs, vendor API keys, connection-string keys and passwords, SAS signatures), so ordinary SOC text
@@ -55,11 +58,47 @@ public sealed partial class BoardService(Db db, Audit audit, Settings settings, 
     /// </summary>
     public static string? DetectSecretLeak(string? text)
     {
-        if (string.IsNullOrEmpty(text)) return null;
+        if (string.IsNullOrEmpty(text) || text.Length < 14) return null;
+        var span = text.AsSpan();
+        var hasHint = span.IndexOfAny(SecretHintChars) >= 0;
+        if (!hasHint && span.IndexOf("AKIA", StringComparison.Ordinal) < 0) return null;
         if (SecretLeakRegex().Match(text) is { Success: true } m) return m.Value[..Math.Min(16, m.Length)];
-        foreach (Match j in JwtShape().Matches(text))
-            if (IsJwt(j.Value)) return j.Value[..Math.Min(16, j.Length)];
+        if (hasHint && text.Length >= 29 && span.IndexOf("eyJ", StringComparison.Ordinal) >= 0)
+            foreach (Match j in JwtShape().Matches(text))
+                if (IsJwt(j.Value)) return j.Value[..Math.Min(16, j.Length)];
         return null;
+    }
+
+    /// <summary>
+    /// Scans a JSON payload for secret leaks across both decoded string values/property names (preventing
+    /// \uXXXX escape bypasses that Postgres jsonb decodes into cleartext) and raw JSON text.
+    /// </summary>
+    public static string? DetectSecretLeakJson(JsonElement? payload)
+    {
+        if (payload is not { ValueKind: not JsonValueKind.Undefined and not JsonValueKind.Null } el) return null;
+        return ScanJson(el) ?? DetectSecretLeak(el.GetRawText());
+
+        static string? ScanJson(JsonElement e)
+        {
+            switch (e.ValueKind)
+            {
+                case JsonValueKind.String:
+                    return DetectSecretLeak(e.GetString());
+                case JsonValueKind.Object:
+                    foreach (var p in e.EnumerateObject())
+                    {
+                        if (DetectSecretLeak(p.Name) is { } kHit) return kHit;
+                        if (ScanJson(p.Value) is { } vHit) return vHit;
+                    }
+                    return null;
+                case JsonValueKind.Array:
+                    foreach (var item in e.EnumerateArray())
+                        if (ScanJson(item) is { } hit) return hit;
+                    return null;
+                default:
+                    return null;
+            }
+        }
     }
 
     /// <summary>A bare JWT: three base64url segments whose first decodes to a JSON object with an "alg" member.</summary>
@@ -93,7 +132,7 @@ public sealed partial class BoardService(Db db, Audit audit, Settings settings, 
             r.Get<string>("incident_graph_id"),
             r.GetString(r.GetOrdinal("type")),
             r.GetString(r.GetOrdinal("body")),
-            payload is null ? null : JsonDocument.Parse(payload).RootElement.Clone(),
+            payload is null ? null : Json.ParseElement(payload),
             r.GetFieldValue<string[]>(r.GetOrdinal("mentions")),
             r.GetString(r.GetOrdinal("claim_state")),
             r.Get<string>("claimed_by"),
@@ -206,7 +245,7 @@ public sealed partial class BoardService(Db db, Audit audit, Settings settings, 
         var payload = input.Payload is { ValueKind: not JsonValueKind.Undefined and not JsonValueKind.Null } p
             ? Payloads.Validate(type, p, system)
             : (JsonElement?)null;
-        if (!system && (DetectSecretLeak(input.Body) is not null || DetectSecretLeak(payload?.GetRawText()) is not null))
+        if (!system && (DetectSecretLeak(input.Body) is not null || DetectSecretLeakJson(payload) is not null))
             throw new BoardException("refusing to post raw credentials, private keys or bearer tokens to the shared board") { Bucket = Mcp.McpObserver.SecretLeakBucket };
         // Playbook steps are posted only by the board; a participant's checklist payload would forge step progress.
         if (!system && PlaybookRunner.IsChecklist(payload)) throw new BoardException("payload.checklist is reserved for the board's playbook steps");

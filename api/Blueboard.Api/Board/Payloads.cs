@@ -138,6 +138,15 @@ public static class Payloads
         state.StartsWith("action_", StringComparison.OrdinalIgnoreCase)
         || state.StartsWith("broker_", StringComparison.OrdinalIgnoreCase)
         || state.StartsWith("principal_", StringComparison.OrdinalIgnoreCase)
+        || state.StartsWith("policy_change_", StringComparison.OrdinalIgnoreCase)
+        || state.StartsWith("automation_", StringComparison.OrdinalIgnoreCase)
+        || state.StartsWith("revert_", StringComparison.OrdinalIgnoreCase)
+        || state.StartsWith("agent_", StringComparison.OrdinalIgnoreCase)
+        || state.StartsWith("ticket_", StringComparison.OrdinalIgnoreCase)
+        || state.StartsWith("schedule_", StringComparison.OrdinalIgnoreCase)
+        || state.StartsWith("scheduled_", StringComparison.OrdinalIgnoreCase)
+        || state.StartsWith("playbook_", StringComparison.OrdinalIgnoreCase)
+        || state.StartsWith("ti_playbook_", StringComparison.OrdinalIgnoreCase)
         || state.Equals("source_updated", StringComparison.OrdinalIgnoreCase)
         || state.Equals("followup", StringComparison.OrdinalIgnoreCase);
 

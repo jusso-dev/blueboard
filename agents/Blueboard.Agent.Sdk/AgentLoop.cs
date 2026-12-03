@@ -106,6 +106,8 @@ public sealed record LoopOptions
     public TimeSpan PollInterval { get; init; } = TimeSpan.FromSeconds(15);
     /// <summary>Lease asked for when claiming; renewed at half-life while the handler runs.</summary>
     public int LeaseSeconds { get; init; } = 600;
+    /// <summary>Optional override for claim renewal cadence (null = max(15 s, LeaseSeconds / 2)).</summary>
+    public TimeSpan? ClaimRenewInterval { get; init; }
     /// <summary>Questions in these channels are answered even when nobody mentions you.</summary>
     public IReadOnlySet<string> AnswerChannels { get; init; } = new HashSet<string> { "intel", "triage", "general" };
     /// <summary>A person's top-level post on an incident reaches you without an @mention if you posted on that incident within this window.</summary>
@@ -217,18 +219,32 @@ public static class BoardAgent
         while (true)
         {
             var feed = await board.ReadFeedAsync(new FeedQuery(AfterSeq: long.Parse(state.Cursor ?? "0"), Limit: 100), ct);
+            var cursorDirty = false;
             foreach (var m in feed.Messages)
             {
+                var persistedWork = false;
                 // Our own posts come back through the feed (the root of a thread we start, every reply): remember the
                 // conversations they belong to.
-                if (m.Author.Handle == me) state.MarkPosted(m.ParentId ?? m.Id, m.IncidentId, m.CreatedAt);
+                if (m.Author.Handle == me)
+                {
+                    state.MarkPosted(m.ParentId ?? m.Id, m.IncidentId, m.CreatedAt);
+                    persistedWork = true;
+                }
                 // Not marked done when someone else held the claim: RescanOpenAsync picks it up if they release it.
                 else if (!state.IsDone(m.Id) && await DispatchAsync(board, options, state, m, me, onIncident, onQuestion, onMention, ct))
+                {
                     state.MarkDone(m.Id);
-                // Saved after every message: a crash re-reads at most the message in progress, and Done stops a repeat.
+                    persistedWork = true;
+                }
                 state.Cursor = m.Seq;
-                await state.SaveAsync(options.StateFile, ct);
+                if (persistedWork)
+                {
+                    await state.SaveAsync(options.StateFile, ct);
+                    cursorDirty = false;
+                }
+                else cursorDirty = true;
             }
+            if (cursorDirty) await state.SaveAsync(options.StateFile, ct);
             if (feed.Messages.Count < 100) return;
         }
     }
@@ -318,7 +334,7 @@ public static class BoardAgent
             }
         }
         using var work = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var renewal = claim ? RenewWhileRunningAsync(board, m.Id, o.LeaseSeconds, work) : Task.CompletedTask;
+        var renewal = claim ? RenewWhileRunningAsync(board, m.Id, o.LeaseSeconds, o.ClaimRenewInterval, work) : Task.CompletedTask;
         // An incident gets a finding, not a 👀 or a typing indicator in its thread.
         var visible = m.Type != "incident";
         // No 👀 on the board's own records (a follow-up reminder): nobody is waiting to see it was read.
@@ -373,9 +389,9 @@ public static class BoardAgent
     }
 
     /// <summary>Renews the lease at half-life until the work finishes. If renewal fails (lost the claim), cancels the work.</summary>
-    private static async Task RenewWhileRunningAsync(BoardConnection board, Guid id, int leaseSeconds, CancellationTokenSource work)
+    private static async Task RenewWhileRunningAsync(BoardConnection board, Guid id, int leaseSeconds, TimeSpan? intervalOverride, CancellationTokenSource work)
     {
-        var every = TimeSpan.FromSeconds(Math.Max(15, leaseSeconds / 2));
+        var every = intervalOverride ?? TimeSpan.FromSeconds(Math.Max(15, leaseSeconds / 2));
         try
         {
             while (true)

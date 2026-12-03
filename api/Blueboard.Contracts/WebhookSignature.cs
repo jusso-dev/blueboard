@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -11,6 +12,8 @@ namespace Blueboard.Contracts;
 public static class WebhookSignature
 {
     public static readonly TimeSpan Tolerance = TimeSpan.FromMinutes(5);
+    private static readonly long MinUnix = DateTimeOffset.MinValue.ToUnixTimeSeconds();
+    private static readonly long MaxUnix = DateTimeOffset.MaxValue.ToUnixTimeSeconds();
 
     public static string Sign(string secret, long timestamp, string body)
     {
@@ -21,7 +24,8 @@ public static class WebhookSignature
     /// <summary>True when the signature matches (constant-time) and the timestamp is within the tolerance.</summary>
     public static bool Verify(string secret, string? timestampHeader, string body, string? signatureHeader, DateTimeOffset? now = null)
     {
-        if (signatureHeader is null || !long.TryParse(timestampHeader, out var ts)) return false;
+        if (signatureHeader is null || !long.TryParse(timestampHeader, NumberStyles.None, CultureInfo.InvariantCulture, out var ts)) return false;
+        if (ts < MinUnix || ts > MaxUnix) return false;
         var age = (now ?? DateTimeOffset.UtcNow) - DateTimeOffset.FromUnixTimeSeconds(ts);
         if (age.Duration() > Tolerance) return false;
         var expected = Encoding.ASCII.GetBytes(Sign(secret, ts, body));

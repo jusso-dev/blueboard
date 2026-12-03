@@ -792,7 +792,7 @@ public sealed class WatchlistService(Db db, Audit audit, MsClient ms, Settings s
 
     private static WatchlistRow ReadWatchlist(NpgsqlDataReader r) => new(
         r.GetGuid(0), r.GetString(1), r.GetString(2), r.Get<string>("description"), r.GetString(4), r.GetString(5),
-        r.GetFieldValue<string[]>(6), r.GetString(7), JsonDocument.Parse(r.GetString(8)).RootElement.Clone(),
+        r.GetFieldValue<string[]>(6), r.GetString(7), Json.ParseElement(r.GetString(8)),
         r.GetBoolean(9), r.GetInt32(10), r.Get<DateTimeOffset?>("last_synced_at"),
         r.Get<string>("last_sync_status"), r.Get<string>("last_sync_error"),
         r.Get<string>("handle"), r.GetFieldValue<DateTimeOffset>(15), r.GetFieldValue<DateTimeOffset>(16));

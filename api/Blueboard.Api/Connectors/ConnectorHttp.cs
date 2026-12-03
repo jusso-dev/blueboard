@@ -74,7 +74,7 @@ public sealed partial class ConnectorHttp(HttpClient http, string origin, string
             var trimmed = text.TrimStart();
             if (trimmed.StartsWith('{') || trimmed.StartsWith('['))
             {
-                try { json = JsonDocument.Parse(text).RootElement.Clone(); }
+                try { json = Json.ParseElement(text); }
                 catch (JsonException) { json = null; }
             }
             if (!res.IsSuccessStatusCode && throwOnError)

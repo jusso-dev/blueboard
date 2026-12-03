@@ -56,7 +56,7 @@ public static partial class IncidentSummary
     public static readonly IReadOnlyDictionary<string, string> ActionStatusText = new Dictionary<string, string>
     {
         ["pending_approval"] = "waiting for approval", ["approved_once"] = "waiting for second approval",
-        ["approved"] = "approved, about to run", ["running"] = "running",
+        ["approved"] = "approved, about to run", ["running"] = "running", ["awaiting_provider"] = "awaiting provider",
         ["succeeded"] = "done", ["failed"] = "failed", ["denied"] = "denied",
         ["rejected"] = "rejected by policy", ["expired"] = "expired",
     };

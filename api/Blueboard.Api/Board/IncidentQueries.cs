@@ -105,7 +105,7 @@ public sealed class IncidentQueries(Db db, BoardService board, PlaybookSet playb
         await using (var r = await cmd.ExecuteReaderAsync(ct))
         {
             if (!await r.ReadAsync(ct)) throw BoardException.NotFound("incident");
-            incident = new SummaryIncident(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), JsonDocument.Parse(r.GetString(4)).RootElement.Clone());
+            incident = new SummaryIncident(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), Json.ParseElement(r.GetString(4)));
             playbookId = r.Get<string>("playbook_id");
         }
 

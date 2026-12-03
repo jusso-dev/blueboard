@@ -596,7 +596,7 @@ public sealed partial class IntelService(
             order by i.first_seen_at limit 10
             """))
         await using (var r = await cmd.ExecuteReaderAsync(ct))
-            while (await r.ReadAsync(ct)) todo.Add((r.GetGuid(0), r.GetString(1), JsonDocument.Parse(r.GetString(2)).RootElement.Clone()));
+            while (await r.ReadAsync(ct)) todo.Add((r.GetGuid(0), r.GetString(1), Json.ParseElement(r.GetString(2))));
         var posted = 0;
         foreach (var (id, graphId, data) in todo)
         {
@@ -674,32 +674,35 @@ public sealed partial class IntelService(
         me.Require(Roles.Poster);
         var key = Indicators.Parse(raw);
         var statuses = await store.StatusesAsync(ct);
-        var cards = new List<IntelCard>();
-        foreach (var src in Sources.All.Where(s => s.Kinds.Contains(key.Kind) || (key.Kind is "domain" or "ip" or "url" && s.Id == Sources.Msti)))
+        var matchingSources = Sources.All.Where(s => s.Kinds.Contains(key.Kind) || (key.Kind is "domain" or "ip" or "url" && s.Id == Sources.Msti)).ToArray();
+
+        async Task<IntelCard> CheckSourceAsync(SourceInfo src)
         {
-            if (!s_enabled(src)) { cards.Add(Off(src)); continue; }
+            if (!Sources.Enabled(Ti, src.Id)) return Off(src);
             if (Indicators.IsPrivateIntelKey(key) && src.Id is Sources.Sentinel or Sources.Msti)
-            {
-                cards.Add(NotChecked(src, "private / non-routable IP — not queried in threat intel"));
-                continue;
-            }
-            if (TenantSources.Contains(src.Id) && !me.Has(Roles.Hunter)) { cards.Add(NotChecked(src, "needs the Board.Hunt role")); continue; }
+                return NotChecked(src, "private / non-routable IP — not queried in threat intel");
+            if (TenantSources.Contains(src.Id) && !me.Has(Roles.Hunter))
+                return NotChecked(src, "needs the Board.Hunt role");
             try
             {
-                cards.Add(await CardAsync(src, key, me, statuses, ct));
+                return await CardAsync(src, key, me, statuses, ct);
             }
             catch (Exception ex) when (ex is TiFetchException or BoardException or HttpRequestException or JsonException or TaskCanceledException && !ct.IsCancellationRequested)
             {
                 var reason = ex is TaskCanceledException ? "timed out" : ex.Message;
                 await store.SetStatusAsync(src.Id, "error", reason, null, ct);
-                cards.Add(NotChecked(src, $"lookup failed: {reason}"));
+                return NotChecked(src, $"lookup failed: {reason}");
             }
         }
-        var (agree, differ) = Compare(key.Value, cards);
-        var (incidents, messages) = await RelatedAsync(key, ct);
-        return new IntelLookup(key.Value, key.Kind, cards, agree, differ, incidents, messages, DateTimeOffset.UtcNow);
 
-        bool s_enabled(SourceInfo s) => Sources.Enabled(Ti, s.Id);
+        // Fan out all independent TI source queries and the board related-records search concurrently.
+        var cardTasks = matchingSources.Select(CheckSourceAsync).ToArray();
+        var relatedTask = RelatedAsync(key, ct);
+        await Task.WhenAll(cardTasks.Cast<Task>().Append(relatedTask));
+        var cards = cardTasks.Select(t => t.Result).ToList();
+        var (agree, differ) = Compare(key.Value, cards);
+        var (incidents, messages) = relatedTask.Result;
+        return new IntelLookup(key.Value, key.Kind, cards, agree, differ, incidents, messages, DateTimeOffset.UtcNow);
     }
 
     private static IntelCard Off(SourceInfo s) => s.Id == Sources.CveWatch
@@ -930,15 +933,17 @@ public sealed partial class IntelService(
             var active = watches.Where(w => w.Enabled).ToList();
             foreach (var r in await store.RecentAsync(enabledFeeds, 400, ct))
             {
-                var hit = r.Source == Sources.PwnWatch ? Watches.Matching(active, Watchable(r))
-                    : Watches.Matching(active, new Watchable(r.Title ?? "", J.Str(r.Data, "short_description") ?? "", ["cisa-kev"], [r.Key],
-                        new[] { J.Str(r.Data, "product"), J.Str(r.Data, "vendor") }.OfType<string>().ToList()));
+                var w = r.Source == Sources.PwnWatch
+                    ? Watchable(r)
+                    : new Watchable(r.Title ?? "", J.Str(r.Data, "short_description") ?? "", ["cisa-kev"], [r.Key],
+                        new[] { J.Str(r.Data, "product"), J.Str(r.Data, "vendor") }.OfType<string>().ToList());
+                var hit = Watches.Matching(active, w);
                 if (hit.Count == 0) continue;
                 recent.Add(new
                 {
                     source = r.Source, key = r.Key, title = r.Title, severity = r.Severity, url = r.Url, retrieved_at = r.RetrievedAt,
                     published_at = r.PublishedAt, updated_at = r.UpdatedAt, watches = hit,
-                    cve_ids = r.Source == Sources.Kev ? [r.Key] : Watchable(r).Cves,
+                    cve_ids = r.Source == Sources.Kev ? [r.Key] : w.Cves,
                     patch_status = J.Str(r.Data, "patch_status"), attribution = Sources.Get(r.Source).Attribution,
                 });
                 if (recent.Count >= 50) break;
@@ -946,7 +951,7 @@ public sealed partial class IntelService(
         }
         JsonElement? tags = null;
         await using (var cmd = db.Command("select value::text from kv_state where key = 'ti.pwnwatch.tags'"))
-            if (await cmd.ExecuteScalarAsync(ct) is string t) tags = JsonDocument.Parse(t).RootElement.Clone();
+            if (await cmd.ExecuteScalarAsync(ct) is string t) tags = Json.ParseElement(t);
         var findings = await store.ListFindingsAsync(new TiFindingsQuery(Limit: 50), ct);
         return new
         {
