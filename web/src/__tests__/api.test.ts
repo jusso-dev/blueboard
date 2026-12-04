@@ -10,7 +10,7 @@ vi.mock("../lib/auth", () => ({
   current: () => ({ mode: auth.mode, apiBase: "https://board.example/api" }),
 }));
 
-import { api, ApiError, download, FORCED_REFRESH_MS, forgetLive, isLive, livePoll, resetForcedRefresh, resetLive, setLive, showsError } from "../lib/api";
+import { api, ApiError, download, FORCED_REFRESH_MS, heldFailure, resetForcedRefresh, showsError } from "../lib/api";
 
 const fetchMock = vi.fn<typeof fetch>();
 
@@ -19,7 +19,6 @@ beforeEach(() => {
   auth.authHeaders.mockClear();
   fetchMock.mockReset();
   resetForcedRefresh();
-  resetLive();
   vi.stubGlobal("fetch", fetchMock);
 });
 
@@ -156,35 +155,10 @@ describe("showsError() keeps the page on a transient poll failure", () => {
   });
 });
 
-describe("the live dot", () => {
-  it("greys on every failure a page hides behind its last good data, rate limits included", async () => {
-    for (const status of [429, 503]) {
-      setLive(true);
-      fetchMock.mockResolvedValueOnce(json(status, { error: "busy" }));
-      await rejection(livePoll("/status"));
-      expect(isLive()).toBe(false);
-    }
-    fetchMock.mockResolvedValueOnce(json(200, { ok: true }));
-    await livePoll("/status");
-    expect(isLive()).toBe(true);
-  });
-
-  it("stays grey until every failing view has refreshed, not on another view's success", async () => {
-    fetchMock.mockResolvedValueOnce(json(429, { error: "slow down" }));
-    await rejection(livePoll("/intel"));
-    fetchMock.mockResolvedValueOnce(json(200, { ok: true }));
-    await livePoll("/status");
-    expect(isLive()).toBe(false);
-    fetchMock.mockResolvedValueOnce(json(200, { ok: true }));
-    await livePoll("/intel");
-    expect(isLive()).toBe(true);
-  });
-
-  it("turns green again when the failing view is closed", async () => {
-    fetchMock.mockResolvedValueOnce(json(503, { error: "down" }));
-    await rejection(livePoll("/memory"));
-    expect(isLive()).toBe(false);
-    forgetLive("/memory");
-    expect(isLive()).toBe(true);
+describe("heldFailure (what greys the live dot)", () => {
+  it("is network, rate limit and 5xx, never a refusal", () => {
+    for (const status of [0, 429, 500, 503]) expect(heldFailure(new ApiError("x", status))).toBe(true);
+    for (const status of [401, 403, 404]) expect(heldFailure(new ApiError("x", status))).toBe(false);
+    expect(heldFailure(new Error("socket hang up"))).toBe(true);
   });
 });

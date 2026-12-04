@@ -71,3 +71,82 @@ describe("LiveCache (PERF-01: one request per path per tick)", () => {
     expect((s.error as Error).message).toBe("down");
   });
 });
+
+describe("LiveCache health (the live dot)", () => {
+  /** A fetcher whose responses the test hands out one at a time. */
+  function controlled() {
+    const waiting: { path: string; resolve: (v: unknown) => void; reject: (e: unknown) => void }[] = [];
+    const fetch = (path: string) => new Promise<unknown>((resolve, reject) => waiting.push({ path, resolve, reject }));
+    const next = (path: string) => {
+      const i = waiting.findIndex((w) => w.path === path);
+      return waiting.splice(i, 1)[0]!;
+    };
+    return { fetch, next };
+  }
+  const held = (e: unknown) => e === "429";
+  const setup = () => {
+    const c = controlled();
+    const health: boolean[] = [];
+    const cache = new LiveCache(c.fetch, held, (ok) => health.push(ok));
+    const settle = () => new Promise((r) => setTimeout(r, 0));
+    return { c, cache, health, settle, ok: () => cache.healthy };
+  };
+
+  it("stays unhealthy until the failing path refreshes, not on another path's success", async () => {
+    const t = setup();
+    t.cache.subscribe("/intel", () => {});
+    t.cache.subscribe("/status", () => {});
+    t.c.next("/intel").reject("429");
+    t.c.next("/status").resolve({});
+    await t.settle();
+    expect(t.ok()).toBe(false);
+    void t.cache.load("/intel");
+    t.c.next("/intel").resolve({});
+    await t.settle();
+    expect(t.ok()).toBe(true);
+  });
+
+  it("a refusal shows on its page and doesn't count", async () => {
+    const t = setup();
+    t.cache.subscribe("/memory", () => {});
+    t.c.next("/memory").reject("403");
+    await t.settle();
+    expect(t.ok()).toBe(true);
+  });
+
+  it("closing a failing view makes the board healthy again", async () => {
+    const t = setup();
+    const off = t.cache.subscribe("/memory", () => {});
+    t.c.next("/memory").reject("429");
+    await t.settle();
+    expect(t.ok()).toBe(false);
+    off();
+    expect(t.ok()).toBe(true);
+    expect(t.health.at(-1)).toBe(true);
+  });
+
+  it("a view closed while its poll is in flight isn't marked stale by the late failure", async () => {
+    const t = setup();
+    const off = t.cache.subscribe("/memory", () => {});
+    const pending = t.c.next("/memory");
+    off();
+    pending.reject("429");
+    await t.settle();
+    expect(t.ok()).toBe(true);
+    expect(t.health).not.toContain(false);
+  });
+
+  it("an old request's success doesn't clear the reopened view's failure", async () => {
+    const t = setup();
+    const off = t.cache.subscribe("/memory", () => {});
+    const old = t.c.next("/memory");
+    off();
+    t.cache.subscribe("/memory", () => {});
+    t.c.next("/memory").reject("429");
+    await t.settle();
+    expect(t.ok()).toBe(false);
+    old.resolve({});
+    await t.settle();
+    expect(t.ok()).toBe(false);
+  });
+});

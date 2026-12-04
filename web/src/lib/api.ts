@@ -308,45 +308,26 @@ const statusListeners = new Set<(ok: boolean) => void>();
  * One shared cache keyed by path: the shell, the rail and a page all asking for /actions?status=pending_approval
  * share one request per tick instead of one each.
  */
-/** Paths whose last poll failed with an error a page hides behind its last good data. */
-const failing = new Set<string>();
-
-/** Tests only: every view current again. */
-export function resetLive() {
-  failing.clear();
-  setLive(true);
+/** A poll failure a page hides behind its last good data (showsError): network, rate limit or 5xx. */
+export function heldFailure(e: unknown): boolean {
+  const status = e instanceof ApiError ? e.status : 0;
+  return status === 0 || status === 429 || status >= 500;
 }
 
-/**
- * The poll's fetch. Every failure that showsError hides behind the last good data (network, 429, 5xx) greys the live
- * dot, and it stays grey until each such view has refreshed: another view succeeding doesn't make a held one current.
- */
-export async function livePoll(path: string): Promise<unknown> {
+/** The poll's fetch, with errors normalised to ApiError. */
+async function livePoll(path: string): Promise<unknown> {
   try {
-    const data = await api<unknown>(path);
-    failing.delete(path);
-    setLive(failing.size === 0);
-    return data;
+    return await api<unknown>(path);
   } catch (e) {
-    const err = e instanceof ApiError ? e : new ApiError(String(e), 0);
-    if (err.status === 0 || err.status === 429 || err.status >= 500) {
-      failing.add(path);
-      setLive(false);
-    } else {
-      // A refusal shows its own error on the page; it isn't stale data on screen.
-      failing.delete(path);
-      setLive(failing.size === 0);
-    }
-    throw err;
+    throw e instanceof ApiError ? e : new ApiError(String(e), 0);
   }
 }
 
-/** A view that closes while failing no longer holds the dot grey: nothing stale of it is on screen. */
-export function forgetLive(path: string) {
-  if (failing.delete(path)) setLive(failing.size === 0);
-}
-
-const cache = new LiveCache(livePoll, forgetLive);
+/**
+ * The live dot is grey while any open view is showing data its last poll couldn't refresh, and turns green once each
+ * has refreshed or closed. Another view succeeding doesn't make a held one current.
+ */
+const cache = new LiveCache(livePoll, heldFailure, setLive);
 
 function ensureTicker() {
   if (timer || typeof window === "undefined") return;
