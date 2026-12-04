@@ -35,13 +35,43 @@ public static class TraceRedactor
     /// </summary>
     public static bool IsSensitiveKey(string key)
     {
-        var k = key.ToLowerInvariant();
-        var joined = new string(k.Where(char.IsAsciiLetterOrDigit).ToArray());
-        if (SensitiveKeyParts.Any(joined.Contains)) return true;
-        var words = k.Split(['_', '-', '.', ' '], StringSplitOptions.RemoveEmptyEntries);
-        return words.Any(SensitiveKeyWords.Contains) || (words.Contains("api") && words.Contains("key")) || (words.Contains("private") && words.Contains("key"))
-               || (words.Contains("access") && words.Contains("key"));
+        if (key.Length == 0) return false;
+        Span<char> joinedBuf = key.Length <= 128 ? stackalloc char[key.Length] : new char[key.Length];
+        var jLen = 0;
+        for (var i = 0; i < key.Length; i++)
+        {
+            var c = key[i];
+            if (char.IsAsciiLetterOrDigit(c))
+                joinedBuf[jLen++] = char.ToLowerInvariant(c);
+        }
+        var joined = joinedBuf[..jLen];
+        foreach (var part in SensitiveKeyParts)
+            if (joined.Contains(part.AsSpan(), StringComparison.Ordinal)) return true;
+
+        Span<char> lowerBuf = key.Length <= 128 ? stackalloc char[key.Length] : new char[key.Length];
+        for (var i = 0; i < key.Length; i++) lowerBuf[i] = char.ToLowerInvariant(key[i]);
+        ReadOnlySpan<char> lower = lowerBuf;
+
+        bool hasApi = false, hasPrivate = false, hasAccess = false, hasKey = false;
+        var pos = 0;
+        while (pos < lower.Length)
+        {
+            while (pos < lower.Length && IsSep(lower[pos])) pos++;
+            var start = pos;
+            while (pos < lower.Length && !IsSep(lower[pos])) pos++;
+            if (pos == start) break;
+            var word = lower[start..pos];
+            foreach (var sw in SensitiveKeyWords)
+                if (word.SequenceEqual(sw.AsSpan())) return true;
+            if (word.SequenceEqual("api")) hasApi = true;
+            else if (word.SequenceEqual("private")) hasPrivate = true;
+            else if (word.SequenceEqual("access")) hasAccess = true;
+            else if (word.SequenceEqual("key")) hasKey = true;
+        }
+        return hasKey && (hasApi || hasPrivate || hasAccess);
     }
+
+    private static bool IsSep(char c) => c is '_' or '-' or '.' or ' ';
 
     /// <summary>The redacted argument summary (null for no arguments).</summary>
     public static JsonObject? Summarise(JsonElement? args)
@@ -49,12 +79,33 @@ public static class TraceRedactor
         if (args is not { ValueKind: JsonValueKind.Object } a) return null;
         var o = (JsonObject)Node(a, 0)!;
         if (o.Count == 0) return null;
-        // Cap the total: drop the largest fields until it fits, then say so.
-        while (o.ToJsonString().Length > MaxBytes && o.Count > 0)
+        var totalLen = o.ToJsonString().Length;
+        if (totalLen <= MaxBytes) return o;
+
+        // Compute per-entry sizes once (O(K) instead of O(K^2)) and drop largest fields until within budget.
+        var sized = new List<(string Key, int EntryLen)>(o.Count);
+        foreach (var kv in o)
         {
-            var biggest = o.OrderByDescending(kv => kv.Value?.ToJsonString().Length ?? 0).First().Key;
-            o.Remove(biggest);
-            o["_truncated"] = true;
+            var valLen = kv.Value?.ToJsonString().Length ?? 4; // "null"
+            // Approximate serialized contribution: `"key":val,`
+            sized.Add((kv.Key, kv.Key.Length + 4 + valLen));
+        }
+        sized.Sort((x, y) => y.EntryLen.CompareTo(x.EntryLen));
+
+        var remaining = totalLen + 19; // reserve for `,"_truncated":true`
+        var dropped = 0;
+        for (var i = 0; i < sized.Count && remaining > MaxBytes; i++)
+        {
+            o.Remove(sized[i].Key);
+            remaining -= sized[i].EntryLen;
+            dropped = i + 1;
+        }
+        o["_truncated"] = true;
+
+        // Exact check for escaped keys/values that made estimate slightly off.
+        while (o.ToJsonString().Length > MaxBytes && dropped < sized.Count)
+        {
+            o.Remove(sized[dropped++].Key);
         }
         return o;
     }
@@ -76,14 +127,24 @@ public static class TraceRedactor
             case JsonValueKind.Object:
                 if (depth >= MaxDepth) return $"{{object, {e.EnumerateObject().Count()} keys}}";
                 var o = new JsonObject();
-                foreach (var p in e.EnumerateObject().Take(30))
+                var count = 0;
+                foreach (var p in e.EnumerateObject())
+                {
+                    if (count++ >= 30) break;
                     o[p.Name] = IsSensitiveKey(p.Name) ? "[redacted]" : Node(p.Value, depth + 1);
+                }
                 return o;
             case JsonValueKind.Array:
-                if (depth >= MaxDepth) return $"[list, {e.GetArrayLength()} items]";
+                var len = e.GetArrayLength();
+                if (depth >= MaxDepth) return $"[list, {len} items]";
                 var arr = new JsonArray();
-                foreach (var x in e.EnumerateArray().Take(MaxItems)) arr.Add(Node(x, depth + 1));
-                if (e.GetArrayLength() > MaxItems) arr.Add($"… {e.GetArrayLength() - MaxItems} more");
+                var idx = 0;
+                foreach (var x in e.EnumerateArray())
+                {
+                    if (idx++ >= MaxItems) break;
+                    arr.Add(Node(x, depth + 1));
+                }
+                if (len > MaxItems) arr.Add($"… {len - MaxItems} more");
                 return arr;
             case JsonValueKind.String:
                 return Text(e.GetString()!);
@@ -101,7 +162,26 @@ public static class TraceRedactor
     public static string Text(string s)
     {
         if (BoardService.DetectSecretLeak(s) is not null) return Redacted;
-        var one = new string(s.Select(c => char.IsControl(c) ? ' ' : c).ToArray());
-        return one.Length <= MaxString ? one : $"{one[..MaxString]}… ({s.Length} chars)";
+        var take = Math.Min(s.Length, MaxString);
+        var hasCtrl = false;
+        for (var i = 0; i < take; i++)
+        {
+            if (char.IsControl(s[i])) { hasCtrl = true; break; }
+        }
+        string slice;
+        if (!hasCtrl)
+        {
+            if (s.Length <= MaxString) return s;
+            slice = s[..MaxString];
+        }
+        else
+        {
+            slice = string.Create(take, s, static (dst, src) =>
+            {
+                for (var i = 0; i < dst.Length; i++)
+                    dst[i] = char.IsControl(src[i]) ? ' ' : src[i];
+            });
+        }
+        return s.Length <= MaxString ? slice : $"{slice}… ({s.Length} chars)";
     }
 }

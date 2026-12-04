@@ -255,13 +255,21 @@ public sealed class Setup(Db db, Settings settings, Policy policy, MsClient ms, 
     // 6. broker ------------------------------------------------------------------------------------
     public async Task<BoardStatus> StatusAsync(CancellationToken ct = default)
     {
-        var pause = await new KvState(db).GetAsync<BrokerPause>(KvState.BrokerPaused, ct);
-        await using var cmd = db.Command("select count(*)::int from actions where status = 'approved' and held_at is not null");
-        var held = (int)(await cmd.ExecuteScalarAsync(ct))!;
+        // Single round-trip for the 4-second polled /api/status banner (previously 4 sequential DB queries).
+        await using var cmd = db.Command("""
+            select
+              (select value::text from kv_state where key = @bk) as broker_pause,
+              (select value::text from kv_state where key = @ak) as auto_pause,
+              (select count(*)::int from actions where status = 'approved' and held_at is not null) as held,
+              (select count(*)::int from policy_changes where status = 'pending' and expires_at > now()) as pending
+            """).With("bk", KvState.BrokerPaused).With("ak", PolicyStore.PauseKey);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        await r.ReadAsync(ct);
+        var pause = r.IsDBNull(0) ? null : Json.Deserialize<BrokerPause>(r.GetString(0));
+        var auto = r.IsDBNull(1) ? null : Json.Deserialize<AutomationPause>(r.GetString(1));
+        var held = r.GetInt32(2);
+        var pending = r.GetInt32(3);
         var broker = pause?.Paused == true ? "paused" : settings.BrokerExecute ? "live" : "dry_run";
-        var auto = await new KvState(db).GetAsync<AutomationPause>(PolicyStore.PauseKey, ct);
-        await using var pc = db.Command("select count(*)::int from policy_changes where status = 'pending' and expires_at > now()");
-        var pending = (int)(await pc.ExecuteScalarAsync(ct))!;
         return new BoardStatus(broker, pause?.Paused == true ? pause.By : null, pause?.Paused == true ? pause.At : null, PolicyState, held, settings.SessionIdleMinutes,
             auto?.Paused == true, auto?.Paused == true ? auto.By : null, pending);
     }

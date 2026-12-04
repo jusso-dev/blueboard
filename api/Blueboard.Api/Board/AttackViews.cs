@@ -19,7 +19,7 @@ public sealed class AttackViews(Db db, BoardService board, Policy policy)
         await using var cmd = db.Command("select graph_id, data::text from incidents where id = @id").With("id", id);
         await using var r = await cmd.ExecuteReaderAsync(ct);
         if (!await r.ReadAsync(ct)) throw BoardException.NotFound("incident");
-        return (id, r.GetString(0), JsonDocument.Parse(r.GetString(1)).RootElement.Clone());
+        return (id, r.GetString(0), Json.ParseElement(r.GetString(1)));
     }
 
     public async Task<IncidentTimelineResult> TimelineAsync(string reference, string? entity = null, string? source = null, int limit = 500, CancellationToken ct = default)
@@ -51,7 +51,7 @@ public sealed class AttackViews(Db db, BoardService board, Policy policy)
             while (await r.ReadAsync(ct))
                 actions.Add(new TimelineActionInput(r.GetGuid(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetFieldValue<DateTimeOffset>(4),
                     r.Get<string>("decided_by"), r.Get<DateTimeOffset?>("decided_at"), r.Get<DateTimeOffset?>("finished_at"), r.Get<Guid?>("request_message_id"),
-                    JsonDocument.Parse(r.GetString(9)).RootElement.Clone(), approvals.GetValueOrDefault(r.GetGuid(0)) ?? [], r.GetBoolean(10), r.Get<string>("error")));
+                    Json.ParseElement(r.GetString(9)), approvals.GetValueOrDefault(r.GetGuid(0)) ?? [], r.GetBoolean(10), r.Get<string>("error")));
 
         return IncidentTimeline.Build(id, graphId, data, messages, actions, entity, source, limit);
     }
@@ -65,7 +65,7 @@ public sealed class AttackViews(Db db, BoardService board, Policy policy)
         await using (var cmd = db.Command("select kind, status, params::text, held_at is not null from actions where incident_id = @id limit 500").With("id", id))
         await using (var r = await cmd.ExecuteReaderAsync(ct))
             while (await r.ReadAsync(ct))
-                actions.Add(new GraphActionInput(r.GetString(0), r.GetString(1), JsonDocument.Parse(r.GetString(2)).RootElement.Clone(), r.GetBoolean(3)));
+                actions.Add(new GraphActionInput(r.GetString(0), r.GetString(1), Json.ParseElement(r.GetString(2)), r.GetBoolean(3)));
         return IncidentGraph.Build(id, graphId, data, messages, actions, policy, caller.Has(Roles.Admin));
     }
 

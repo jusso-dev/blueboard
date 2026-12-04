@@ -78,6 +78,7 @@ const URL = /\bhttps?:\/\/\S+|\b[a-z][a-z0-9+.-]*:\/\/\S+/gi;
 
 /** Replace :name: in prose that holds no code. Skips URLs and anything glued to a word, digit or colon (12:30:45, fe80::a:1). */
 function replacePlain(text: string): string {
+  if (!text.includes(":")) return text;
   const urls: [number, number][] = [];
   for (const m of text.matchAll(URL)) urls.push([m.index!, m.index! + m[0].length]);
   // A converted shortcode may be followed straight away by another (":eyes::fire:"); any other ":" before is not ours.
@@ -126,8 +127,12 @@ const EMOJI_GRAPHEME = /^(?:\p{Extended_Pictographic}|\p{Regional_Indicator}|[0-
 
 /** 1 to 3 emoji and nothing else (whitespace aside): Slack's "jumbomoji". */
 export function isJumbo(text: string): boolean {
-  const t = replaceShortcodes(text).replace(/\s+/g, "");
-  if (!t || t.length > 40 || !segmenter) return false;
+  if (!segmenter) return false;
+  const trimmed = text.trim();
+  // 3 shortcodes (max 42 chars each) + spaces cannot exceed 160 chars; fast-reject long messages before running regexes.
+  if (!trimmed || trimmed.length > 160) return false;
+  const t = replaceShortcodes(trimmed).replace(/\s+/g, "");
+  if (!t || t.length > 40) return false;
   const parts = [...segmenter.segment(t)].map((s) => s.segment);
   return parts.length >= 1 && parts.length <= 3 && parts.every((g) => EMOJI_GRAPHEME.test(g));
 }
@@ -203,10 +208,10 @@ const store = (): Store | null => {
 };
 
 /** Parsed once per stored value: every message row asks for its quick reactions on each render. */
-let parsed: { raw: string | null; counts: Record<string, number> } | null = null;
-function counts(s: Store | null): Record<string, number> {
+let parsed: { raw: string | null; counts: Record<string, number>; quick: string[] } | null = null;
+function parsedEntry(s: Store | null): { counts: Record<string, number>; quick: string[] } {
   const raw = s?.getItem(FREQUENT_KEY) ?? null;
-  if (parsed && parsed.raw === raw) return { ...parsed.counts };
+  if (parsed && parsed.raw === raw) return parsed;
   let c: Record<string, number> = {};
   try {
     const v = JSON.parse(raw ?? "{}");
@@ -214,13 +219,22 @@ function counts(s: Store | null): Record<string, number> {
   } catch {
     /* junk in storage: start again */
   }
-  parsed = { raw, counts: c };
-  return { ...c };
+  const used = Object.entries(c)
+    .filter(([, n]) => typeof n === "number" && n > 0)
+    .sort((a, b) => b[1] - a[1])
+    .map(([e]) => e);
+  const quick = used.slice(0, 3);
+  for (const d of DEFAULT_QUICK) if (quick.length < 3 && !quick.includes(d)) quick.push(d);
+  parsed = { raw, counts: c, quick };
+  return parsed;
+}
+function counts(s: Store | null): Record<string, number> {
+  return { ...parsedEntry(s).counts };
 }
 
 /** Most used first; padded with the defaults so the row is never short. */
 export function frequentEmoji(n = 12, s: Store | null = store()): string[] {
-  const used = Object.entries(counts(s))
+  const used = Object.entries(parsedEntry(s).counts)
     .filter(([, c]) => typeof c === "number" && c > 0)
     .sort((a, b) => b[1] - a[1])
     .map(([e]) => e);
@@ -231,13 +245,7 @@ export function frequentEmoji(n = 12, s: Store | null = store()): string[] {
 
 /** The hover toolbar's three quick reactions: the user's three most used, else ✅ 👀 👍. */
 export function quickReactions(s: Store | null = store()): string[] {
-  const used = Object.entries(counts(s))
-    .filter(([, c]) => c > 0)
-    .sort((a, b) => b[1] - a[1])
-    .map(([e]) => e);
-  const out = used.slice(0, 3);
-  for (const d of DEFAULT_QUICK) if (out.length < 3 && !out.includes(d)) out.push(d);
-  return out;
+  return [...parsedEntry(s).quick];
 }
 
 export function recordEmojiUse(char: string, s: Store | null = store()) {

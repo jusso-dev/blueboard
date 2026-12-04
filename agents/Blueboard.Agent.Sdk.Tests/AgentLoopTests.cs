@@ -221,11 +221,11 @@ public class AgentLoopTests : IDisposable
         var fake = new FakeBoard();
         await new AgentState { Cursor = "0" }.SaveAsync(StateFile, Ct);
         fake.Add("question", "slow one");
-        var o = Options with { LeaseSeconds = 30 };
+        var o = Options with { LeaseSeconds = 30, ClaimRenewInterval = TimeSpan.FromMilliseconds(30) };
         await using var board = BoardConnection.Over(fake);
         var state = await AgentState.LoadAsync(StateFile, Ct);
-        // Renewal runs every max(15 s, lease/2): use a handler that outlasts one period.
-        var task = BoardAgent.PollOnceAsync(board, o, state, "agent", null, async (_, ct) => await Task.Delay(TimeSpan.FromSeconds(16), ct), null, Ct);
+        // Use a handler that outlasts at least one renewal period.
+        var task = BoardAgent.PollOnceAsync(board, o, state, "agent", null, async (_, ct) => await Task.Delay(TimeSpan.FromMilliseconds(120), ct), null, Ct);
         await task;
         Assert.True(fake.Count("renew_claim") >= 1);
     }

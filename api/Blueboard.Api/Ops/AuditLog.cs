@@ -70,7 +70,7 @@ public sealed class AuditLog(Db db, Audit audit)
         await using (var r = await cmd.ExecuteReaderAsync(ct))
             while (await r.ReadAsync(ct))
             {
-                var detail = r.IsDBNull(6) ? (JsonElement?)null : JsonDocument.Parse(r.GetString(6)).RootElement.Clone();
+                var detail = r.IsDBNull(6) ? (JsonElement?)null : Json.ParseElement(r.GetString(6));
                 list.Add(new AuditRow(r.GetInt64(0), r.GetFieldValue<DateTimeOffset>(1), r.Get<string>("handle"), r.Get<string>("kind"),
                     r.GetString(4), r.Get<string>("subject"), detail));
             }

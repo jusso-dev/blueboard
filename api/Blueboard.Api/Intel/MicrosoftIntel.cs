@@ -27,7 +27,7 @@ public sealed class MicrosoftIntel(Enrichment enrich, MsClient ms, Settings sett
         if (Fixtures is { } dir)
         {
             var file = Path.Combine(dir, "msti", fixture);
-            return File.Exists(file) ? JsonDocument.Parse(await File.ReadAllTextAsync(file, ct)).RootElement.Clone() : null;
+            return File.Exists(file) ? Json.ParseElement(await File.ReadAllTextAsync(file, ct)) : null;
         }
         try
         {

@@ -127,10 +127,16 @@ public sealed partial class MsClient(HttpClient http, TokenCredential? credentia
                 continue;
             }
             var text = await res.Content.ReadAsStringAsync(ct);
-            JsonElement? json = text.Length > 0 && text.TrimStart().StartsWith('{') ? JsonDocument.Parse(text).RootElement.Clone() : null;
+            JsonElement? json = text.Length > 0 && text.TrimStart().StartsWith('{') ? Json.ParseElement(text) : null;
             if (!res.IsSuccessStatusCode)
             {
-                var msg = json?.TryGetProperty("error", out var e) == true && e.TryGetProperty("message", out var m) ? m.GetString() : res.ReasonPhrase;
+                string? msg = null;
+                if (json?.TryGetProperty("error", out var e) == true)
+                {
+                    if (e.ValueKind == JsonValueKind.Object && e.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String) msg = m.GetString();
+                    else if (e.ValueKind == JsonValueKind.String) msg = e.GetString();
+                }
+                msg ??= res.ReasonPhrase;
                 if (!retrySafe && (int)res.StatusCode >= 500) msg = $"outcome unknown; verify provider state before retrying. {msg}";
                 throw new BoardException($"{req.Method} {uri.AbsolutePath}: {(int)res.StatusCode} {msg}", 502) { UpstreamStatus = (int)res.StatusCode };
             }

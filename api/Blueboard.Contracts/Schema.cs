@@ -1,12 +1,14 @@
 using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
+using System.Linq.Expressions;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Schema;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
+using System.Text.RegularExpressions;
 
 namespace Blueboard.Contracts;
 
@@ -28,7 +30,15 @@ public static class Contract
         TypeInfoResolver = new DefaultJsonTypeInfoResolver(),
     };
 
+    private static readonly JsonElement EmptyObject = ParseEmptyObject();
     private static readonly ConcurrentDictionary<Type, JsonObject> Cache = new();
+    private static readonly ConcurrentDictionary<Type, Action<object>> Validators = new();
+
+    private static JsonElement ParseEmptyObject()
+    {
+        using var doc = JsonDocument.Parse("{}");
+        return doc.RootElement.Clone();
+    }
 
     /// <summary>JSON Schema (draft 2020-12, as used by OpenAPI 3.1 and MCP) for a request or response record.</summary>
     public static JsonObject SchemaFor(Type type) => (JsonObject)Cache.GetOrAdd(type, Build).DeepClone();
@@ -121,7 +131,7 @@ public static class Contract
     /// <summary>Reads and validates a request from JSON (REST body, query string or MCP tool arguments).</summary>
     public static T Read<T>(JsonElement json) where T : class
     {
-        if (json.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null) json = JsonDocument.Parse("{}").RootElement;
+        if (json.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null) json = EmptyObject;
         if (json.ValueKind != JsonValueKind.Object) throw new ContractException("expected a JSON object");
         T value;
         try
@@ -136,28 +146,130 @@ public static class Contract
         return value;
     }
 
-    /// <summary>Checks a record against the DataAnnotations on its constructor parameters.</summary>
-    public static void Validate<T>(T value) where T : class
+    /// <summary>Checks a record against the DataAnnotations on its constructor parameters (compiled & cached per type).</summary>
+    public static void Validate<T>(T value) where T : class =>
+        Validators.GetOrAdd(typeof(T), BuildValidator)(value);
+
+    private static Action<object> BuildValidator(Type type)
     {
-        foreach (var p in PrimaryConstructor(typeof(T)).GetParameters())
+        var checks = new List<Action<object>>();
+        foreach (var p in PrimaryConstructor(type).GetParameters())
         {
-            var prop = typeof(T).GetProperty(p.Name!, BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
-            var v = prop?.GetValue(value);
+            var attrs = p.GetCustomAttributes<ValidationAttribute>().ToArray();
+            if (attrs.Length == 0) continue;
+            var prop = type.GetProperty(p.Name!, BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
+            if (prop is null) continue;
             var name = JsonNamingPolicy.SnakeCaseLower.ConvertName(p.Name!);
-            if (v is null) continue;
-            foreach (var a in p.GetCustomAttributes<ValidationAttribute>())
+            var getter = CompileGetter(type, prop);
+
+            foreach (var a in attrs)
             {
-                if (a.IsValid(v)) continue;
-                throw new ContractException(a switch
+                var err = a switch
                 {
                     RangeAttribute r => $"{name} must be {r.Minimum}–{r.Maximum}",
                     StringLengthAttribute s => $"{name} must be {s.MinimumLength}–{s.MaximumLength} characters",
                     AllowedValuesAttribute av => $"{name} must be one of {string.Join(", ", av.Values)}",
                     RegularExpressionAttribute => $"invalid {name}",
                     _ => $"invalid {name}",
-                });
+                };
+                switch (a)
+                {
+                    case StringLengthAttribute sl when prop.PropertyType == typeof(string):
+                    {
+                        var min = sl.MinimumLength;
+                        var max = sl.MaximumLength;
+                        var sGetter = CompileTypedGetter<string?>(type, prop);
+                        checks.Add(obj =>
+                        {
+                            var s = sGetter(obj);
+                            if (s is not null && (s.Length < min || s.Length > max))
+                                throw new ContractException(err);
+                        });
+                        break;
+                    }
+                    case AllowedValuesAttribute av when prop.PropertyType == typeof(string) && av.Values.All(x => x is string):
+                    {
+                        var set = new HashSet<string>(av.Values.Cast<string>(), StringComparer.Ordinal);
+                        var sGetter = CompileTypedGetter<string?>(type, prop);
+                        checks.Add(obj =>
+                        {
+                            var s = sGetter(obj);
+                            if (s is not null && !set.Contains(s))
+                                throw new ContractException(err);
+                        });
+                        break;
+                    }
+                    case RegularExpressionAttribute re when prop.PropertyType == typeof(string):
+                    {
+                        var rx = new Regex($"^(?:{re.Pattern})$", RegexOptions.Compiled, TimeSpan.FromMilliseconds(200));
+                        var sGetter = CompileTypedGetter<string?>(type, prop);
+                        checks.Add(obj =>
+                        {
+                            var s = sGetter(obj);
+                            if (s is { Length: > 0 } && !rx.IsMatch(s))
+                                throw new ContractException(err);
+                        });
+                        break;
+                    }
+                    case RangeAttribute r when prop.PropertyType == typeof(int):
+                    {
+                        var min = Convert.ToInt32(r.Minimum);
+                        var max = Convert.ToInt32(r.Maximum);
+                        var iGetter = CompileTypedGetter<int>(type, prop);
+                        checks.Add(obj =>
+                        {
+                            var v = iGetter(obj);
+                            if (v < min || v > max) throw new ContractException(err);
+                        });
+                        break;
+                    }
+                    case RangeAttribute r when prop.PropertyType == typeof(int?):
+                    {
+                        var min = Convert.ToInt32(r.Minimum);
+                        var max = Convert.ToInt32(r.Maximum);
+                        var iGetter = CompileTypedGetter<int?>(type, prop);
+                        checks.Add(obj =>
+                        {
+                            var v = iGetter(obj);
+                            if (v.HasValue && (v.Value < min || v.Value > max)) throw new ContractException(err);
+                        });
+                        break;
+                    }
+                    default:
+                    {
+                        var attr = a;
+                        checks.Add(obj =>
+                        {
+                            var v = getter(obj);
+                            if (v is not null && !attr.IsValid(v)) throw new ContractException(err);
+                        });
+                        break;
+                    }
+                }
             }
         }
+        if (checks.Count == 0) return static _ => { };
+        if (checks.Count == 1) return checks[0];
+        var arr = checks.ToArray();
+        return obj =>
+        {
+            for (var i = 0; i < arr.Length; i++) arr[i](obj);
+        };
+    }
+
+    private static Func<object, object?> CompileGetter(Type type, PropertyInfo prop)
+    {
+        var param = Expression.Parameter(typeof(object), "o");
+        var access = Expression.Property(Expression.Convert(param, type), prop);
+        var box = Expression.Convert(access, typeof(object));
+        return Expression.Lambda<Func<object, object?>>(box, param).Compile();
+    }
+
+    private static Func<object, TProp> CompileTypedGetter<TProp>(Type type, PropertyInfo prop)
+    {
+        var param = Expression.Parameter(typeof(object), "o");
+        var access = Expression.Property(Expression.Convert(param, type), prop);
+        return Expression.Lambda<Func<object, TProp>>(access, param).Compile();
     }
 
     private static string Explain(JsonException ex)

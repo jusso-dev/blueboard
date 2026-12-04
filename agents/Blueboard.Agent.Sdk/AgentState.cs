@@ -20,6 +20,8 @@ public sealed class AgentState
 
     private HashSet<string>? _done;
     private HashSet<string> DoneSet => _done ??= [.. Done];
+    private HashSet<string>? _threads;
+    private HashSet<string> ThreadSet => _threads ??= [.. Threads];
 
     public bool IsDone(Guid id) => DoneSet.Contains(id.ToString());
 
@@ -34,15 +36,20 @@ public sealed class AgentState
         }
     }
 
-    public bool InThread(Guid rootId) => Threads.Contains(rootId.ToString());
+    public bool InThread(Guid rootId) => ThreadSet.Contains(rootId.ToString());
 
     /// <summary>Remember that this agent posted in a thread (and on its incident, if linked). Keeps the newest 500 of each.</summary>
     public void MarkPosted(Guid rootId, Guid? incidentId, DateTimeOffset at)
     {
         var root = rootId.ToString();
-        Threads.Remove(root);
+        if (ThreadSet.Contains(root)) Threads.Remove(root);
+        else ThreadSet.Add(root);
         Threads.Add(root);
-        if (Threads.Count > MaxConversations) Threads.RemoveRange(0, Threads.Count - MaxConversations);
+        if (Threads.Count > MaxConversations)
+        {
+            Threads.RemoveRange(0, Threads.Count - MaxConversations);
+            _threads = [.. Threads];
+        }
         if (incidentId is not { } inc) return;
         Incidents[inc.ToString()] = Math.Max(Incidents.GetValueOrDefault(inc.ToString()), at.ToUnixTimeSeconds());
         if (Incidents.Count > MaxConversations)

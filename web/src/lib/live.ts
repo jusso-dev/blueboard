@@ -3,15 +3,27 @@
  * the board gets one request per poll tick and every subscriber gets the same result. Entries with no
  * subscribers are dropped, and a fetch already in flight is never started twice.
  *
+ * Background polls skip subscriber notifications when the serialized payload is unchanged, avoiding
+ * whole-tree React re-renders on idle 4-second ticks.
+ *
  * Kept free of React and auth so it can be unit-tested with a fake fetcher.
  */
 export type Snapshot<T> = { data: T | undefined; error: unknown; loading: boolean };
 
 type Entry = {
   snap: Snapshot<unknown>;
+  lastJson: string | undefined;
   subscribers: Set<() => void>;
   inflight: Promise<void> | null;
 };
+
+function stableJson(value: unknown): string | undefined {
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return undefined;
+  }
+}
 
 export class LiveCache {
   private entries = new Map<string, Entry>();
@@ -28,7 +40,7 @@ export class LiveCache {
     let e = this.entries.get(path);
     const first = !e;
     if (!e) {
-      e = { snap: EMPTY, subscribers: new Set(), inflight: null };
+      e = { snap: EMPTY, lastJson: undefined, subscribers: new Set(), inflight: null };
       this.entries.set(path, e);
     }
     e.subscribers.add(onChange);
@@ -46,9 +58,19 @@ export class LiveCache {
     const e = this.entries.get(path);
     if (!e) return Promise.resolve();
     if (e.inflight) return e.inflight;
-    this.set(e, { ...e.snap, loading: true });
+    // Only flip loading:true on initial load (when no data is cached yet); avoids 2x re-renders on every background poll.
+    if (e.snap.data === undefined && !e.snap.loading) {
+      this.set(e, { ...e.snap, loading: true });
+    }
     e.inflight = this.fetcher(path).then(
-      (data) => this.set(e, { data, error: null, loading: false }),
+      (data) => {
+        const json = stableJson(data);
+        if (json !== undefined && json === e.lastJson && e.snap.error === null && !e.snap.loading) {
+          return;
+        }
+        e.lastJson = json;
+        this.set(e, { data, error: null, loading: false });
+      },
       (error: unknown) => this.set(e, { data: e.snap.data, error, loading: false }),
     ).finally(() => {
       e.inflight = null;

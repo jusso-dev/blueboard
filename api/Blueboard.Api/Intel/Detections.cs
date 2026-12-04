@@ -120,8 +120,8 @@ public sealed partial class DetectionService(Db db, Audit audit, MsClient ms, Se
         {
             backtest_id = r.GetGuid(0), target = r.GetString(1), query = r.GetString(2), query_sha256 = r.GetString(3), lookback_days = r.GetInt32(4),
             entity_columns = r.GetFieldValue<string[]>(5), total_hits = r.GetInt64(6), undated_hits = r.GetInt64(7),
-            hits_per_day = JsonDocument.Parse(r.GetString(8)).RootElement.Clone(), distinct_entities = JsonDocument.Parse(r.GetString(9)).RootElement.Clone(),
-            sample_rows = JsonDocument.Parse(r.GetString(10)).RootElement.Clone(), estimated_alerts_per_day = r.GetDouble(11), peak_hits_per_day = r.GetInt64(12),
+            hits_per_day = Json.ParseElement(r.GetString(8)), distinct_entities = Json.ParseElement(r.GetString(9)),
+            sample_rows = Json.ParseElement(r.GetString(10)), estimated_alerts_per_day = r.GetDouble(11), peak_hits_per_day = r.GetInt64(12),
             created_at = created, bindable_until = created + BindWindow, requested_by = r.GetString(14),
         };
     }

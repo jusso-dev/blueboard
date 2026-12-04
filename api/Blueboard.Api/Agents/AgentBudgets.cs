@@ -364,7 +364,7 @@ public sealed class AgentBudgets(Db db, Audit audit, BoardService board, SystemP
         await audit.WriteAsync(me.Id, "agent.budget_set", handle, new { b.DailyUsd, b.MonthlyUsd, b.DailyTokens, b.MonthlyTokens, b.SoftPct, reason }, ct);
         // A raised budget lifts the block now; a lowered one may block now (one locked step).
         await EvaluateAsync(id, ct, $"budget changed by @{me.Handle}");
-        return (await ListAsync(me, ct)).First(x => x.PrincipalId == id);
+        return (await ListAsync(me, id, ct))[0];
     }
 
     public async Task<AgentBudgetRow> RemoveBudgetAsync(Principal me, string handle, string? reasonIn, CancellationToken ct = default)
@@ -376,7 +376,7 @@ public sealed class AgentBudgets(Db db, Audit audit, BoardService board, SystemP
             await cmd.ExecuteNonQueryAsync(ct);
         await audit.WriteAsync(me.Id, "agent.budget_removed", handle, new { reason }, ct);
         await EvaluateAsync(id, ct, $"budget removed by @{me.Handle}");
-        return (await ListAsync(me, ct)).First(x => x.PrincipalId == id);
+        return (await ListAsync(me, id, ct))[0];
     }
 
     public async Task<AgentBudgetRow> TopUpAsync(Principal me, string handle, TopupInput t, CancellationToken ct = default)
@@ -394,37 +394,81 @@ public sealed class AgentBudgets(Db db, Audit audit, BoardService board, SystemP
             await cmd.ExecuteNonQueryAsync(ct);
         await audit.WriteAsync(me.Id, "agent.budget_topup", handle, new { t.Usd, t.Tokens, t.Hours, reason }, ct);
         await EvaluateAsync(id, ct, $"top-up by @{me.Handle}");
-        return (await ListAsync(me, ct)).First(x => x.PrincipalId == id);
+        return (await ListAsync(me, id, ct))[0];
     }
 
     /// <summary>Every agent with its budget (if any), spend and reporting health. Board.Admin.</summary>
-    public async Task<IReadOnlyList<AgentBudgetRow>> ListAsync(Principal me, CancellationToken ct = default)
+    public Task<IReadOnlyList<AgentBudgetRow>> ListAsync(Principal me, CancellationToken ct = default) =>
+        ListAsync(me, null, ct);
+
+    private async Task<IReadOnlyList<AgentBudgetRow>> ListAsync(Principal me, Guid? onlyPrincipalId, CancellationToken ct)
     {
         me.Require(Roles.Admin);
+        // Single-pass grouped CTEs instead of 11 correlated subqueries per agent.
         await using var cmd = db.Command("""
-            with b as (select (now() at time zone 'utc')::date as d0, date_trunc('month', now() at time zone 'utc')::date as m0)
+            with b as (
+              select (now() at time zone 'utc')::date as d0,
+                     date_trunc('month', now() at time zone 'utc')::date as m0,
+                     ((now() at time zone 'utc')::date)::timestamp at time zone 'utc' as d0_ts,
+                     (date_trunc('month', now() at time zone 'utc')::date)::timestamp at time zone 'utc' as m0_ts
+            ),
+            u_agg as (
+              select u.principal_id,
+                     coalesce(sum(u.cost_usd) filter (where u.created_at >= b.d0_ts), 0) as day_usd,
+                     coalesce(sum(u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens) filter (where u.created_at >= b.d0_ts), 0) as day_tok,
+                     coalesce(sum(u.cost_usd) filter (where u.created_at >= b.m0_ts), 0) as month_usd,
+                     coalesce(sum(u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens) filter (where u.created_at >= b.m0_ts), 0) as month_tok,
+                     max(u.created_at) as last_usage,
+                     bool_or(u.created_at > now() - interval '7 days') as has_recent_usage
+              from agent_usage u cross join b
+              where (@only_id::uuid is null or u.principal_id = @only_id)
+              group by u.principal_id
+            ),
+            m_agg as (
+              select m.principal_id,
+                     coalesce(sum(m.cost_usd) filter (where m.day = b.d0), 0) as day_usd,
+                     coalesce(sum(m.cost_usd) filter (where m.day >= b.m0), 0) as month_usd,
+                     coalesce(sum(m.calls) filter (where m.day > b.d0 - 7), 0) as calls_7d
+              from agent_metered_daily m cross join b
+              where (@only_id::uuid is null or m.principal_id = @only_id)
+              group by m.principal_id
+            ),
+            t_agg as (
+              select t.principal_id, coalesce(sum(t.usd), 0) as usd, coalesce(sum(t.tokens), 0) as tokens
+              from agent_budget_topups t
+              where t.expires_at > now() and (@only_id::uuid is null or t.principal_id = @only_id)
+              group by t.principal_id
+            ),
+            blk as (
+              select distinct on (s.principal_id) s.principal_id, s.detail->>'reason' as reason
+              from agent_budget_state s cross join b
+              where s.exceeded_at is not null and s.cleared_at is null
+                and ((s.period = 'day' and s.period_start = b.d0) or (s.period = 'month' and s.period_start = b.m0))
+                and (@only_id::uuid is null or s.principal_id = @only_id)
+              order by s.principal_id
+            )
             select p.id, p.handle, p.display_name, p.enabled,
                    g.daily_usd, g.monthly_usd, g.daily_tokens, g.monthly_tokens, coalesce(g.soft_pct, 80), g.note, ub.handle, g.updated_at,
-                   coalesce((select sum(cost_usd) from agent_usage u where u.principal_id = p.id and u.created_at >= b.d0::timestamp at time zone 'utc'), 0)
-                     + coalesce((select sum(cost_usd) from agent_metered_daily m where m.principal_id = p.id and m.day = b.d0), 0),
-                   coalesce((select sum(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens) from agent_usage u where u.principal_id = p.id and u.created_at >= b.d0::timestamp at time zone 'utc'), 0),
-                   coalesce((select sum(cost_usd) from agent_usage u where u.principal_id = p.id and u.created_at >= b.m0::timestamp at time zone 'utc'), 0)
-                     + coalesce((select sum(cost_usd) from agent_metered_daily m where m.principal_id = p.id and m.day >= b.m0), 0),
-                   coalesce((select sum(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens) from agent_usage u where u.principal_id = p.id and u.created_at >= b.m0::timestamp at time zone 'utc'), 0),
-                   coalesce((select sum(usd) from agent_budget_topups t where t.principal_id = p.id and t.expires_at > now()), 0),
-                   coalesce((select sum(tokens) from agent_budget_topups t where t.principal_id = p.id and t.expires_at > now()), 0),
-                   (select s.detail->>'reason' from agent_budget_state s where s.principal_id = p.id and s.exceeded_at is not null and s.cleared_at is null
-                      and ((s.period = 'day' and s.period_start = b.d0) or (s.period = 'month' and s.period_start = b.m0)) limit 1),
-                   (select max(created_at) from agent_usage u where u.principal_id = p.id),
-                   coalesce((select sum(calls) from agent_metered_daily m where m.principal_id = p.id and m.day > b.d0 - 7
-                             and not exists (select 1 from agent_usage u where u.principal_id = p.id and u.created_at > now() - interval '7 days')), 0)
-            from principals p cross join b
+                   coalesce(u.day_usd, 0) + coalesce(m.day_usd, 0),
+                   coalesce(u.day_tok, 0),
+                   coalesce(u.month_usd, 0) + coalesce(m.month_usd, 0),
+                   coalesce(u.month_tok, 0),
+                   coalesce(t.usd, 0),
+                   coalesce(t.tokens, 0),
+                   blk.reason,
+                   u.last_usage,
+                   case when coalesce(u.has_recent_usage, false) then 0 else coalesce(m.calls_7d, 0) end
+            from principals p
             left join agent_budgets g on g.principal_id = p.id
             left join principals ub on ub.id = g.updated_by
-            where p.kind = 'agent'
+            left join u_agg u on u.principal_id = p.id
+            left join m_agg m on m.principal_id = p.id
+            left join t_agg t on t.principal_id = p.id
+            left join blk on blk.principal_id = p.id
+            where p.kind = 'agent' and (@only_id::uuid is null or p.id = @only_id)
             order by p.enabled desc, p.handle
             limit 500
-            """);
+            """).With("only_id", onlyPrincipalId);
         var list = new List<AgentBudgetRow>();
         await using var r = await cmd.ExecuteReaderAsync(ct);
         while (await r.ReadAsync(ct))

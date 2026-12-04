@@ -56,7 +56,7 @@ public sealed class PriceTable
     public PriceTable(string? overridesJson = null)
     {
         _models = new Dictionary<string, ModelPrice>(BuiltIn, StringComparer.OrdinalIgnoreCase);
-        _tools = new Dictionary<string, double>(StringComparer.Ordinal);
+        _tools = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
         if (string.IsNullOrWhiteSpace(overridesJson)) return;
         JsonElement root;
         try { root = JsonDocument.Parse(overridesJson).RootElement; }

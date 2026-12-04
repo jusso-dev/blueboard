@@ -183,8 +183,8 @@ public sealed partial class PolicyStore(Db db, Audit audit, BoardService board, 
     }
 
     private static PolicyChange ReadChange(NpgsqlDataReader r) => new(
-        r.GetGuid(0), r.GetString(1), r.IsDBNull(2) ? null : JsonDocument.Parse(r.GetString(2)).RootElement.Clone(),
-        r.IsDBNull(3) ? null : JsonDocument.Parse(r.GetString(3)).RootElement.Clone(), r.GetBoolean(4), r.GetString(5),
+        r.GetGuid(0), r.GetString(1), r.IsDBNull(2) ? null : Json.ParseElement(r.GetString(2)),
+        r.IsDBNull(3) ? null : Json.ParseElement(r.GetString(3)), r.GetBoolean(4), r.GetString(5),
         r.GetString(6) == "pending" && r.GetFieldValue<DateTimeOffset>(9) <= DateTimeOffset.UtcNow ? "expired" : r.GetString(6),
         r.GetString(7), r.GetFieldValue<DateTimeOffset>(8), r.GetFieldValue<DateTimeOffset>(9), r.IsDBNull(10) ? null : r.GetString(10),
         r.IsDBNull(11) ? null : r.GetFieldValue<DateTimeOffset>(11), r.IsDBNull(12) ? null : r.GetString(12));
@@ -265,12 +265,23 @@ public sealed partial class PolicyStore(Db db, Audit audit, BoardService board, 
         if (input.Paused)
         {
             var state = new AutomationPause(true, p.Handle, DateTimeOffset.UtcNow, input.Reason.Trim());
-            await new KvState(db).SetAsync(PauseKey, state, ct);
-            // A pending resume no longer matches what the admins are looking at.
-            await using (var sup = db.Command("update policy_changes set status = 'superseded' where target = 'automation:paused' and status = 'pending'"))
-                await sup.ExecuteNonQueryAsync(ct);
+            // Serialize against DecideAsync("automation:paused") under the same per-target advisory lock so a
+            // concurrent resume approval can never overwrite an emergency kill switch.
+            await using (var conn = await db.OpenAsync(ct))
+            await using (var tx = await conn.BeginTransactionAsync(ct))
+            {
+                await LockAsync(conn, tx, "automation:paused", ct);
+                await using (var kv = new NpgsqlCommand("""
+                    insert into kv_state (key, value, updated_at) values (@k, @v, now())
+                    on conflict (key) do update set value = excluded.value, updated_at = now()
+                    """, conn, tx).With("k", PauseKey).WithJson("v", state))
+                    await kv.ExecuteNonQueryAsync(ct);
+                await using (var sup = new NpgsqlCommand("update policy_changes set status = 'superseded' where target = 'automation:paused' and status = 'pending'", conn, tx))
+                    await sup.ExecuteNonQueryAsync(ct);
+                await AuditTxAsync(conn, tx, p.Id, "automation.paused", null, new { reason = state.Reason }, ct);
+                await tx.CommitAsync(ct);
+            }
             Invalidate();
-            await audit.WriteAsync(p.Id, "automation.paused", null, new { reason = state.Reason }, ct);
             await board.PostAsync(await system.GetAsync(ct), new PostInput("general",
                 $"@{p.Handle} **paused automation**: every request now waits for a person, including kinds with automation rules. Reason: {state.Reason}",
                 "status", Json.Element(new { state = "automation_paused" })), system: true, ct);
@@ -412,7 +423,7 @@ public sealed partial class PolicyStore(Db db, Audit audit, BoardService board, 
         await using var cmd = new NpgsqlCommand(sql, conn, tx).With("k", key);
         var raw = await cmd.ExecuteScalarAsync(ct) as string;
         if (type == "automation") raw ??= """{"paused":false}""";
-        return raw is null ? null : JsonDocument.Parse(raw).RootElement.Clone();
+        return raw is null ? null : Json.ParseElement(raw);
     }
 
     private async Task ApplyAsync(NpgsqlConnection conn, NpgsqlTransaction tx, string target, JsonElement? after, Principal p, Guid changeId, CancellationToken ct)
@@ -452,7 +463,7 @@ public sealed partial class PolicyStore(Db db, Audit audit, BoardService board, 
         await using (cmd) await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    private static async Task AuditTxAsync(NpgsqlConnection conn, NpgsqlTransaction tx, Guid actor, string evt, string subject, object detail, CancellationToken ct)
+    private static async Task AuditTxAsync(NpgsqlConnection conn, NpgsqlTransaction tx, Guid actor, string evt, string? subject, object detail, CancellationToken ct)
     {
         await using var au = new NpgsqlCommand("insert into audit_log (actor_id, event, subject, detail) values (@a, @e, @s, @d)", conn, tx)
             .With("a", actor).With("e", evt).With("s", subject).WithJson("d", detail);

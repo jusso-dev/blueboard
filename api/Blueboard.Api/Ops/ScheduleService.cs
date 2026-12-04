@@ -641,7 +641,7 @@ public sealed class ScheduleService(
         var expr = r.GetString(4);
         return new ScheduleRow(
             r.GetGuid(0), r.GetString(1), r.Get<string>("description"), r.GetString(3), expr, CronSchedule.Describe(expr, r.GetString(5)),
-            r.GetString(5), r.GetString(6), JsonDocument.Parse(r.GetString(7)).RootElement.Clone(),
+            r.GetString(5), r.GetString(6), Json.ParseElement(r.GetString(7)),
             r.GetBoolean(8), r.Get<DateTimeOffset?>("next_run_at"), r.Get<DateTimeOffset?>("last_run_at"),
             r.Get<string>("last_status"), r.Get<string>("last_error"), r.Get<Guid?>("last_message_id"),
             r.Get<string>("handle"), r.GetFieldValue<DateTimeOffset>(15), r.GetFieldValue<DateTimeOffset>(16));

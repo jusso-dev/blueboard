@@ -208,143 +208,110 @@ public sealed partial class PlaybooksApi(
     {
         var runs = new List<(DateTimeOffset StartedAt, bool NeedsInput, bool Completed, object Row)>();
 
-        // 1. Incident-attached playbooks
-        await using (var cmd = db.Command("""
-            select ip.incident_id, i.graph_id, i.display_name, i.severity, i.status, ip.playbook_id, ip.attached_at, ip.root_message_id,
-                   (select count(*)::int from messages m where m.incident_id = ip.incident_id and m.type = 'question' and m.payload ? 'checklist' and m.claim_state = 'done') as done_steps,
-                   (select count(*)::int from messages m where m.incident_id = ip.incident_id and m.type = 'question' and m.payload ? 'checklist' and m.claim_state = 'open') as open_steps,
-                   (select count(*)::int from actions a where a.incident_id = ip.incident_id and a.status = 'pending_approval') as pending_approvals,
-                   coalesce((select sum(cost_usd)::double precision from agent_usage u where u.incident_id = ip.incident_id), 0) as cost_usd
-            from incident_playbooks ip
-            join incidents i on i.id = ip.incident_id
-            order by ip.attached_at desc limit 60
-            """))
-        await using (var r = await cmd.ExecuteReaderAsync(ct))
+        void AddRun(Guid id, string kind, string pbId, string targetTitle, string? severity, string href, string channel,
+            int done, int open, int pending, bool forceCompleted, double? costUsd, DateTimeOffset started)
         {
-            while (await r.ReadAsync(ct))
+            var pb = playbooks.Get(pbId);
+            var total = pb?.Steps.Count ?? 0;
+            var completed = forceCompleted || (total > 0 && done >= total);
+            var needsInput = !completed && (pending > 0 || open > 0);
+            runs.Add((started, needsInput, completed, new
             {
-                var incId = r.GetGuid(0);
-                var graphId = r.GetString(1);
-                var pbId = r.GetString(5);
-                var pb = playbooks.Get(pbId);
-                var total = pb?.Steps.Count ?? 0;
-                var done = r.GetInt32(8);
-                var open = r.GetInt32(9);
-                var pending = r.GetInt32(10);
-                var started = r.GetFieldValue<DateTimeOffset>(6);
-                var completed = (total > 0 && done >= total) || r.GetString(4) == "resolved";
-                var needsInput = !completed && (pending > 0 || open > 0);
-                runs.Add((started, needsInput, completed, new
-                {
-                    id = incId.ToString(),
-                    kind = "incident",
-                    playbook_id = pbId,
-                    playbook_title = pb?.Title ?? pbId,
-                    target_title = $"INC {graphId} · {r.GetString(2)}",
-                    severity = r.GetString(3),
-                    href = $"/incidents/{incId}",
-                    channel = "incidents",
-                    done_steps = done,
-                    total_steps = total,
-                    open_steps = open,
-                    pending_approvals = pending,
-                    needs_input = needsInput,
-                    status = completed ? "completed" : needsInput ? "needs_input" : "in_progress",
-                    cost_usd = Math.Round(r.GetDouble(11), 4),
-                    started_at = started,
-                }));
-            }
+                id = id.ToString(), kind, playbook_id = pbId, playbook_title = pb?.Title ?? pbId,
+                target_title = targetTitle, severity, href, channel,
+                done_steps = done, total_steps = total, open_steps = open, pending_approvals = pending,
+                needs_input = needsInput, status = completed ? "completed" : needsInput ? "needs_input" : "in_progress",
+                cost_usd = costUsd, started_at = started,
+            }));
         }
 
-        // 2. Threat intel playbook runs (#intel)
+        // 1. Incident-attached playbooks (grouped CTEs instead of 4 correlated subqueries per row)
         await using (var cmd = db.Command("""
-            select tr.id, tr.playbook_id, f.title, f.severity, tr.started_at, tr.root_message_id,
-                   (select count(*)::int from messages m where m.payload #>> '{checklist,run}' = tr.id::text and m.claim_state = 'done') as done_steps,
-                   (select count(*)::int from messages m where m.payload #>> '{checklist,run}' = tr.id::text and m.claim_state = 'open') as open_steps
-            from ti_playbook_runs tr
-            join ti_findings f on f.id = tr.ti_finding_id
-            order by tr.started_at desc limit 40
+            with recent as (
+              select ip.incident_id, i.graph_id, i.display_name, i.severity, i.status, ip.playbook_id, ip.attached_at
+              from incident_playbooks ip join incidents i on i.id = ip.incident_id
+              order by ip.attached_at desc limit 60
+            ),
+            step_agg as (
+              select m.incident_id,
+                     count(*) filter (where m.claim_state = 'done')::int as done_steps,
+                     count(*) filter (where m.claim_state = 'open')::int as open_steps
+              from messages m where m.incident_id in (select incident_id from recent) and m.type = 'question' and m.payload ? 'checklist'
+              group by m.incident_id
+            ),
+            act_agg as (
+              select incident_id, count(*)::int as pending
+              from actions where incident_id in (select incident_id from recent) and status = 'pending_approval'
+              group by incident_id
+            ),
+            cost_agg as (
+              select incident_id, sum(cost_usd)::double precision as cost
+              from agent_usage where incident_id in (select incident_id from recent)
+              group by incident_id
+            )
+            select r.incident_id, r.graph_id, r.display_name, r.severity, r.status, r.playbook_id, r.attached_at,
+                   coalesce(s.done_steps, 0), coalesce(s.open_steps, 0), coalesce(a.pending, 0), coalesce(c.cost, 0)
+            from recent r
+            left join step_agg s on s.incident_id = r.incident_id
+            left join act_agg a on a.incident_id = r.incident_id
+            left join cost_agg c on c.incident_id = r.incident_id
             """))
         await using (var r = await cmd.ExecuteReaderAsync(ct))
-        {
             while (await r.ReadAsync(ct))
-            {
-                var id = r.GetGuid(0);
-                var pbId = r.GetString(1);
-                var pb = playbooks.Get(pbId);
-                var total = pb?.Steps.Count ?? 0;
-                var done = r.GetInt32(6);
-                var open = r.GetInt32(7);
-                var started = r.GetFieldValue<DateTimeOffset>(4);
-                var root = r.Get<Guid?>("root_message_id");
-                var completed = total > 0 && done >= total;
-                var needsInput = !completed && open > 0;
-                runs.Add((started, needsInput, completed, new
-                {
-                    id = id.ToString(),
-                    kind = "intel",
-                    playbook_id = pbId,
-                    playbook_title = pb?.Title ?? pbId,
-                    target_title = r.GetString(2),
-                    severity = r.GetString(3),
-                    href = $"/channels/intel{(root is { } rm ? $"#m-{rm}" : "")}",
-                    channel = "intel",
-                    done_steps = done,
-                    total_steps = total,
-                    open_steps = open,
-                    pending_approvals = 0,
-                    needs_input = needsInput,
-                    status = completed ? "completed" : needsInput ? "needs_input" : "in_progress",
-                    cost_usd = (double?)null,
-                    started_at = started,
-                }));
-            }
-        }
+                AddRun(r.GetGuid(0), "incident", r.GetString(5), $"INC {r.GetString(1)} · {r.GetString(2)}", r.GetString(3),
+                    $"/incidents/{r.GetGuid(0)}", "incidents", r.GetInt32(7), r.GetInt32(8), r.GetInt32(9),
+                    r.GetString(4) == "resolved", Math.Round(r.GetDouble(10), 4), r.GetFieldValue<DateTimeOffset>(6));
 
-        // 3. Scheduled / general playbook runs
+        // 2. Threat intel playbook runs (#intel) — single pass over checklist messages instead of 80 correlated scans
         await using (var cmd = db.Command("""
-            select pr.id, pr.playbook_id, pr.title, pr.channel, pr.started_at, pr.root_message_id, pr.schedule_id,
-                   (select count(*)::int from messages m where m.payload #>> '{checklist,general_run}' = pr.id::text and m.claim_state = 'done') as done_steps,
-                   (select count(*)::int from messages m where m.payload #>> '{checklist,general_run}' = pr.id::text and m.claim_state = 'open') as open_steps
-            from playbook_runs pr
-            order by pr.started_at desc limit 40
+            with recent as (
+              select tr.id, tr.playbook_id, f.title, f.severity, tr.started_at, tr.root_message_id
+              from ti_playbook_runs tr join ti_findings f on f.id = tr.ti_finding_id
+              order by tr.started_at desc limit 40
+            ),
+            step_agg as (
+              select m.payload #>> '{checklist,run}' as run_key,
+                     count(*) filter (where m.claim_state = 'done')::int as done_steps,
+                     count(*) filter (where m.claim_state = 'open')::int as open_steps
+              from messages m where m.incident_id is null and m.type = 'question' and m.payload #>> '{checklist,run}' in (select id::text from recent)
+              group by 1
+            )
+            select r.id, r.playbook_id, r.title, r.severity, r.started_at, r.root_message_id,
+                   coalesce(s.done_steps, 0), coalesce(s.open_steps, 0)
+            from recent r left join step_agg s on s.run_key = r.id::text
             """))
         await using (var r = await cmd.ExecuteReaderAsync(ct))
-        {
+            while (await r.ReadAsync(ct))
+                AddRun(r.GetGuid(0), "intel", r.GetString(1), r.GetString(2), r.GetString(3),
+                    $"/channels/intel{(r.Get<Guid?>("root_message_id") is { } rm ? $"#m-{rm}" : "")}", "intel",
+                    r.GetInt32(6), r.GetInt32(7), 0, false, null, r.GetFieldValue<DateTimeOffset>(4));
+
+        // 3. Scheduled / general playbook runs — single pass over checklist messages
+        await using (var cmd = db.Command("""
+            with recent as (
+              select id, playbook_id, title, channel, started_at, root_message_id, schedule_id
+              from playbook_runs order by started_at desc limit 40
+            ),
+            step_agg as (
+              select m.payload #>> '{checklist,general_run}' as run_key,
+                     count(*) filter (where m.claim_state = 'done')::int as done_steps,
+                     count(*) filter (where m.claim_state = 'open')::int as open_steps
+              from messages m where m.incident_id is null and m.type = 'question' and m.payload #>> '{checklist,general_run}' in (select id::text from recent)
+              group by 1
+            )
+            select r.id, r.playbook_id, r.title, r.channel, r.started_at, r.root_message_id, r.schedule_id,
+                   coalesce(s.done_steps, 0), coalesce(s.open_steps, 0)
+            from recent r left join step_agg s on s.run_key = r.id::text
+            """))
+        await using (var r = await cmd.ExecuteReaderAsync(ct))
             while (await r.ReadAsync(ct))
             {
-                var id = r.GetGuid(0);
-                var pbId = r.GetString(1);
-                var pb = playbooks.Get(pbId);
-                var total = pb?.Steps.Count ?? 0;
-                var done = r.GetInt32(7);
-                var open = r.GetInt32(8);
-                var started = r.GetFieldValue<DateTimeOffset>(4);
                 var ch = r.GetString(3);
-                var root = r.Get<Guid?>("root_message_id");
-                var completed = total > 0 && done >= total;
-                var needsInput = !completed && open > 0;
-                runs.Add((started, needsInput, completed, new
-                {
-                    id = id.ToString(),
-                    kind = r.Get<Guid?>("schedule_id") is not null ? "scheduled" : "general",
-                    playbook_id = pbId,
-                    playbook_title = pb?.Title ?? pbId,
-                    target_title = r.GetString(2),
-                    severity = (string?)null,
-                    href = $"/channels/{Uri.EscapeDataString(ch)}{(root is { } rm ? $"#m-{rm}" : "")}",
-                    channel = ch,
-                    done_steps = done,
-                    total_steps = total,
-                    open_steps = open,
-                    pending_approvals = 0,
-                    needs_input = needsInput,
-                    status = completed ? "completed" : needsInput ? "needs_input" : "in_progress",
-                    cost_usd = (double?)null,
-                    started_at = started,
-                }));
+                AddRun(r.GetGuid(0), r.Get<Guid?>("schedule_id") is not null ? "scheduled" : "general",
+                    r.GetString(1), r.GetString(2), null,
+                    $"/channels/{Uri.EscapeDataString(ch)}{(r.Get<Guid?>("root_message_id") is { } rm ? $"#m-{rm}" : "")}", ch,
+                    r.GetInt32(7), r.GetInt32(8), 0, false, null, r.GetFieldValue<DateTimeOffset>(4));
             }
-        }
 
         var ordered = runs.OrderByDescending(x => x.NeedsInput).ThenByDescending(x => x.StartedAt);
         var filtered = filter switch

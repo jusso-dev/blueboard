@@ -397,7 +397,8 @@ public static class PolicyEngine
     private static string PausedNote(AutomationPause p) =>
         $"automation is paused{(p.By is null ? "" : $" by @{p.By}")}, so this waits for a person{(p.Reason is { Length: > 0 } r ? $" ({r})" : "")}";
 
-    private static HashSet<string> Lower(IEnumerable<string> xs) => xs.Select(x => x.ToLowerInvariant().TrimEnd('.')).ToHashSet();
+    private static string Norm(string s) => s.Trim().ToLowerInvariant().TrimEnd('.');
+    private static HashSet<string> Lower(IEnumerable<string> xs) => xs.Select(Norm).ToHashSet();
 
     /// <summary>
     /// A value matches when it, or the host it names, equals a protected entry or is a subdomain of one. URLs are
@@ -460,30 +461,27 @@ public static class PolicyEngine
         foreach (var (target, names) in facts?.DeviceAliases ?? new Dictionary<string, string[]>()) Link(devices, [target, .. names]);
         static void Link(Dictionary<string, HashSet<string>> map, IEnumerable<string?> names)
         {
-            var all = names.OfType<string>().Where(n => n.Length > 0).Select(n => n.ToLowerInvariant()).ToList();
-            foreach (var n in all)
-            {
-                if (!map.TryGetValue(n, out var set)) map[n] = set = [];
-                set.UnionWith(all);
-            }
+            var merged = names.OfType<string>().Select(Norm).Where(n => n.Length > 0).ToHashSet();
+            if (merged.Count == 0) return;
+            // Transitive union: if any name already belongs to an alias class (e.g., two evidence records
+            // sharing one Entra OID with different UPNs), merge the entire equivalence class.
+            foreach (var n in merged.ToList())
+                if (map.TryGetValue(n, out var existing)) merged.UnionWith(existing);
+            foreach (var n in merged) map[n] = merged;
         }
         // Outside identities merge with every group a name already belongs to, so links chain
         // (Okta id ↔ email = UPN ↔ Entra oid) and every member sees the whole group.
         static HashSet<string> Merged(Dictionary<string, HashSet<string>> map, IEnumerable<string?> names)
         {
-            var merged = names.OfType<string>().Where(n => n.Length > 0).Select(n => n.ToLowerInvariant()).ToHashSet();
+            var merged = names.OfType<string>().Select(Norm).Where(n => n.Length > 0).ToHashSet();
             foreach (var n in merged.ToList()) if (map.TryGetValue(n, out var existing)) merged.UnionWith(existing);
             return merged;
         }
         if (e is not null)
         {
             foreach (var d in e.Devices)
-            {
-                // Linking unions alias sets, so an MDE id the resolver tied to an Intune id picks up the evidence's names too.
-                var known = new[] { d.MdeDeviceId, d.Name }.OfType<string>().SelectMany(n => devices.TryGetValue(n.ToLowerInvariant(), out var s) ? s : []).ToList();
-                Link(devices, [d.MdeDeviceId, d.Name, d.Name?.Split('.')[0], .. known]);
-            }
-            foreach (var u in e.Users) Link(users, [u.AadUserId, u.Upn]);
+                Link(devices, [d.MdeDeviceId, d.Name, d.Name?.Split('.')[0]]);
+            foreach (var u in e.Users) Link(users, [u.AadUserId, u.Upn, .. u.Aliases ?? []]);
             foreach (var a in e.CloudApps) Link(apps, [a.ObjectId, a.AppId, a.DisplayName]);
         }
         // Distinct Entra people the board knows of: each evidence user (object id ↔ UPN), and "protected" as one class
@@ -493,12 +491,12 @@ public static class PolicyEngine
         // recorded as a conflict and not merged. Joining protected names to each other is harmless (protected either way).
         const int Protected = 0;
         var protectedNames = (policy?.ProtectedUsers ?? []).Concat(policy?.ResolvedProtectedUsers.Keys ?? []).Concat(policy?.ResolvedProtectedUsers.Values ?? [])
-            .Select(n => n.Trim().ToLowerInvariant().TrimEnd('.')).ToHashSet();
+            .Select(Norm).ToHashSet();
         var anchors = new Dictionary<string, int>();
         foreach (var n in protectedNames) anchors[n] = Protected;
         foreach (var u in e?.Users ?? [])
         {
-            var names = new[] { u.AadUserId, u.Upn }.OfType<string>().Where(n => n.Length > 0).Select(n => n.ToLowerInvariant()).ToList();
+            var names = new[] { u.AadUserId, u.Upn }.Concat(u.Aliases ?? []).OfType<string>().Select(Norm).Where(n => n.Length > 0).ToList();
             var id = names.Any(protectedNames.Contains) ? Protected
                 : names.Select(n => anchors.TryGetValue(n, out var a) ? a : -1).FirstOrDefault(a => a >= 0, anchors.Values.DefaultIfEmpty(0).Max() + 1);
             foreach (var n in names) anchors[n] = id;
@@ -514,7 +512,7 @@ public static class PolicyEngine
                 conflicts.Add(new LinkConflict(link[0],
                     touched.Select(g => g.Key == Protected ? "a protected user" : g.OrderByDescending(n => n.Contains('@')).ThenBy(n => n, StringComparer.Ordinal).First())
                         .Order(StringComparer.Ordinal).ToList(),
-                    link.Where(n => n.Length > 0).Select(n => n.ToLowerInvariant()).ToHashSet()));
+                    link.Select(Norm).Where(n => n.Length > 0).ToHashSet()));
                 continue;
             }
             foreach (var n in merged) users[n] = merged;
@@ -526,6 +524,9 @@ public static class PolicyEngine
     internal static IReadOnlyCollection<string> UserAliases(string target, IncidentContext? incident, Policy? policy = null) =>
         NamesFor(Aliases(incident is null ? null : Entities.Extract(incident.Data), incident?.IdentityLinks, null, policy).Users, target).ToHashSet();
 
-    private static IEnumerable<string> NamesFor(Dictionary<string, HashSet<string>> map, string t) =>
-        map.TryGetValue(t.ToLowerInvariant(), out var names) ? names : [t.ToLowerInvariant()];
+    private static IEnumerable<string> NamesFor(Dictionary<string, HashSet<string>> map, string t)
+    {
+        var key = Norm(t);
+        return map.TryGetValue(key, out var names) ? names : [key];
+    }
 }
