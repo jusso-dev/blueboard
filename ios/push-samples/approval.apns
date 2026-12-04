@@ -1,0 +1,13 @@
+{
+  "Simulator Target Bundle": "dev.jusso.blueboard",
+  "aps": {
+    "alert": { "title": "Approval needed", "body": "Action: Isolate device (MDE)\nTarget: ws-042\nRequested by: @enrichment-agent" },
+    "sound": "default",
+    "thread-id": "incident-1001",
+    "category": "BB_APPROVAL",
+    "interruption-level": "time-sensitive",
+    "relevance-score": 1.0,
+    "mutable-content": 1
+  },
+  "bb": { "event": "action.pending_approval", "action_id": "REPLACE-WITH-ACTION-ID", "message_id": null, "thread_root_id": null, "channel": null, "incident_graph_id": "1001", "test": false }
+}

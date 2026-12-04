@@ -32,10 +32,11 @@ public sealed record MessageNotice(
     string Event, Guid MessageId, string Channel, Author Author, string Type, string? Summary,
     string? IncidentGraphId, string? IncidentTitle, string? IncidentSeverity,
     string? Classification, double? Confidence, NoticeAction? Action,
-    IReadOnlyList<NotificationRecipient> Recipients, string? Url, bool Test = false);
+    IReadOnlyList<NotificationRecipient> Recipients, string? Url, bool Test = false, Guid? ThreadRootId = null);
 
 /// <summary>
-/// Tells people outside the board when something needs them, through Teams, email, a signed webhook and ntfy. Runs from a
+/// Tells people outside the board when something needs them, through Teams, email, a signed webhook, ntfy and the iOS
+/// app (APNs, per person: Ops/Apns.cs). Runs from a
 /// timer. Approver notices (an action waits, a reminder, expired, interrupted, failed) and message notices (an agent
 /// mentions or asks someone, replies in their thread, posts a verdict or finding; a new incident; an action's result)
 /// are each claimed by inserting a row in `notifications` before sending, so each goes out once across every instance.
@@ -44,7 +45,7 @@ public sealed record MessageNotice(
 /// notices carry at most a one-line summary, and only when include_summary allows. A failing sink is logged and
 /// audited, never blocking.
 /// </summary>
-public sealed partial class Notifier(HttpClient http, Db db, Audit audit, MsClient ms, Settings settings, ILogger<Notifier>? log = null)
+public sealed partial class Notifier(HttpClient http, Db db, Audit audit, MsClient ms, Settings settings, ILogger<Notifier>? log = null, ApnsClient? apns = null)
 {
     private readonly ILogger _log = log ?? NullLogger<Notifier>.Instance;
     private const int MaxReminders = 8;
@@ -72,6 +73,7 @@ public sealed partial class Notifier(HttpClient http, Db db, Audit audit, MsClie
         if (settings.NotifyNtfyUrl is { } ntfy)
             list.Add(new("ntfy", true, NtfyProblem(ntfy)
                 ?? (settings.NotifyNtfyToken is not { } t || NtfyToken().IsMatch(t) ? null :"NOTIFY_NTFY_TOKEN must be an ntfy access token (tk_…)")));
+        if (Apns.Configured(settings)) list.Add(new("apns", true, Apns.Problem(settings)));
         return list;
     }
 
@@ -391,7 +393,8 @@ public sealed partial class Notifier(HttpClient http, Db db, Audit audit, MsClie
             : null;
         return new MessageNotice(evt, row.Facts.Id, row.Channel, new Author(row.Facts.AuthorHandle, row.AuthorName, row.Facts.AuthorKind), row.Facts.Type,
             includeSummary ? NotificationRules.Summary(row.Body) : null, row.IncidentGraphId, row.IncidentTitle, row.Facts.IncidentSeverity,
-            row.Facts.Classification, row.Confidence, action, to.Select(p => p.Recipient).ToList(), MessageLink(row.Channel, row.Facts.ParentId ?? row.Facts.Id));
+            row.Facts.Classification, row.Confidence, action, to.Select(p => p.Recipient).ToList(), MessageLink(row.Channel, row.Facts.ParentId ?? row.Facts.Id),
+            ThreadRootId: row.Facts.ParentId ?? row.Facts.Id);
     }
 
     /// <summary>The Approvals page scrolled to this action. Only an https base (or http on localhost) from settings.</summary>
@@ -440,12 +443,13 @@ public sealed partial class Notifier(HttpClient http, Db db, Audit audit, MsClie
 
     // ── sinks ────────────────────────────────────────────────────────────────────────────────────
     /// <summary>One notice in each sink's format.</summary>
-    internal sealed record Rendered(object Card, object Payload, string Subject, string Html, NtfyNotice Ntfy);
+    internal sealed record Rendered(object Card, object Payload, string Subject, string Html, NtfyNotice Ntfy, ApnsNotice Apns);
 
-    internal static Rendered Render(Notice n) => new(TeamsCard(n), WebhookPayload(n), Subject(n), MailHtml(n), Ntfy(n));
-    internal static Rendered Render(MessageNotice n) => new(TeamsCard(n), WebhookPayload(n), Subject(n), MailHtml(n), Ntfy(n));
+    internal static Rendered Render(Notice n) => new(TeamsCard(n), WebhookPayload(n), Subject(n), MailHtml(n), Ntfy(n), ApnsFor(n));
+    internal static Rendered Render(MessageNotice n) => new(TeamsCard(n), WebhookPayload(n), Subject(n), MailHtml(n), Ntfy(n), ApnsFor(n));
 
-    private async Task SendAsync(string sink, Rendered n, CancellationToken ct)
+    /// <summary>Sends one notice to one sink. Returns what happened, for the test buttons ("sent", or the APNs device count).</summary>
+    private async Task<string> SendAsync(string sink, Rendered n, CancellationToken ct)
     {
         switch (sink)
         {
@@ -474,7 +478,10 @@ public sealed partial class Notifier(HttpClient http, Db db, Audit audit, MsClie
                 var url = new Uri(settings.NotifyNtfyUrl!);
                 await SendRawAsync(new Uri(url.GetLeftPart(UriPartial.Authority) + "/"), NtfyJson(n.Ntfy, url.AbsolutePath.Trim('/')), null, settings.NotifyNtfyToken, ct);
                 break;
+            case "apns":
+                return await PushAsync(n.Apns, ct);
         }
+        return "sent";
     }
 
     private async Task PostAsync(string url, string body, string? signature, CancellationToken ct)
@@ -727,14 +734,14 @@ public sealed partial class Notifier(HttpClient http, Db db, Audit audit, MsClie
         return new(OneLine(Headline(n), NtfyTitleMax), NtfyMessage(Rows(n)), priority, tags, n.Url);
     }
 
-    /// <summary>"Key: value" per line, each value one plain line, at most <see cref="NtfyMessageMax"/> characters in all.</summary>
-    internal static string NtfyMessage(IEnumerable<(string Key, string Value)> rows)
+    /// <summary>"Key: value" per line, each value one plain line, at most <paramref name="max"/> characters in all.</summary>
+    internal static string NtfyMessage(IEnumerable<(string Key, string Value)> rows, int max = NtfyMessageMax)
     {
         var sb = new StringBuilder();
         foreach (var (k, v) in rows)
         {
             var line = $"{OneLine(k, 40)}: {OneLine(v)}";
-            var room = NtfyMessageMax - sb.Length - (sb.Length > 0 ? 1 : 0);
+            var room = max - sb.Length - (sb.Length > 0 ? 1 : 0);
             if (room < 2) break;
             if (sb.Length > 0) sb.Append('\n');
             if (line.Length <= room) { sb.Append(line); continue; }
@@ -764,13 +771,17 @@ public sealed partial class Notifier(HttpClient http, Db db, Audit audit, MsClie
     // ── test button (setup page) ─────────────────────────────────────────────────────────────────
     public sealed record TestResult(string Sink, bool Ok, string Detail);
 
-    /// <summary>Sends a sample notice to every configured sink and reports each result (setup page). Audited.</summary>
+    /// <summary>
+    /// Sends a sample notice to every configured sink and reports each result (setup page). The notice is for nobody in
+    /// particular, except on APNs, which pushes to the caller's own devices. Audited.
+    /// </summary>
     public async Task<IReadOnlyList<TestResult>> SendTestAsync(Principal p, CancellationToken ct = default)
     {
         p.Require(Roles.Admin);
         var notice = new Notice("test", null, "Test notification", "No action: this checks the notification path", p.Handle,
             null, null, null, 0, Base() is { } b ? $"{b}/approvals" : null, "test");
-        var results = await SendToAsync(Sinks(), Render(notice), ct);
+        var rendered = Render(notice);
+        var results = await SendToAsync(Sinks(), rendered with { Apns = rendered.Apns with { Recipients = [p.Handle] } }, ct);
         await audit.WriteAsync(p.Id, "notify.test", null, new { results = results.Select(r => new { r.Sink, r.Ok }) }, ct);
         return results;
     }
@@ -783,8 +794,7 @@ public sealed partial class Notifier(HttpClient http, Db db, Audit audit, MsClie
             if (s.Problem is not null) { results.Add(new(s.Sink, false, s.Problem)); continue; }
             try
             {
-                await SendAsync(s.Sink, n, ct);
-                results.Add(new(s.Sink, true, "sent"));
+                results.Add(new(s.Sink, true, await SendAsync(s.Sink, n, ct)));
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {

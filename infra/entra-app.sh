@@ -73,6 +73,15 @@ if [[ -n "${WEB_HOSTNAME:-}" ]]; then
     web: {redirectUris: [], homePageUrl: "https://\($h)", implicitGrantSettings: {enableIdTokenIssuance: false, enableAccessTokenIssuance: false}}}')"
 fi
 
+# The iOS app (ios/) signs in on this same registration as a public client (auth code + PKCE in the system browser
+# sheet), so its tokens carry this app id as azp, which the API requires. IOS_BUNDLE_ID=dev.jusso.blueboard by default.
+ios_bundle="${IOS_BUNDLE_ID:-dev.jusso.blueboard}"
+if [[ "${IOS_APP:-1}" == "1" ]]; then
+  log "mobile redirect URI msauth.$ios_bundle://auth"
+  pc_uris="$(az ad app show --id "$app_id" --query 'publicClient.redirectUris' -o json)"
+  graph_patch "$(jq -n --arg b "$ios_bundle" --argjson have "${pc_uris:-[]}" '{publicClient: {redirectUris: (($have // []) + ["msauth.\($b)://auth"] | unique)}, isFallbackPublicClient: false}')"
+fi
+
 sp_id="$(az ad sp list --filter "appId eq '$app_id'" --query '[0].id' -o tsv)"
 if [[ -z "$sp_id" ]]; then
   log "creating enterprise application"

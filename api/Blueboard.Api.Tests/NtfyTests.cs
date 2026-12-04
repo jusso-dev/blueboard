@@ -249,7 +249,7 @@ public class NtfyTests
         var off = NotificationRules.Effective(NotificationRules.BuiltIn, NotificationRules.ValidatePatch(JsonDocument.Parse("""{"sinks":{"ntfy":false}}""").RootElement));
         Assert.False(NotificationRules.SinkOn(off, "ntfy"));
         Assert.True(off.Sinks.Webhook);
-        Assert.Equal(["webhook", "teams", "mail", "ntfy"], JsonNode.Parse(Json.Serialize(NotificationRules.BuiltIn))!["sinks"]!.AsObject().Select(kv => kv.Key));
+        Assert.Equal(["webhook", "teams", "mail", "ntfy", "apns"], JsonNode.Parse(Json.Serialize(NotificationRules.BuiltIn))!["sinks"]!.AsObject().Select(kv => kv.Key));
     }
 
     [Fact]

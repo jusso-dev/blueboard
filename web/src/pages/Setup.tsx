@@ -180,7 +180,7 @@ export default function SetupPage() {
               <ErrorLine>{testErr}</ErrorLine>
             </div>
           )}
-          {test && test.length === 0 && <p className="mt-2 text-xs text-warning">Nobody is notified outside the board: no webhook, Teams or email sink is configured.</p>}
+          {test && test.length === 0 && <p className="mt-2 text-xs text-warning">Nobody is notified outside the board: no webhook, Teams, email, ntfy or iOS push sink is configured.</p>}
           {test && test.length > 0 && (
             <ul className="mt-2 space-y-0.5 text-xs">
               {test.map((t) => (

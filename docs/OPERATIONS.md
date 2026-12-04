@@ -79,7 +79,7 @@ Automatic inactivity disable records its reason and `principal.disabled` audit e
 
 ## Notifications
 
-The board tells people outside it when something needs them, through a signed webhook, a Teams channel, email and [ntfy](#ntfy-phone-push) phone pushes:
+The board tells people outside it when something needs them, through a signed webhook, a Teams channel, email, [ntfy](#ntfy-phone-push) phone pushes and the [iOS app](#ios-push-apns):
 
 - **Approvals** (`approvals`): an action needs approval (within about 30 seconds), a reminder every `NOTIFY_REMIND_MINUTES` (default 15, up to eight times) while it's pending, a second approval is needed, or a request expired, was interrupted (outcome unknown) or failed. Deciding the action stops the reminders. Each links to `https://<web>/approvals#<action-id>`.
 - **An agent needs something or found something**, from board messages:
@@ -117,14 +117,14 @@ Notifications are one-way. Nobody can approve from Teams or email: approval stay
   "mentions_from_people": false,
   "include_summary": true,
   "quiet_hours": { "enabled": false, "start": "22:00", "end": "07:00", "time_zone": "Australia/Sydney", "except_high_severity": true },
-  "sinks": { "webhook": true, "teams": true, "mail": true, "ntfy": true }
+  "sinks": { "webhook": true, "teams": true, "mail": true, "ntfy": true, "apns": true }
 }
 ```
 
 - The **board defaults** (built in as above, changed by an admin) apply to everyone. A person's own settings store only what they changed and win field by field; clearing a field puts it back to the board default.
 - `verdict_classifications` uses the verdict payload's values: `truePositive`, `falsePositive`, `informationalExpectedActivity`, `unknown`. The default notifies for `truePositive` (malicious) and `unknown` (undetermined, likely suspicious), not for the benign two.
 - `min_incident_severity` is `informational`, `low`, `medium` or `high` (Defender's incident severities).
-- `sinks` turns a delivery path off for you. A sink the deployment hasn't set up can't be turned on. A settings document stored before `ntfy` existed reads it as the default (on).
+- `sinks` turns a delivery path off for you. A sink the deployment hasn't set up can't be turned on. A settings document stored before `ntfy` or `apns` existed reads them as the default (on).
 - **Quiet hours** (`HH:mm` in an IANA time zone; `22:00`–`07:00` spans midnight): notices are **held, not dropped**, and sent when the window ends, one per event. With `except_high_severity`, anything about a high or critical severity incident goes straight away. An approval notice is held only when every approver who wants it is in quiet hours; when the window ends only the latest one for each request is sent, and not at all if it was decided meanwhile.
 - Validation is strict: an unknown key, a time that isn't `HH:mm`, an unknown time zone, severity or classification is refused with 400 and the field named. Changes are audited as `notify.settings_changed` with the fields changed (not their values).
 
@@ -162,6 +162,7 @@ Approval notices never carry the justification, because it is untrusted agent te
 | `NOTIFY_TEAMS_WEBHOOK_URL` | Teams incoming webhook or Workflows URL ("Post to a channel when a webhook request is received"). Receives an Adaptive Card |
 | `NOTIFY_WEBHOOK_URL`, `NOTIFY_WEBHOOK_SECRET` | Generic HTTPS webhook (paging tools, SOAR) and its HMAC key, at least 32 characters |
 | `NOTIFY_NTFY_URL`, `NOTIFY_NTFY_TOKEN` | ntfy server plus topic, and an optional access token. See [ntfy (phone push)](#ntfy-phone-push) |
+| `APNS_TEAM_ID`, `APNS_KEY_ID`, `APNS_BUNDLE_ID`, `APNS_AUTH_KEY` | Push to the iOS app through Apple. See [iOS push (APNs)](#ios-push-apns) |
 | `NOTIFY_ALLOWED_HOSTS` | Exact host names the Teams, webhook and ntfy URLs may use, comma separated. Anything else, plain `http`, a custom port or credentials in the URL is refused (the one exception is a single-label ntfy host, below) |
 | `NOTIFY_MAIL_FROM`, `NOTIFY_MAIL_TO` | Shared mailbox to send from, and the addresses it sends to (comma separated, for example the SOC distribution list) |
 | `NOTIFY_REMIND_MINUTES` | Reminder interval, default 15 |
@@ -243,6 +244,51 @@ Or with the CLI: `ntfy user add blueboard`, `ntfy access blueboard blueboard wri
 **iOS.** Apple doesn't let the ntfy app keep its own connection open in the background, so without help a self-hosted server's notices can take hours to show. Set `upstream-base-url: "https://ntfy.sh"` (and `base-url` to the URL the phone subscribes with): for every message your server sends ntfy.sh a poll request carrying only the message id and a hash of the topic URL, and ntfy.sh wakes the phone, which then fetches the message from your server. The title, message and topic never go to ntfy.sh. Android doesn't need it.
 
 **Test it:** Setup → **Send test notification**, or a sample from **Settings → Notifications** (sink **ntfy (phone push)**). `blueboard doctor` and the setup page list `ntfy` with its last delivery.
+
+### iOS push (APNs)
+
+The `apns` sink pushes to the blueboard iOS app through Apple Push Notification service. Unlike the other sinks it is **per person**: each notice goes only to the phones its recipients signed in on, so nobody else's approvals or mentions reach your lock screen.
+
+**Create the key** (once, by an Apple Developer account holder or admin): [Certificates, Identifiers & Profiles](https://developer.apple.com/account/resources/authkeys/list) → **Keys** → **+**, tick **Apple Push Notifications service (APNs)**, choose *Sandbox & Production*, and download the `.p8` file (Apple lets you download it only once). Note its **Key ID**, and your **Team ID** (top right of the developer portal, or Membership details). The app's App ID must have the Push Notifications capability.
+
+| Setting | Meaning |
+|---|---|
+| `APNS_TEAM_ID` | Apple Developer Team ID, 10 characters (A-Z, 0-9) |
+| `APNS_KEY_ID` | The auth key's Key ID, 10 characters |
+| `APNS_BUNDLE_ID` | The iOS app's bundle identifier, for example `com.contoso.blueboard`. Sent as `apns-topic`; the app must register with the same one |
+| `APNS_AUTH_KEY` | The `.p8` file's contents (PEM, `-----BEGIN PRIVATE KEY-----` …). A literal `\n` for each line break is accepted. **A secret**: a Key Vault reference in production, never logged or returned |
+| `APNS_AUTH_KEY_FILE` | Instead of `APNS_AUTH_KEY`: a path to the `.p8` file (a mounted secret) |
+
+Setting any of them turns the sink on; the setup page then names whichever one is wrong (never its value). The board signs an ES256 provider token with the key and reuses it for 50 minutes (Apple refuses tokens older than an hour and refreshes more often than every 20 minutes).
+
+**Devices.** The app registers its device token after sign-in with `POST /api/devices` `{token, environment, bundle_id, app_version, device_name}`, lists them with `GET /api/devices` (tokens shown by their last 6 characters only) and removes one on sign-out with `DELETE /api/devices/{token}`. People only (agents get 403); at most 10 devices per person, the least recently seen go first. A phone someone else signs in on moves to them. Registering and removing are audited (`push.device_registered`, `push.device_removed`) with the token's last 6 characters.
+
+**Sandbox or production is per device.** Debug builds (Xcode, `aps-environment = development`) register with `environment: "development"` and are pushed through `api.sandbox.push.apple.com`; TestFlight and App Store builds use `production` and `api.push.apple.com`. One key works for both. A token sent to the wrong environment comes back `BadDeviceToken`, so it's dropped.
+
+**Dead tokens.** When Apple answers 410, or 400 with `BadDeviceToken`, `DeviceTokenNotForTopic` or `Unregistered`, the device row is deleted (the app re-registers on its next launch). Other failures are logged with the token's last 6 characters. A notice counts as failed only when every device failed for another reason; a recipient with no registered devices isn't a failure.
+
+**What's sent:** an alert push (`apns-push-type: alert`, `apns-expiration` one day, `apns-priority` 10, or 5 for nothing urgent). Approval requests, reminders and second-approval notices for one action share `apns-collapse-id` = the action id, so the phone shows only the latest:
+
+```json
+{
+  "aps": {
+    "alert": { "title": "Approval needed", "body": "Action: Isolate device (MDE)\nTarget: ws-042\nRequested by: @enrichment-agent\n…" },
+    "sound": "default",
+    "thread-id": "incident-90210",
+    "category": "BB_APPROVAL",
+    "interruption-level": "time-sensitive",
+    "relevance-score": 1.0,
+    "mutable-content": 1
+  },
+  "bb": { "event": "action.pending_approval", "action_id": "6f1c…", "message_id": null, "thread_root_id": null, "channel": null, "incident_graph_id": "90210", "test": false }
+}
+```
+
+The title is the headline (at most 120 characters); the body is the ntfy message's rows without "For" (at most 400 characters), plain text, never the justification, and cut further if needed to keep the payload under 4 KB. `thread-id` groups by incident (`incident-<id>`), else `approvals` for action notices, else `channel-<name>`. `category` is `BB_APPROVAL` (approval needed, second approval, reminder), `BB_ACTION` (other action events), `BB_MESSAGE` (`question`, `mention`, `reply`), `BB_INCIDENT` (`verdict`, `finding`, `incident`, `action_result`) or `BB_TEST`. `interruption-level` is `time-sensitive` (breaks through Focus) for approvals and reminders, failed, interrupted or revert-failed actions, true positive verdicts, and findings or incidents of high or critical severity; otherwise `active`. Notification actions in the app open the board (behind Face ID) to decide: nobody can approve from the lock screen.
+
+**Network:** only Apple's two fixed hosts, over HTTP/2, through the same outbound guard as the other sinks (public addresses only, no redirects, a 10 second timeout); only the first 1 KB of an error body is read, for its `reason`.
+
+**Test it:** Setup → **Send test notification** pushes to *your own* registered devices, as does a sample from **Settings → Notifications** (sink **iOS app (push)**). The result says how many devices it reached, or `no iOS devices registered`.
 
 ### Verifying the webhook signature
 

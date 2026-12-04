@@ -82,6 +82,14 @@ public sealed record Settings
     /// </summary>
     public string[] NotifyAllowedHosts { get; init; } = [];
     public int NotifyRemindMinutes { get; init; } = 15;
+    // iOS push through APNs (Ops/Apns.cs): the provider token signing key and who it's for. The key is a secret: never
+    // logged or returned.
+    public string? ApnsTeamId { get; init; }
+    public string? ApnsKeyId { get; init; }
+    public string? ApnsBundleId { get; init; }
+    /// <summary>The APNs auth key (.p8 PEM contents), from APNS_AUTH_KEY or the file named by APNS_AUTH_KEY_FILE.</summary>
+    public string? ApnsAuthKey { get; init; }
+    public string? ApnsAuthKeyFile { get; init; }
 
     // Audit export to Microsoft Sentinel through the Logs Ingestion API (production profile).
     public string? AuditDceEndpoint { get; init; }
@@ -164,6 +172,11 @@ public sealed record Settings
             NotifyNtfyToken = Env("NOTIFY_NTFY_TOKEN"),
             NotifyAllowedHosts = List("NOTIFY_ALLOWED_HOSTS"),
             NotifyRemindMinutes = Math.Max(1, Int("NOTIFY_REMIND_MINUTES", 15)),
+            ApnsTeamId = Env("APNS_TEAM_ID"),
+            ApnsKeyId = Env("APNS_KEY_ID"),
+            ApnsBundleId = Env("APNS_BUNDLE_ID"),
+            ApnsAuthKey = Env("APNS_AUTH_KEY") ?? ReadSmallFile(Env("APNS_AUTH_KEY_FILE")),
+            ApnsAuthKeyFile = Env("APNS_AUTH_KEY_FILE"),
             AuditDceEndpoint = Env("AUDIT_DCE_ENDPOINT"),
             AuditDcrId = Env("AUDIT_DCR_ID"),
             AuditStream = Env("AUDIT_STREAM") ?? "Custom-BlueboardAudit_CL",
@@ -194,6 +207,13 @@ public sealed record Settings
         if (s.PurviewGuardMode is not ("off" or "audit" or "block"))
             throw new InvalidOperationException("PURVIEW_CONTENT_GUARD must be off, audit or block");
         return s;
+    }
+
+    /// <summary>A small secret file's contents, or null when it can't be read (the sink then reports the problem).</summary>
+    private static string? ReadSmallFile(string? path)
+    {
+        try { return path is not null && new FileInfo(path) is { Exists: true, Length: < 16_384 } ? File.ReadAllText(path) : null; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
     private static bool IsBase64(string s, out int bytes)

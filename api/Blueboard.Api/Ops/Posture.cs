@@ -115,7 +115,7 @@ public sealed class Posture(Db db, Settings settings, Policy policy)
                 auditConfigured ? "Export endpoint and rule are configured. Confirm recent rows arrive in BlueboardAudit_CL; configuration does not prove delivery." : "Audit export requires both a collection endpoint and a rule ID. The database owner could alter local audit rows.",
                 auditConfigured ? null : "Use the production profile; check AUDIT_DCE_ENDPOINT and AUDIT_DCR_ID.", "consumer", "TM-24"),
             new("notify", "Monitoring", "Approvers are notified outside the board",
-                s.NotifyTeamsWebhookUrl is not null || s.NotifyWebhookUrl is not null || s.NotifyMailFrom is not null || s.NotifyNtfyUrl is not null ? Met : NotMet, 5,
+                s.NotifyTeamsWebhookUrl is not null || s.NotifyWebhookUrl is not null || s.NotifyMailFrom is not null || s.NotifyNtfyUrl is not null || Apns.Configured(s) ? Met : NotMet, 5,
                 "A notification sink is configured when this control is met. Send a test from Setup and verify receipt.",
                 "Configure a sink (docs/OPERATIONS.md § Notifications).", "consumer", null),
 

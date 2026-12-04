@@ -73,6 +73,12 @@ public static class ServiceRegistration
         services.AddHttpClient<Notifier>()
             .ConfigurePrimaryHttpMessageHandler(() => origins.Mocked ? NoRedirects() : OutboundGuard.Handler(host => Notifier.MayBePrivate(settings, host)))
             .RemoveAllLoggers();
+        // APNs (iOS push): only Apple's two fixed hosts, over HTTP/2 (each request asks for 2.0 exactly), through the same
+        // guarded handler with no redirects and no request logging (the URL carries the device token).
+        services.AddHttpClient<ApnsClient>()
+            .ConfigurePrimaryHttpMessageHandler(() => origins.Mocked ? NoRedirects() : OutboundGuard.Handler())
+            .RemoveAllLoggers();
+        services.AddSingleton<PushDevices>();
         services.AddHttpClient<AuditExporter>().ConfigurePrimaryHttpMessageHandler(NoRedirects).RemoveAllLoggers();
         services.AddHttpClient<GifService>().ConfigurePrimaryHttpMessageHandler(NoRedirects).RemoveAllLoggers();
         services.AddSingleton<Retention>();

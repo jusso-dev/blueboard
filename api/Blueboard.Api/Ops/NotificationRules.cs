@@ -36,7 +36,7 @@ public sealed record Planned(string Event, string? Recipient, string Sink, IRead
 public static partial class NotificationRules
 {
     public static readonly string[] EventKeys = ["approvals", "mention", "question", "reply", "verdict", "finding", "incident", "action_result"];
-    public static readonly string[] SinkKeys = ["webhook", "teams", "mail", "ntfy"];
+    public static readonly string[] SinkKeys = ["webhook", "teams", "mail", "ntfy", "apns"];
     /// <summary>Payloads.Verdict's classifications (the Defender incident classification values).</summary>
     public static readonly string[] Classifications = ["truePositive", "falsePositive", "informationalExpectedActivity", "unknown"];
     public static readonly string[] Severities = ["informational", "low", "medium", "high"];
@@ -50,7 +50,7 @@ public static partial class NotificationRules
         MentionsFromPeople: false,
         IncludeSummary: true,
         QuietHours: new(Enabled: false, Start: "22:00", End: "07:00", TimeZone: "Australia/Sydney", ExceptHighSeverity: true),
-        Sinks: new(Webhook: true, Teams: true, Mail: true, Ntfy: true));
+        Sinks: new(Webhook: true, Teams: true, Mail: true, Ntfy: true, Apns: true));
 
     // ── settings documents ───────────────────────────────────────────────────────────────────────
     private enum Kind { Bool, Severity, Time, Zone, Classifications, Object }
@@ -212,6 +212,7 @@ public static partial class NotificationRules
         "teams" => s.Sinks.Teams,
         "mail" => s.Sinks.Mail,
         "ntfy" => s.Sinks.Ntfy,
+        "apns" => s.Sinks.Apns,
         _ => false,
     };
 

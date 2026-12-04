@@ -399,8 +399,8 @@ public sealed class Setup(Db db, Settings settings, Policy policy, MsClient ms, 
         const string name = "Notifications";
         var sinks = notifier.Sinks();
         if (sinks.Count == 0)
-            return new("notify", name, CheckStatus.Warning, "Nobody is notified outside the board (approvals, questions, mentions, verdicts): no Teams, email, webhook or ntfy is configured.",
-                "Set NOTIFY_TEAMS_WEBHOOK_URL, NOTIFY_MAIL_FROM + NOTIFY_MAIL_TO, NOTIFY_WEBHOOK_URL or NOTIFY_NTFY_URL (docs/OPERATIONS.md).");
+            return new("notify", name, CheckStatus.Warning, "Nobody is notified outside the board (approvals, questions, mentions, verdicts): no Teams, email, webhook, ntfy or iOS push (APNs) is configured.",
+                "Set NOTIFY_TEAMS_WEBHOOK_URL, NOTIFY_MAIL_FROM + NOTIFY_MAIL_TO, NOTIFY_WEBHOOK_URL, NOTIFY_NTFY_URL or the APNS_* settings (docs/OPERATIONS.md).");
         IReadOnlyDictionary<string, (string Status, DateTimeOffset At, string? Error)> last;
         try { last = await notifier.LastDeliveryAsync(ct); }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested) { last = new Dictionary<string, (string, DateTimeOffset, string?)>(); }
@@ -414,7 +414,7 @@ public sealed class Setup(Db db, Settings settings, Policy policy, MsClient ms, 
         var failing = sinks.Where(s => last.TryGetValue(s.Sink, out var l) && l.Status == "failed").Select(s => s.Sink).ToList();
         if (failing.Count > 0)
             return new("notify", name, CheckStatus.Warning, $"Last delivery failed for {string.Join(", ", failing)}: people may not have been told.",
-                "Check the receiving end (Teams workflow, mailbox, webhook receiver, ntfy server and its token) and NOTIFY_ALLOWED_HOSTS, then use Send test notification.", lines);
+                "Check the receiving end (Teams workflow, mailbox, webhook receiver, ntfy server and its token, APNs key) and NOTIFY_ALLOWED_HOSTS, then use Send test notification.", lines);
         return new("notify", name, CheckStatus.Ok, $"{string.Join(", ", sinks.Select(s => s.Sink))}, approval reminders every {settings.NotifyRemindMinutes} minutes; which events go to whom is set under Settings → Notifications.", null, lines);
     }
 
