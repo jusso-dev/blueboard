@@ -1,6 +1,7 @@
 import AuthenticationServices
 import Foundation
 import Observation
+import WidgetKit
 
 /// The signed-in session: which board (config), how to authenticate (Entra tokens or a dev handle), and who the board
 /// says we are (/me). Everything sensitive is in the Keychain; nothing is in UserDefaults.
@@ -39,7 +40,24 @@ final class SessionStore {
         await t.value
     }
 
+    /// Keychain items outlive deleting the app, so a reinstall would open signed in with the old refresh token. The
+    /// App Group container is removed with the app: no install marker there means this is a fresh install.
+    static let installMarker = "board.installed"
+
+    /// Every Keychain item a session leaves behind.
+    static let sessionKeys = [Key.config, Key.web, Key.tokens, Key.devHandle, "board.me", PushRegistrar.tokenKey]
+
+    static func forgetPreviousInstall(
+        defaults: UserDefaults = AppGroup.defaults,
+        clear: (String) -> Void = { Keychain.set(nil, for: $0) }
+    ) {
+        guard !defaults.bool(forKey: installMarker) else { return }
+        sessionKeys.forEach(clear)
+        defaults.set(true, forKey: installMarker)
+    }
+
     func restore() async {
+        Self.forgetPreviousInstall()
         #if DEBUG
         // UI testing and screenshots: `-BBBoard localhost:3417 -BBDevHandle analyst2` connects to a local demo board.
         if let board = UserDefaults.standard.string(forKey: "BBBoard") {
@@ -117,6 +135,7 @@ final class SessionStore {
         do {
             let me = try await api.me()
             guard me.isHuman else {
+                await PushRegistrar.shared.unregister(api: nil)
                 await reset(keepBoard: true)
                 error = "@\(me.handle) is an agent identity. The app is for people."
                 return
@@ -129,6 +148,8 @@ final class SessionStore {
             if let cached = Keychain.codable(CachedMe.self, for: "board.me") { me = cached.me; phase = .signedIn; BackgroundRefresh.schedule() }
             else { error = e.message; phase = .needsSignIn }
         } catch let e as APIError where e.isUnauthorized || e.status == 403 {
+            // The board refused this session: stop pushes to this phone too, not only the local credentials.
+            await PushRegistrar.shared.unregister(api: nil)
             await reset(keepBoard: true)
             self.error = e.message
         } catch {
@@ -167,6 +188,8 @@ final class SessionStore {
         Keychain.set(nil, for: Key.devHandle)
         Keychain.set(nil, for: "board.me")
         BoardSnapshot.clear()
+        // The widget would otherwise show the last incidents until its next scheduled refresh.
+        WidgetCenter.shared.reloadAllTimelines()
         AppRouter.shared.pendingReply = nil
         me = nil
         api = nil

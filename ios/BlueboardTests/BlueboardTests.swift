@@ -460,6 +460,20 @@ import Testing
         #expect(c.categoryIdentifier == "BB_ACTION")
     }
 
+    @Test @MainActor func aReinstallForgetsTheOldSignIn() throws {
+        // The App Group container goes with the app; the Keychain doesn't. Stand-ins for both.
+        let defaults = try #require(UserDefaults(suiteName: "bb-test-\(UUID().uuidString)"))
+        var cleared: [String] = []
+        SessionStore.forgetPreviousInstall(defaults: defaults) { cleared.append($0) }
+        #expect(Set(cleared) == Set(SessionStore.sessionKeys))
+        #expect(cleared.contains("entra.tokens"))
+        #expect(cleared.contains(PushRegistrar.tokenKey))
+        // Later launches of the same install keep their sign-in.
+        cleared = []
+        SessionStore.forgetPreviousInstall(defaults: defaults) { cleared.append($0) }
+        #expect(cleared.isEmpty)
+    }
+
     @Test func signedInFlagRoundTripsThroughTheAppGroup() {
         let before = SignedInFlag.isSignedIn
         defer { SignedInFlag.set(before) }

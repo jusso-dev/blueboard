@@ -109,6 +109,7 @@ struct MainView: View {
                 IdleSignOut.shared.check()
                 lock.didBecomeActive()
                 store.startPolling()
+                PushRegistrar.shared.refreshRegistration()
             case .inactive:
                 lock.isObscured = true
             case .background:

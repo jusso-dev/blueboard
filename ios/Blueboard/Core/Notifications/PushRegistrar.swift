@@ -14,7 +14,7 @@ final class PushRegistrar {
     private(set) var registered = false
     /// The token we last uploaded, kept in the Keychain so sign-out can remove exactly this device even right after a
     /// cold start, before APNs calls back. Not a source of truth for anything else.
-    private static let tokenKey = "push.token"
+    static let tokenKey = "push.token"
     private var currentToken: String? {
         get { Keychain.get(Self.tokenKey).flatMap { String(data: $0, encoding: .utf8) } }
         set { Keychain.set(newValue.map { Data($0.utf8) }, for: Self.tokenKey) }
@@ -35,6 +35,13 @@ final class PushRegistrar {
 
     /// Asks for alert permission (the system prompt appears once). Time-sensitive comes with the entitlement.
     @discardableResult
+    /// Called when the app becomes active while signed in: asks APNs for the token again, so the board sees the device
+    /// even if iOS kept this process suspended for weeks (the board drops devices not seen for 30 days).
+    func refreshRegistration() {
+        guard api != nil else { return }
+        UIApplication.shared.registerForRemoteNotifications()
+    }
+
     func requestPermission() async -> Bool {
         let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
         await refreshAuthorization()
