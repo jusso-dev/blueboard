@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ACTIVITY_KEY, idleState, lastActivity, recordActivity, WARN_MS, watchIdle } from "../lib/idle";
+import { ACTIVITY_KEY, idleState, lastActivity, LIMIT_KEY, recordActivity, resetActivity, sessionStale, WARN_MS, watchIdle } from "../lib/idle";
 
 describe("idleState", () => {
   const t0 = 1_000_000;
@@ -31,11 +31,11 @@ describe("lastActivity", () => {
 });
 
 describe("watchIdle (the idle sign-out timer)", () => {
-  const setup = (minutes: number) => {
+  const setup = (minutes: number, seed: Record<string, string> = {}) => {
     vi.useFakeTimers();
     let now = 1_000_000;
     const target = new EventTarget();
-    const items = new Map<string, string>();
+    const items = new Map<string, string>(Object.entries(seed));
     const store = { getItem: (k: string) => items.get(k) ?? null, setItem: (k: string, v: string) => void items.set(k, v) };
     const states: string[] = [];
     const onExpire = vi.fn();
@@ -92,5 +92,53 @@ describe("watchIdle (the idle sign-out timer)", () => {
     off.advance(10 * 3600_000);
     expect(off.onExpire).not.toHaveBeenCalled();
     expect(off.states).toEqual([]);
+  });
+
+  it("a board reopened after sitting idle past the limit signs out at once, without counting the reopen as activity", () => {
+    // Last input 20 minutes ago in a tab that has since closed; the limit is 15.
+    const t = setup(15, { [ACTIVITY_KEY]: String(1_000_000 - 20 * 60_000) });
+    expect(t.onExpire).toHaveBeenCalledTimes(1);
+    expect(t.states).toEqual(["expired"]);
+    expect(t.items.get(ACTIVITY_KEY)).toBe(String(1_000_000 - 20 * 60_000));
+    t.advance(5_000);
+    expect(t.onExpire).toHaveBeenCalledTimes(1);
+  });
+
+  it("a board reopened within the limit carries on and remembers the limit for the next start", () => {
+    const t = setup(15, { [ACTIVITY_KEY]: String(1_000_000 - 5 * 60_000) });
+    expect(t.onExpire).not.toHaveBeenCalled();
+    expect(t.items.get(LIMIT_KEY)).toBe("15");
+    expect(t.items.get(ACTIVITY_KEY)).toBe("1000000");
+    t.w.stop();
+  });
+});
+
+describe("sessionStale (checked before a cached sign-in is restored)", () => {
+  const store = (items: Record<string, string>) => ({ getItem: (k: string) => items[k] ?? null });
+  const now = 10_000_000;
+  it("is true only when the stored activity is older than the stored limit", () => {
+    expect(sessionStale(store({ [ACTIVITY_KEY]: String(now - 16 * 60_000), [LIMIT_KEY]: "15" }), now)).toBe(true);
+    expect(sessionStale(store({ [ACTIVITY_KEY]: String(now - 14 * 60_000), [LIMIT_KEY]: "15" }), now)).toBe(false);
+  });
+  it("is false when anything is missing, off or unreadable", () => {
+    expect(sessionStale(store({ [LIMIT_KEY]: "15" }), now)).toBe(false);
+    expect(sessionStale(store({ [ACTIVITY_KEY]: "0" }), now)).toBe(false);
+    expect(sessionStale(store({ [ACTIVITY_KEY]: "0", [LIMIT_KEY]: "0" }), now)).toBe(false);
+    expect(sessionStale(store({ [ACTIVITY_KEY]: "x", [LIMIT_KEY]: "15" }), now)).toBe(false);
+    expect(sessionStale({ getItem: () => { throw new Error("denied"); } }, now)).toBe(false);
+    expect(sessionStale(null, now)).toBe(false);
+  });
+  it("a passed limit overrides the stored one", () => {
+    expect(sessionStale(store({ [ACTIVITY_KEY]: String(now - 10 * 60_000), [LIMIT_KEY]: "15" }), now, 5)).toBe(true);
+  });
+  it("resetActivity clears or restarts the clock and tolerates refused storage", () => {
+    const items = new Map<string, string>([[ACTIVITY_KEY, "1"]]);
+    const s = { setItem: (k: string, v: string) => void items.set(k, v), removeItem: (k: string) => void items.delete(k) };
+    resetActivity(s, null);
+    expect(items.has(ACTIVITY_KEY)).toBe(false);
+    resetActivity(s, 42);
+    expect(items.get(ACTIVITY_KEY)).toBe("42");
+    const denied = () => { throw new Error("denied"); };
+    expect(() => resetActivity({ setItem: denied, removeItem: denied }, null)).not.toThrow();
   });
 });

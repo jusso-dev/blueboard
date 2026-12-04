@@ -1,4 +1,5 @@
 import type { AccountInfo, IPublicClientApplication } from "@azure/msal-browser";
+import { resetActivity, sessionStale } from "./idle";
 
 /**
  * Microsoft Entra sign-in for the browser (MSAL, authorisation code flow with PKCE).
@@ -84,9 +85,27 @@ export async function initAuth(): Promise<Auth> {
     // Stale or cancelled redirect state shouldn't prevent the app from booting into a cached session or sign-in screen.
     console.warn("auth redirect handling failed", e);
   }
+  const store = storage();
+  if (result?.account) {
+    // A completed interactive sign-in starts the idle clock afresh.
+    resetActivity(store, Date.now());
+  } else if (sessionStale(store, Date.now())) {
+    // Left idle past the limit with no tab open: don't restore the cached session, ask for sign-in instead.
+    await pca.clearCache();
+    resetActivity(store, null);
+    return (auth = { mode: "entra", apiBase: config.api_base_url, pca, config });
+  }
   const acc = result?.account ?? resolveAccount(pca);
   if (acc) pca.setActiveAccount(acc);
   return (auth = { mode: "entra", apiBase: config.api_base_url, pca, config });
+}
+
+function storage(): Storage | null {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
 }
 
 type AccountPca = Pick<IPublicClientApplication, "getActiveAccount" | "getAllAccounts" | "setActiveAccount">;
@@ -125,6 +144,8 @@ export async function signIn() {
 
 export async function signOut() {
   const a = current();
+  // The next sign-in starts a fresh idle clock rather than inheriting the one that just expired.
+  resetActivity(storage(), null);
   if (a.mode === "entra") await a.pca.logoutRedirect({ account: resolveAccount(a.pca) });
   else {
     sessionStorage.removeItem("bb_dev_principal");
