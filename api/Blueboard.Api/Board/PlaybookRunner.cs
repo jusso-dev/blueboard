@@ -58,6 +58,8 @@ public sealed class PlaybookRunner(Db db, BoardService board, SystemPrincipal sy
             if (await cmd.ExecuteScalarAsync(ct) is null)
                 throw BoardException.Conflict("incident already has a playbook attached");
         var posted = await UnlockAsync(incidentId, ct);
+        // Audited like the other two ways a playbook starts (playbook.run_started, ti.playbook_started).
+        await new Audit(db).WriteAsync(caller.Id, "playbook.attached", incidentId.ToString(), new { playbook = pb.Id, steps_posted = posted }, ct);
         return new { incident_id = incidentId, playbook_id = pb.Id, title = pb.Title, steps_posted = posted, total_steps = pb.Steps.Count };
     }
 

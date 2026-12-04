@@ -80,6 +80,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- Attaching a playbook to an incident by hand (REST `incidents/{id}/playbook`, `playbooks/{id}/run`, MCP `attach_playbook`, ticket inbound) now writes a `playbook.attached` audit row naming who attached which playbook, like the other ways a playbook starts.
 - The setup check "Approver notifications" is now "Notifications" and covers the new events.
 - Schedule runs, system job heartbeats (`/schedules` System jobs) and Sentinel watchlist sync and discovery errors now store and show a board error's message, or only the exception type for anything else (transport, driver and parser errors can carry hosts, ports and query text). Full details stay in the application log.
 - A schedule run cancelled part-way (host shutdown, aborted Run now) is recorded as `error` ("cancelled before it finished") instead of staying `running`.
