@@ -55,7 +55,9 @@ public class ApnsTests
         Assert.DoesNotContain(body, l => l.StartsWith("For:", StringComparison.Ordinal)); // a push is only ever for its reader
 
         var bb = p["bb"]!.AsObject();
-        Assert.Equal(["event", "action_id", "message_id", "thread_root_id", "channel", "incident_graph_id", "test"], bb.Select(kv => kv.Key));
+        Assert.Equal(["event", "action_id", "message_id", "thread_root_id", "channel", "incident_graph_id", "test", "to"], bb.Select(kv => kv.Key));
+        Assert.Null(bb["to"]);
+        Assert.Equal("ana", JsonNode.Parse(Apns.PayloadJson(Notifier.ApnsFor(Msg("question")), "ana"))!["bb"]!["to"]!.GetValue<string>());
         Assert.Equal("question", bb["event"]!.GetValue<string>());
         Assert.Null(bb["action_id"]);
         Assert.Equal(MessageId.ToString(), bb["message_id"]!.GetValue<string>());

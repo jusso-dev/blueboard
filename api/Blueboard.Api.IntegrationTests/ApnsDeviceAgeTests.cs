@@ -66,4 +66,20 @@ public sealed class ApnsDeviceAgeTests(TestBoard t) : IClassFixture<TestBoard>
         Assert.Equal([fresh], apple.Got.Select(g => g.Token));
         Assert.Equal(0, await t.ScalarAsync("select count(*) from push_devices where token = @t", ("t", stale)));
     }
+
+    [DbFact]
+    public async Task A_dead_device_and_a_failing_one_mean_the_push_was_not_delivered()
+    {
+        await t.Db.Command("delete from push_devices").ExecuteNonQueryAsync(Ct);
+        var api = Api();
+        string gone = Token('c'), broken = Token('d');
+        foreach (var tok in new[] { gone, broken })
+            Assert.Equal(200, A1.Read(await api.Register(A1.Request("analyst2", "POST", new { token = tok, environment = "production" }))).Status);
+        var apple = new Apple();
+        apple.Dead.Add(gone);
+        apple.Broken.Add(broken);
+        var apns = (await Notifier(apple).SendSampleAsync(await t.As("analyst2"), "question", Ct)).Single(r => r.Sink == "apns");
+        Assert.False(apns.Ok, apns.Detail);
+        Assert.Equal("APNs: HTTP 500", apns.Detail);
+    }
 }

@@ -130,20 +130,20 @@ public static partial class Apns
 
     /// <summary>
     /// The APNs body the iOS app reads: aps (alert, sound, thread-id, category, interruption-level, relevance-score,
-    /// mutable-content) and bb (event and the ids it opens). The body is cut, on a character boundary, until it fits 4 KB.
+    /// mutable-content) and bb (event, the ids it opens, and the recipient's handle). The body is cut, on a character boundary, until it fits 4 KB.
     /// </summary>
-    public static string PayloadJson(ApnsNotice n)
+    public static string PayloadJson(ApnsNotice n, string? recipient = null)
     {
         var body = n.Body;
         while (true)
         {
-            var json = JsonSerializer.Serialize(Payload(n, body), PayloadOptions);
+            var json = JsonSerializer.Serialize(Payload(n, body, recipient), PayloadOptions);
             if (Encoding.UTF8.GetByteCount(json) <= MaxPayloadBytes || body.Length == 0) return json;
             body = Cut(body, body.Length * 3 / 4);
         }
     }
 
-    private static Dictionary<string, object?> Payload(ApnsNotice n, string body) => new()
+    private static Dictionary<string, object?> Payload(ApnsNotice n, string body, string? recipient) => new()
     {
         ["aps"] = new Dictionary<string, object?>
         {
@@ -164,6 +164,9 @@ public static partial class Apns
             ["channel"] = n.Channel,
             ["incident_graph_id"] = n.IncidentGraphId,
             ["test"] = n.Test,
+            // Who this push was built for. The app's notification extension shows the content only if that person is
+            // the one signed in on the phone now: a token can change owner after APNs has accepted a push.
+            ["to"] = recipient,
         },
     };
 
@@ -421,7 +424,7 @@ public sealed partial class Notifier
     {
         if (Apns.Problem(settings) is { } problem) throw new BoardException(problem);
         if (n.Recipients.Count == 0) return "nobody to push to";
-        var devices = new List<(string Token, string Environment)>();
+        var devices = new List<(string Token, string Environment, string Owner)>();
         await using (var age = db.Command("""
             delete from push_devices d using principals p
             where p.id = d.principal_id and p.handle = any(@h) and d.last_seen_at < now() - make_interval(days => @days)
@@ -431,20 +434,20 @@ public sealed partial class Notifier
             if (aged > 0) _log.LogInformation("apns: removed {Count} device(s) not seen for {Days} days", aged, PushDevices.MaxAgeDays);
         }
         await using (var cmd = db.Command("""
-            select d.token, d.environment from push_devices d join principals p on p.id = d.principal_id
+            select d.token, d.environment, p.handle from push_devices d join principals p on p.id = d.principal_id
             where p.handle = any(@h) and p.kind = 'human' and p.enabled and d.bundle_id = @b
             order by d.last_seen_at desc
             """).With("h", n.Recipients.ToArray()).With("b", settings.ApnsBundleId))
         await using (var r = await cmd.ExecuteReaderAsync(ct))
-            while (await r.ReadAsync(ct)) devices.Add((r.GetString(0), r.GetString(1)));
+            while (await r.ReadAsync(ct)) devices.Add((r.GetString(0), r.GetString(1), r.GetString(2)));
         if (devices.Count == 0) return "no iOS devices registered";
 
-        var payload = Apns.PayloadJson(n);
         int failed = 0, dead = 0;
         string? error = null;
-        foreach (var (token, environment) in devices)
+        foreach (var (token, environment, owner) in devices)
         {
-            var result = await ApnsSender.SendAsync(token, environment, payload, n, ct);
+            // Built per device for the person who owns it now, so the phone can check it against who is signed in.
+            var result = await ApnsSender.SendAsync(token, environment, Apns.PayloadJson(n, owner), n, ct);
             if (result.Outcome == ApnsOutcome.DeadToken)
             {
                 dead++;
@@ -459,7 +462,8 @@ public sealed partial class Notifier
                 _log.LogWarning("apns: push to device …{Suffix} failed: {Error}", Apns.Suffix(token), result.Error);
             }
         }
-        if (failed == devices.Count) throw new BoardException($"APNs: {error}");
+        // Every device that could still take a push failed: the notice wasn't delivered. Only dead tokens: nothing to do.
+        if (failed > 0 && failed + dead == devices.Count) throw new BoardException($"APNs: {error}");
         return $"sent to {devices.Count - failed - dead} of {devices.Count} device(s)" + (dead > 0 ? $", removed {dead} expired" : "");
     }
 }
