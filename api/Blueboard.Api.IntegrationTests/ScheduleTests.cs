@@ -159,6 +159,26 @@ public sealed class ScheduleTests(TestBoard t) : IClassFixture<TestBoard>
     }
 
     [DbFact]
+    public async Task A_schedule_an_agent_made_before_the_upgrade_does_not_run_on_the_timer()
+    {
+        var s = Service();
+        var made = await s.CreateAsync(await t.As("analyst"), Prompt("Legacy agent schedule"), Ct);
+        // Before agents were refused, an agent could own a schedule; the upgrade left those rows as they were.
+        var agent = await t.As("agent");
+        await using (var c = t.Db.Command("update schedules set created_by = @a, next_run_at = now() - interval '1 minute' where id = @id")
+                         .With("a", agent.Id).With("id", made.Id))
+            await c.ExecuteNonQueryAsync(Ct);
+        await s.RunDueAsync(Ct);
+        var run = (await s.ListRunsAsync(made.Id, 1, Ct)).Single();
+        Assert.Equal("error", run.Status);
+        Assert.Contains("no longer runs", run.Error);
+        Assert.Null(run.MessageId);
+
+        // A person who may manage schedules can still run it by hand.
+        Assert.Equal("ok", (await s.RunNowAsync(await t.As("analyst"), made.Id, Ct)).Status);
+    }
+
+    [DbFact]
     public async Task A_timer_hunt_rechecks_its_query_and_runs_as_its_owner_while_they_may()
     {
         await using (var c = t.Db.Command("insert into principals (handle, display_name, kind, roles) values ('hunt-owner', 'Hunt Owner', 'human', '{poster,hunter}') on conflict do nothing"))
@@ -193,7 +213,7 @@ public sealed class ScheduleTests(TestBoard t) : IClassFixture<TestBoard>
             await c.ExecuteNonQueryAsync(Ct);
         var stopped = await Due();
         Assert.Equal("error", stopped.Status);
-        Assert.Contains("can no longer run hunts", stopped.Error);
+        Assert.Contains("@hunt-owner may not manage schedules", stopped.Error);
         Assert.Equal(1, await t.ScalarAsync("select count(*) from audit_log where event = 'enrich.hunt' and actor_id = @p", ("p", owner.Id)));
     }
 

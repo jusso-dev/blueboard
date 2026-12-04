@@ -232,8 +232,26 @@ public sealed class ApprovalTests(TestBoard t) : IClassFixture<TestBoard>
         // A different target, or a repeat after a decision, files a new request.
         Assert.NotEqual(first.Id, (await app.Broker.RequestAsync(agent, new ActionRequest("isolate_device", A1.El(new { machine_id = TestBoard.Device, isolation_type = "Selective" }),
             "Selective isolation instead, to keep the EDR channel open.", TestBoard.IncidentGraphId), Ct)).Id);
+        // The same action with a different automatic undo is a different request: reusing the first would drop the undo.
+        var timed = await app.Broker.RequestAsync(agent, A1.Isolate() with { RevertAfterMinutes = 60 }, Ct);
+        Assert.NotEqual(first.Id, timed.Id);
+        Assert.Equal(60, timed.RevertAfterMinutes);
+        Assert.Equal(timed.Id, (await app.Broker.RequestAsync(agent, A1.Isolate() with { RevertAfterMinutes = 60 }, Ct)).Id);
         await app.Broker.DecideAsync(await t.As("analyst"), first.Id, "deny", "not yet", Ct);
         Assert.NotEqual(first.Id, (await app.Broker.RequestAsync(agent, A1.Isolate(), Ct)).Id);
+    }
+
+    [DbFact]
+    public async Task A_request_past_its_approval_period_is_not_reused()
+    {
+        var app = await Fresh(new Policy());
+        var agent = await t.As("agent");
+        var first = await app.Broker.RequestAsync(agent, A1.Disable("lapsed@contoso.com"), Ct);
+        // Expired but not yet swept: approving it would fail with "action is expired".
+        await t.OwnerExecAsync($"update actions set expires_at = now() - interval '1 minute' where id = '{first.Id}'");
+        var again = await app.Broker.RequestAsync(agent, A1.Disable("lapsed@contoso.com"), Ct);
+        Assert.NotEqual(first.Id, again.Id);
+        Assert.Equal("pending_approval", again.Status);
     }
 
     [DbFact]

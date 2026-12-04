@@ -300,6 +300,10 @@ public sealed class ScheduleService(
 
         try
         {
+            // A timer run needs an owner who may still manage schedules. Agents can't make schedules any more, but one an
+            // agent made before that, or one whose creator was disabled or lost the role, must not keep running as the
+            // board (TM-12). A person who may can still run it by hand, or recreate it as their own.
+            if (actor is null) await RunnableOwnerAsync(s.Id, ct);
             switch (s.Kind)
             {
                 case "playbook":
@@ -405,6 +409,22 @@ public sealed class ScheduleService(
 
         if (cancelled is not null) throw cancelled;
         return (await ListRunsAsync(s.Id, 1, ct)).First();
+    }
+
+    /// <summary>Refuses a timer run whose creator is gone, disabled, an agent, or no longer has Board.Hunt or Board.Admin.</summary>
+    private async Task RunnableOwnerAsync(Guid scheduleId, CancellationToken ct)
+    {
+        await using var cmd = db.Command("""
+            select p.handle, p.kind, p.enabled, p.roles from schedules s left join principals p on p.id = s.created_by where s.id = @id
+            """).With("id", scheduleId);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        if (!await r.ReadAsync(ct) || r.IsDBNull(0))
+            throw new BoardException("this schedule no longer runs on the timer: its creator no longer exists (recreate it to run it on the timer; Run now still works)");
+        var handle = r.GetString(0);
+        var may = r.GetString(1) == "human" && r.GetBoolean(2) && r.GetFieldValue<string[]>(3) is var roles
+                  && (roles.Contains(Roles.Hunter) || roles.Contains(Roles.Admin));
+        if (!may)
+            throw new BoardException($"this schedule no longer runs on the timer: @{handle} may not manage schedules (recreate it to run it on the timer; Run now still works)");
     }
 
     /// <summary>
@@ -588,7 +608,7 @@ public sealed class ScheduleService(
         var zone = CronSchedule.TryZone(input.Timezone)
                    ?? throw new BoardException("timezone must be UTC or an IANA time zone such as Australia/Sydney");
         if (cron.NextUtc(DateTimeOffset.UtcNow, zone) is null)
-            throw new BoardException($"cron_expr '{cron.Expression}' never fires in the next year (check the day and month)");
+            throw new BoardException($"cron_expr '{cron.Expression}' never fires (check the day and month)");
         var minGap = cron.MinIntervalMinutes(DateTimeOffset.UtcNow, zone);
         if (kind is "kql_hunt" or "watchlist_sync" && minGap < 15)
             throw new BoardException($"{kind} schedules must run at most once every 15 minutes");

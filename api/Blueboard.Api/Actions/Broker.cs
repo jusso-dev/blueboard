@@ -278,6 +278,9 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
         var notes = decision.Notes.ToList();
         var sys = await system.GetAsync(ct);
         Guid actionId;
+        // Set when this call joined or repeated a waiting request instead of filing one; finished after the connection
+        // is released so the audit write and the read don't each need a second pool slot.
+        (Guid Id, bool Mine)? reused = null;
         await using (var conn = await db.OpenAsync(ct))
         await using (var tx = await conn.BeginTransactionAsync(ct))
         {
@@ -303,6 +306,9 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
             // and target so two concurrent identical requests can't both file.
             Guid? joined = null;
             var mine = false;
+            // The undo a new request would get. Requests are the same only if this matches too: reusing one without it
+            // would silently drop the automatic undo the caller asked for.
+            var wantRevert = PolicyEngine.RevertAfter(def.Kind, policy, autoRule, req.RevertAfterMinutes);
             if (needsApproval && instruction is null)
             {
                 await using (var lk = new NpgsqlCommand("select pg_advisory_xact_lock(hashtext('req:' || @k || ':' || @p::jsonb::text))", conn, tx)
@@ -311,8 +317,11 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
                 await using var dup = new NpgsqlCommand("""
                     select id, requested_by = @r from actions
                     where kind = @k and params = @p::jsonb and incident_id is not distinct from @i and status = any(@open)
+                      and revert_after_minutes is not distinct from @rev
+                      and (expires_at is null or expires_at > now())
                     order by (requested_by = @r) desc, created_at limit 1
-                    """, conn, tx).With("r", p.Id).With("k", def.Kind).WithJson("p", prms).With("i", incidentId).With("open", ActionStatus.Open);
+                    """, conn, tx).With("r", p.Id).With("k", def.Kind).WithJson("p", prms).With("i", incidentId).With("open", ActionStatus.Open)
+                    .With("rev", wantRevert);
                 await using (var dr = await dup.ExecuteReaderAsync(ct))
                     if (await dr.ReadAsync(ct))
                     {
@@ -323,49 +332,57 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
                 {
                     if (!mine) await PostJoinedAsync(conn, tx, sys, p, existing, req.Justification, ct);
                     await tx.CommitAsync(ct);
-                    await audit.WriteAsync(p.Id, mine ? "action.request_repeated" : "action.request_joined", existing.ToString(), new { kind = def.Kind }, ct);
-                    return (await GetAsync(existing, ct))!;
+                    reused = (existing, mine);
                 }
             }
-            var approvalsRequired = needsApproval ? Math.Max(1, policy.ApprovalsFor(def.Kind)) : Math.Max(1, decision.ApprovalsRequired);
-            var revertAfter = status == "rejected" ? null : PolicyEngine.RevertAfter(def.Kind, policy, autoRule, req.RevertAfterMinutes);
-            var label = instruction is not null ? $"approved on @{instruction.AuthorHandle}'s instruction" : status switch
+            if (reused is null)
             {
-                "rejected" => "REJECTED by policy",
-                "approved" when autoRule is not null => $"AUTO-EXECUTED under automation rule {autoRule}",
-                "approved" => "auto-approved (non-destructive)",
-                _ => approvalsRequired == 2 ? "awaiting two human approvals" : "awaiting human approval",
-            };
-            var body = $"@{p.Handle} requests **{def.Title}**: {def.Describe(prms)}\n\n> {req.Justification.Replace("\n", "\n> ")}\n\nStatus: **{label}**"
-                       + (revertAfter is { } ra ? $"\n\nIt will be undone automatically {ra} minutes after it runs, unless an approver chooses Keep." : "")
-                       + (notes.Count > 0 ? "\n\nPolicy notes:\n" + string.Join("\n", notes.Select(n => $"- {n}")) : "");
-            if (status == "pending_approval" && incidentId is { } capped) await EnforcePendingCapAsync(conn, tx, p, capped, incident?.GraphId ?? capped.ToString(), ct, policy);
-            var note = instruction is null ? null : $"instructed in message {instruction.MessageId}";
-            await using (var ins = new NpgsqlCommand("""
-                insert into actions (kind, params, incident_id, requested_by, justification, status, requires_approval, policy_notes, expires_at, approvals_required,
-                                     on_behalf_of, decided_by, decided_at, decision_note, auto_rule, revert_after_minutes)
-                values (@k, @p, @i, @r, @j, @s, @ra, @n, case when @ra then now() + make_interval(secs => @exp) end, @ar,
-                        @obo, @db, case when @db::uuid is not null then now() end, @dn, @rule, @rev) returning id
-                """, conn, tx).With("k", def.Kind).WithJson("p", prms).With("i", incidentId).With("r", p.Id).With("j", req.Justification)
-                .With("s", status).With("ra", needsApproval).With("n", notes.ToArray())
-                .With("exp", decision.ExpiresInHours * 3600).With("ar", approvalsRequired)
-                .With("obo", instruction?.MessageId).With("db", instruction?.AuthorId).With("dn", note).With("rule", autoRule).With("rev", revertAfter))
-            {
-                try { actionId = (Guid)(await ins.ExecuteScalarAsync(ct))!; }
-                catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation && ex.ConstraintName == "actions_on_behalf_of_kind")
+                var approvalsRequired = needsApproval ? Math.Max(1, policy.ApprovalsFor(def.Kind)) : Math.Max(1, decision.ApprovalsRequired);
+                var revertAfter = status == "rejected" ? null : PolicyEngine.RevertAfter(def.Kind, policy, autoRule, req.RevertAfterMinutes);
+                var label = instruction is not null ? $"approved on @{instruction.AuthorHandle}'s instruction" : status switch
                 {
-                    throw new BoardException($"on_behalf_of refused: message {instruction!.MessageId} was already used for a request of this kind");
+                    "rejected" => "REJECTED by policy",
+                    "approved" when autoRule is not null => $"AUTO-EXECUTED under automation rule {autoRule}",
+                    "approved" => "auto-approved (non-destructive)",
+                    _ => approvalsRequired == 2 ? "awaiting two human approvals" : "awaiting human approval",
+                };
+                var body = $"@{p.Handle} requests **{def.Title}**: {def.Describe(prms)}\n\n> {req.Justification.Replace("\n", "\n> ")}\n\nStatus: **{label}**"
+                           + (revertAfter is { } ra ? $"\n\nIt will be undone automatically {ra} minutes after it runs, unless an approver chooses Keep." : "")
+                           + (notes.Count > 0 ? "\n\nPolicy notes:\n" + string.Join("\n", notes.Select(n => $"- {n}")) : "");
+                if (status == "pending_approval" && incidentId is { } capped) await EnforcePendingCapAsync(conn, tx, p, capped, incident?.GraphId ?? capped.ToString(), ct, policy);
+                var note = instruction is null ? null : $"instructed in message {instruction.MessageId}";
+                await using (var ins = new NpgsqlCommand("""
+                    insert into actions (kind, params, incident_id, requested_by, justification, status, requires_approval, policy_notes, expires_at, approvals_required,
+                                         on_behalf_of, decided_by, decided_at, decision_note, auto_rule, revert_after_minutes)
+                    values (@k, @p, @i, @r, @j, @s, @ra, @n, case when @ra then now() + make_interval(secs => @exp) end, @ar,
+                            @obo, @db, case when @db::uuid is not null then now() end, @dn, @rule, @rev) returning id
+                    """, conn, tx).With("k", def.Kind).WithJson("p", prms).With("i", incidentId).With("r", p.Id).With("j", req.Justification)
+                    .With("s", status).With("ra", needsApproval).With("n", notes.ToArray())
+                    .With("exp", decision.ExpiresInHours * 3600).With("ar", approvalsRequired)
+                    .With("obo", instruction?.MessageId).With("db", instruction?.AuthorId).With("dn", note).With("rule", autoRule).With("rev", revertAfter))
+                {
+                    try { actionId = (Guid)(await ins.ExecuteScalarAsync(ct))!; }
+                    catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation && ex.ConstraintName == "actions_on_behalf_of_kind")
+                    {
+                        throw new BoardException($"on_behalf_of refused: message {instruction!.MessageId} was already used for a request of this kind");
+                    }
                 }
+                if (instruction is not null)
+                    await using (var ap = new NpgsqlCommand("insert into action_approvals (action_id, approver_id, note) values (@id, @p, @n)", conn, tx)
+                                     .With("id", actionId).With("p", instruction.AuthorId).With("n", note))
+                        await ap.ExecuteNonQueryAsync(ct);
+                var msgId = await board.PostInTransactionAsync(conn, tx, sys, new PostInput("containment", body, "action_request",
+                    Json.Element(new { action_id = actionId, kind = def.Kind, @params = prms, status, policy_notes = notes, on_behalf_of = instruction?.MessageId, auto_rule = autoRule }), null, incidentId?.ToString()), system: true, ct);
+                await using (var up = new NpgsqlCommand("update actions set request_message_id = @m where id = @id", conn, tx).With("m", msgId).With("id", actionId))
+                    await up.ExecuteNonQueryAsync(ct);
+                await tx.CommitAsync(ct);
             }
-            if (instruction is not null)
-                await using (var ap = new NpgsqlCommand("insert into action_approvals (action_id, approver_id, note) values (@id, @p, @n)", conn, tx)
-                                 .With("id", actionId).With("p", instruction.AuthorId).With("n", note))
-                    await ap.ExecuteNonQueryAsync(ct);
-            var msgId = await board.PostInTransactionAsync(conn, tx, sys, new PostInput("containment", body, "action_request",
-                Json.Element(new { action_id = actionId, kind = def.Kind, @params = prms, status, policy_notes = notes, on_behalf_of = instruction?.MessageId, auto_rule = autoRule }), null, incidentId?.ToString()), system: true, ct);
-            await using (var up = new NpgsqlCommand("update actions set request_message_id = @m where id = @id", conn, tx).With("m", msgId).With("id", actionId))
-                await up.ExecuteNonQueryAsync(ct);
-            await tx.CommitAsync(ct);
+            else actionId = reused.Value.Id;
+        }
+        if (reused is { } r)
+        {
+            await audit.WriteAsync(p.Id, r.Mine ? "action.request_repeated" : "action.request_joined", r.Id.ToString(), new { kind = def.Kind }, ct);
+            return (await GetAsync(r.Id, ct))!;
         }
         await audit.WriteAsync(p.Id, "action.requested", actionId.ToString(), new { kind = def.Kind, @params = prms, outcome = status == "pending_approval" ? nameof(Outcome.NeedsApproval) : decision.Outcome.ToString(), notes, on_behalf_of = req.OnBehalfOf, auto_rule = autoRule, revert_after_minutes = req.RevertAfterMinutes }, ct);
         if (autoRule is not null)

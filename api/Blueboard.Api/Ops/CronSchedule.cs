@@ -53,12 +53,14 @@ public sealed class CronSchedule
         return domMatch && dowMatch;
     }
 
-    /// <summary>Next matching UTC minute strictly after <paramref name="afterUtc"/>, scanning up to 1 year ahead.</summary>
+    public const int HorizonYears = 8;
+
+    /// <summary>Next matching UTC minute strictly after <paramref name="afterUtc"/>, scanning up to <see cref="HorizonYears"/> ahead.</summary>
     public DateTimeOffset? NextUtc(DateTimeOffset afterUtc) => NextUtc(afterUtc, TimeZoneInfo.Utc);
 
     /// <summary>
     /// Next occurrence strictly after <paramref name="afterUtc"/> with the fields read as wall-clock time in
-    /// <paramref name="zone"/>, as a UTC instant. Scans up to 1 year ahead.
+    /// <paramref name="zone"/>, as a UTC instant. Scans up to <see cref="HorizonYears"/> ahead.
     /// </summary>
     public DateTimeOffset? NextUtc(DateTimeOffset afterUtc, TimeZoneInfo zone)
     {
@@ -66,7 +68,10 @@ public sealed class CronSchedule
         var local = TimeZoneInfo.ConvertTime(after, zone).DateTime;
         // Start an hour back in wall-clock terms: when clocks went back, the next instant can have an earlier local time.
         var cur = new DateTime(local.Year, local.Month, local.Day, local.Hour, local.Minute, 0, DateTimeKind.Unspecified).AddHours(-1);
-        var limit = cur.AddYears(1).AddHours(2);
+        // Eight years covers every real calendar: 29 February (up to eight years apart across a skipped century leap
+        // year is beyond any board's life, four otherwise) and an annual time that falls in a daylight-saving gap in
+        // some years. Whole months and days that can't match are skipped, so the search stays cheap.
+        var limit = cur.AddYears(HorizonYears).AddHours(2);
         while (cur <= limit)
         {
             if (!_month[cur.Month])

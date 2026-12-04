@@ -117,6 +117,19 @@ public class WatchlistAndScheduleTests
     }
 
     [Fact]
+    public void A_sparse_cron_whose_next_date_is_skipped_still_finds_a_later_year()
+    {
+        var sydney = CronSchedule.TryZone("Australia/Sydney")!;
+        // 02:30 on 4 October falls in the 2026 daylight-saving gap; the schedule must not stop, it runs in 2027.
+        var next = CronSchedule.Parse("30 2 4 10 *").NextUtc(new DateTimeOffset(2026, 10, 1, 0, 0, 0, TimeSpan.Zero), sydney);
+        Assert.NotNull(next);
+        Assert.Equal(2027, TimeZoneInfo.ConvertTime(next!.Value, sydney).Year);
+        // 29 February: up to four years away.
+        Assert.Equal(new DateTimeOffset(2028, 2, 29, 9, 0, 0, TimeSpan.Zero),
+            CronSchedule.Parse("0 9 29 2 *").NextUtc(new DateTimeOffset(2026, 3, 1, 0, 0, 0, TimeSpan.Zero)));
+    }
+
+    [Fact]
     public void Cron_runs_at_wall_clock_time_in_the_schedule_time_zone_across_daylight_saving()
     {
         var sydney = CronSchedule.TryZone("Australia/Sydney")!;

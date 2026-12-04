@@ -49,15 +49,21 @@ public sealed class PlaybookRunner(Db db, BoardService board, SystemPrincipal sy
             order by m.seq asc limit 1
             """).With("i", incidentId))
             root = await rc.ExecuteScalarAsync(ct) as Guid?;
+        // The attachment and its audit row (like playbook.run_started and ti.playbook_started) commit together, before
+        // any step is posted: if posting fails, the timer finishes it, and who attached the playbook is still recorded.
         await using (var cmd = db.Command("""
-            insert into incident_playbooks (incident_id, playbook_id, root_message_id) values (@i, @p, @r)
-            on conflict (incident_id) do nothing returning incident_id
-            """).With("i", incidentId).With("p", pb.Id).With("r", root))
+            with ins as (
+              insert into incident_playbooks (incident_id, playbook_id, root_message_id) values (@i, @p, @r)
+              on conflict (incident_id) do nothing returning incident_id
+            ), aud as (
+              insert into audit_log (actor_id, event, subject, detail)
+              select @a, 'playbook.attached', @i::text, jsonb_build_object('playbook', @p::text) from ins
+            )
+            select incident_id from ins
+            """).With("i", incidentId).With("p", pb.Id).With("r", root).With("a", caller.Id))
             if (await cmd.ExecuteScalarAsync(ct) is null)
                 throw BoardException.Conflict("incident already has a playbook attached");
         var posted = await UnlockAsync(incidentId, ct);
-        // Audited like the other two ways a playbook starts (playbook.run_started, ti.playbook_started).
-        await new Audit(db).WriteAsync(caller.Id, "playbook.attached", incidentId.ToString(), new { playbook = pb.Id, steps_posted = posted }, ct);
         return new { incident_id = incidentId, playbook_id = pb.Id, title = pb.Title, steps_posted = posted, total_steps = pb.Steps.Count };
     }
 
