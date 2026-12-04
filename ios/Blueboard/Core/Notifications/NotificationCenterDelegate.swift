@@ -19,10 +19,12 @@ final class NotificationCenterDelegate: NSObject, UNUserNotificationCenterDelega
             .init(identifier: PushCategory.approval, actions: [review], intentIdentifiers: [],
                   hiddenPreviewsBodyPlaceholder: String(localized: "Approval needed"),
                   categorySummaryFormat: String(localized: "%u more approvals"), options: []),
-            .init(identifier: PushCategory.action, actions: [open], intentIdentifiers: [], options: []),
+            .init(identifier: PushCategory.action, actions: [open], intentIdentifiers: [],
+                  hiddenPreviewsBodyPlaceholder: String(localized: "Action update"), options: []),
             .init(identifier: PushCategory.message, actions: [reply, open], intentIdentifiers: [],
                   hiddenPreviewsBodyPlaceholder: String(localized: "New message"), options: []),
-            .init(identifier: PushCategory.incident, actions: [open], intentIdentifiers: [], options: []),
+            .init(identifier: PushCategory.incident, actions: [open], intentIdentifiers: [],
+                  hiddenPreviewsBodyPlaceholder: String(localized: "Incident update"), options: []),
             .init(identifier: PushCategory.test, actions: [], intentIdentifiers: [], options: []),
         ]
         UNUserNotificationCenter.current().setNotificationCategories(categories)

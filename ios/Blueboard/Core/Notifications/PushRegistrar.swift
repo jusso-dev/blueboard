@@ -12,8 +12,13 @@ final class PushRegistrar {
     private(set) var authorization: UNAuthorizationStatus = .notDetermined
     private(set) var lastError: String?
     private(set) var registered = false
-    /// The token we last uploaded, so sign-out can remove exactly this device. Not a source of truth for anything else.
-    private var currentToken: String?
+    /// The token we last uploaded, kept in the Keychain so sign-out can remove exactly this device even right after a
+    /// cold start, before APNs calls back. Not a source of truth for anything else.
+    private static let tokenKey = "push.token"
+    private var currentToken: String? {
+        get { Keychain.get(Self.tokenKey).flatMap { String(data: $0, encoding: .utf8) } }
+        set { Keychain.set(newValue.map { Data($0.utf8) }, for: Self.tokenKey) }
+    }
     private var api: BoardAPI?
 
     func refreshAuthorization() async {
@@ -23,6 +28,7 @@ final class PushRegistrar {
     /// Called once signed in: remember the API and ask APNs for a token (no prompt).
     func activate(api: BoardAPI) async {
         self.api = api
+        SignedInFlag.set(true)
         await refreshAuthorization()
         UIApplication.shared.registerForRemoteNotifications()
     }
@@ -65,8 +71,14 @@ final class PushRegistrar {
         }
     }
 
+    /// Stops this phone receiving board pushes: removes the device from the board while the credential still works,
+    /// then unregisters from APNs so the token dies anyway (the board deletes a dead token on its next push), and tells
+    /// the notification extension nobody is signed in. Safe to call with no API (an expired session).
     func unregister(api: BoardAPI?) async {
         if let token = currentToken, let api { try? await api.unregisterDevice(token: token) }
+        currentToken = nil
+        SignedInFlag.set(false)
+        UIApplication.shared.unregisterForRemoteNotifications()
         self.api = nil
         registered = false
         try? await UNUserNotificationCenter.current().setBadgeCount(0)

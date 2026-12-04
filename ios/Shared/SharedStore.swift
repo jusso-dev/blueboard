@@ -1,10 +1,31 @@
 import Foundation
+import UserNotifications
 
 /// Values shared by the app, the widget and the notification service extension through the App Group.
 /// The app writes a small snapshot after every refresh; the extensions only read it. No tokens or message text live here.
 enum AppGroup {
     static let id = "group.dev.jusso.blueboard"
     static var defaults: UserDefaults { UserDefaults(suiteName: id) ?? .standard }
+}
+
+/// Whether someone is signed in to the app, for the notification service extension: with nobody signed in it replaces
+/// a push's title and body with a generic line, so a signed-out phone never shows board content. A flag only, no identity.
+enum SignedInFlag {
+    private static let key = "board.signed_in"
+    static var isSignedIn: Bool { AppGroup.defaults.bool(forKey: key) }
+    static func set(_ on: Bool) { AppGroup.defaults.set(on, forKey: key) }
+}
+
+/// What a push shows while nobody is signed in: everything a signed-out phone could read is replaced with a generic
+/// line, and the board identifiers in userInfo are dropped. The category stays so tapping still opens the app.
+enum SignedOutRedaction {
+    static func apply(to content: UNMutableNotificationContent) {
+        content.title = String(localized: "Blueboard")
+        content.subtitle = ""
+        content.body = String(localized: "Sign in to see this notification.")
+        content.userInfo = [:]
+        content.threadIdentifier = "signed-out"
+    }
 }
 
 /// What the widget shows: counts and the top incidents needing a person. Written by the app, read by the widget.

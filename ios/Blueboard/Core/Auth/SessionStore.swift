@@ -142,6 +142,8 @@ final class SessionStore {
     /// Called by views when a call comes back 401 after the client's own refresh: the session is over.
     func sessionExpired() async {
         guard phase == .signedIn else { return }
+        // The credential is dead, so the board can't be told; unregistering from APNs kills the token instead, and the
+        // board drops the device on its next push to it.
         await PushRegistrar.shared.unregister(api: nil)
         await reset(keepBoard: true)
         error = EntraAuth.Failure.signInRequired.errorDescription
@@ -159,6 +161,7 @@ final class SessionStore {
     }
 
     private func reset(keepBoard: Bool) async {
+        SignedInFlag.set(false)
         await tokens.clear()
         Keychain.set(nil, for: Key.tokens)
         Keychain.set(nil, for: Key.devHandle)

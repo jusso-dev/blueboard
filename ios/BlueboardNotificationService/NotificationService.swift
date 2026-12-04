@@ -14,6 +14,12 @@ final class NotificationService: UNNotificationServiceExtension {
             return
         }
         best = content
+        // Nobody signed in (signed out, session expired, or a push raced sign-out): show no board content.
+        if !SignedInFlag.isSignedIn {
+            SignedOutRedaction.apply(to: content)
+            deliver()
+            return
+        }
         let bb = content.userInfo[PushKeys.root] as? [String: Any] ?? [:]
         let event = bb[PushKeys.event] as? String ?? ""
 

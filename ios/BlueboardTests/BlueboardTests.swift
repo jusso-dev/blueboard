@@ -1,4 +1,5 @@
 import Foundation
+import UserNotifications
 import Testing
 @testable import Blueboard
 
@@ -440,5 +441,31 @@ import Testing
         #expect(r.tab == .home && r.homePath.count == 1)
         r.handle(url: URL(string: "blueboard://watchlists")!)
         #expect(r.tab == .home && r.homePath.count == 1)
+    }
+}
+
+@Suite(.serialized) struct SignedOutPushTests {
+    @Test func signedOutRedactionHidesBoardContent() {
+        let c = UNMutableNotificationContent()
+        c.title = "Credential theft on ws-042"
+        c.subtitle = "Needs your approval · INC 1001"
+        c.body = "Action: Isolate device (MDE)\nTarget: ws-042"
+        c.categoryIdentifier = "BB_ACTION"
+        c.userInfo = ["bb": ["incident_graph_id": "1001", "action_id": "a1"]]
+        SignedOutRedaction.apply(to: c)
+        let shown = [c.title, c.subtitle, c.body].joined(separator: " ")
+        #expect(!shown.contains("ws-042"))
+        #expect(!shown.contains("1001"))
+        #expect(c.userInfo.isEmpty)
+        #expect(c.categoryIdentifier == "BB_ACTION")
+    }
+
+    @Test func signedInFlagRoundTripsThroughTheAppGroup() {
+        let before = SignedInFlag.isSignedIn
+        defer { SignedInFlag.set(before) }
+        SignedInFlag.set(true)
+        #expect(SignedInFlag.isSignedIn)
+        SignedInFlag.set(false)
+        #expect(!SignedInFlag.isSignedIn)
     }
 }

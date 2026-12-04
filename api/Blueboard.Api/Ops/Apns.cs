@@ -281,6 +281,11 @@ public sealed class ApnsClient(HttpClient http, Settings settings, ApnsTokenCach
 public sealed class PushDevices(Db db, Audit audit, Settings settings)
 {
     public const int MaxPerPerson = 10;
+    /// <summary>
+    /// A device not seen for this long gets no pushes and is deleted on the next push to its owner. The app re-registers
+    /// on every launch, so a phone that is signed out, whose session expired, or that was wiped stops being refreshed.
+    /// </summary>
+    public const int MaxAgeDays = 30;
 
     private static void RequireHuman(Principal p)
     {
@@ -417,6 +422,14 @@ public sealed partial class Notifier
         if (Apns.Problem(settings) is { } problem) throw new BoardException(problem);
         if (n.Recipients.Count == 0) return "nobody to push to";
         var devices = new List<(string Token, string Environment)>();
+        await using (var age = db.Command("""
+            delete from push_devices d using principals p
+            where p.id = d.principal_id and p.handle = any(@h) and d.last_seen_at < now() - make_interval(days => @days)
+            """).With("h", n.Recipients.ToArray()).With("days", PushDevices.MaxAgeDays))
+        {
+            var aged = await age.ExecuteNonQueryAsync(ct);
+            if (aged > 0) _log.LogInformation("apns: removed {Count} device(s) not seen for {Days} days", aged, PushDevices.MaxAgeDays);
+        }
         await using (var cmd = db.Command("""
             select d.token, d.environment from push_devices d join principals p on p.id = d.principal_id
             where p.handle = any(@h) and p.kind = 'human' and p.enabled and d.bundle_id = @b
