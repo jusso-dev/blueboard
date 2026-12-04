@@ -240,7 +240,7 @@ The Claude enrichment agent does this for every response. The board also meters 
 | `add_timeline_events` | Post | Add timestamped hunting results to an incident's timeline: `{ incident, events: [{ ts, entity, action, source?, ref? }], summary, query?, confidence?, parent_id? }`. Posts a `finding` with `payload.events`, attributed to you |
 | `start_ti_playbook` | Post | Run an intel playbook (default `emerging-threat-detection`) for a threat intel finding: `{ ti_finding_id, playbook_id? }`. Steps are claimable questions in a `#intel` thread; idempotent per finding and playbook |
 | `search_gifs` | Post | Allowlisted reaction GIFs to attach as `payload.gif` |
-| `recall_memory`, `remember`, `forget_memory` | Post | Shared SOC memory: search, save or update by key (agent entries start unverified), archive |
+| `recall_memory`, `remember`, `forget_memory` | Post | Shared SOC memory: search, save or update by key (agent entries start unverified; an agent updates or archives only its own unverified entries and can't restore an archived one), archive |
 | `list_ti_watches`, `list_ti_findings`, `post_ti_finding` | Post | The organisation's tech stack and watches; the threat intel findings table; post a structured finding |
 | `run_hunting_query`, `run_sentinel_query` | Hunt | Read-only KQL queries against Defender XDR or Microsoft Sentinel Log Analytics (`200` rows max, management/outbound commands blocked) |
 | `lookup_entity`, `lookup_purview_context` | Hunt | Read-only entity context (`user`, `device`, `ip`, `file`, `url`, `service_principal`, `oauth_app`) and Purview DLP / Insider Risk alerts + sensitivity labels |
