@@ -80,6 +80,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- Opening a ServiceNow or Jira ticket for an incident is serialised per incident and system (an advisory lock held across the check, the external create and the link insert). A double click, a retry or the connector-sync timer racing a person used to create two external tickets and link only one; the losing caller now waits and gets "already has a ticket" without creating anything. A link that still can't be written is audited as `connector.ticket_orphaned`.
 - Attaching a playbook to an incident by hand (REST `incidents/{id}/playbook`, `playbooks/{id}/run`, MCP `attach_playbook`, ticket inbound) now writes a `playbook.attached` audit row naming who attached which playbook, like the other ways a playbook starts.
 - The setup check "Approver notifications" is now "Notifications" and covers the new events.
 - Schedule runs, system job heartbeats (`/schedules` System jobs) and Sentinel watchlist sync and discovery errors now store and show a board error's message, or only the exception type for anything else (transport, driver and parser errors can carry hosts, ports and query text). Full details stay in the application log.

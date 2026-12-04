@@ -26,13 +26,28 @@ public sealed class ConnectorTests(TestBoard t) : IClassFixture<TestBoard>
     private sealed class FakeVendors : HttpMessageHandler
     {
         public int Writes;
+        /// <summary>ServiceNow tickets created; CreateDelay holds each create open so concurrent callers overlap.</summary>
+        public int Creates;
+        public TimeSpan CreateDelay = TimeSpan.Zero;
+        /// <summary>Off: every create answers with the same ticket (the other tests). On: each create is a new ticket.</summary>
+        public bool DistinctTickets;
         /// <summary>Ana's Okta login: change it to simulate the login moving after the request.</summary>
         public string Login = "ana.okta@corp.example";
         public string Email = "ana@contoso.com";
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
         {
             var path = req.RequestUri!.AbsolutePath;
             if (req.Method != HttpMethod.Get) Interlocked.Increment(ref Writes);
+            if (req.Method == HttpMethod.Post && path.StartsWith("/api/now/table/incident", StringComparison.Ordinal))
+            {
+                var n = Interlocked.Increment(ref Creates);
+                if (CreateDelay > TimeSpan.Zero) await Task.Delay(CreateDelay, ct);
+                if (DistinctTickets)
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent($$$"""{"result":{"sys_id":"{{{Guid.NewGuid():N}}}","number":"INC00{{{90000 + n}}}"}}""", Encoding.UTF8, "application/json"),
+                    };
+            }
             var json = path switch
             {
                 _ when path.StartsWith("/api/now/table/incident", StringComparison.Ordinal) && req.Method == HttpMethod.Post =>
@@ -44,7 +59,7 @@ public sealed class ConnectorTests(TestBoard t) : IClassFixture<TestBoard>
                 _ => """{"errorSummary":"Not found"}""",
             };
             var status = json.Contains("Not found") ? HttpStatusCode.NotFound : HttpStatusCode.OK;
-            return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") });
+            return new HttpResponseMessage(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
         }
     }
 
@@ -83,6 +98,33 @@ public sealed class ConnectorTests(TestBoard t) : IClassFixture<TestBoard>
     {
         var existing = (await hub.IncidentAsync(t.IncidentId, Ct)).Tickets.FirstOrDefault(x => x.System == "servicenow");
         return existing?.Key ?? (await hub.CreateTicketAsync(await t.As("analyst"), TestBoard.IncidentGraphId, "servicenow", Ct)).Key;
+    }
+
+    [DbFact]
+    public async Task Two_people_opening_a_ticket_at_once_create_one_external_ticket()
+    {
+        const string graphId = "77101";
+        await t.Ingest.UpsertAsync(TestBoard.SampleIncident(graphId), Ct);
+        var (hub, _, fake) = Build(new Policy());
+        fake.CreateDelay = TimeSpan.FromMilliseconds(300);
+        fake.DistinctTickets = true;
+        var a = await t.As("analyst");
+        var b = await t.As("analyst2");
+        var both = await Task.WhenAll(
+            Try(() => hub.CreateTicketAsync(a, graphId, "servicenow", Ct)),
+            Try(() => hub.CreateTicketAsync(b, graphId, "servicenow", Ct)));
+
+        Assert.Equal(1, fake.Creates);
+        Assert.Single(both, r => r is ConnectorHub.TicketChip);
+        Assert.Single(both, r => r is BoardException { Status: 409 });
+        var id = (await t.Board.ResolveIncidentAsync(graphId, Ct))!.Value;
+        Assert.Equal(1, await t.ScalarAsync("select count(*) from ticket_links where incident_id = @i", ("i", id)));
+
+        static async Task<object> Try(Func<Task<ConnectorHub.TicketChip>> f)
+        {
+            try { return await f(); }
+            catch (BoardException ex) { return ex; }
+        }
     }
 
     [DbFact]
