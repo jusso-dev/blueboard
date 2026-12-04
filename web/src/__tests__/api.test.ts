@@ -10,7 +10,7 @@ vi.mock("../lib/auth", () => ({
   current: () => ({ mode: auth.mode, apiBase: "https://board.example/api" }),
 }));
 
-import { api, ApiError, download, FORCED_REFRESH_MS, isLive, livePoll, resetForcedRefresh, setLive, showsError } from "../lib/api";
+import { api, ApiError, download, FORCED_REFRESH_MS, forgetLive, isLive, livePoll, resetForcedRefresh, resetLive, setLive, showsError } from "../lib/api";
 
 const fetchMock = vi.fn<typeof fetch>();
 
@@ -19,6 +19,7 @@ beforeEach(() => {
   auth.authHeaders.mockClear();
   fetchMock.mockReset();
   resetForcedRefresh();
+  resetLive();
   vi.stubGlobal("fetch", fetchMock);
 });
 
@@ -165,6 +166,25 @@ describe("the live dot", () => {
     }
     fetchMock.mockResolvedValueOnce(json(200, { ok: true }));
     await livePoll("/status");
+    expect(isLive()).toBe(true);
+  });
+
+  it("stays grey until every failing view has refreshed, not on another view's success", async () => {
+    fetchMock.mockResolvedValueOnce(json(429, { error: "slow down" }));
+    await rejection(livePoll("/intel"));
+    fetchMock.mockResolvedValueOnce(json(200, { ok: true }));
+    await livePoll("/status");
+    expect(isLive()).toBe(false);
+    fetchMock.mockResolvedValueOnce(json(200, { ok: true }));
+    await livePoll("/intel");
+    expect(isLive()).toBe(true);
+  });
+
+  it("turns green again when the failing view is closed", async () => {
+    fetchMock.mockResolvedValueOnce(json(503, { error: "down" }));
+    await rejection(livePoll("/memory"));
+    expect(isLive()).toBe(false);
+    forgetLive("/memory");
     expect(isLive()).toBe(true);
   });
 });

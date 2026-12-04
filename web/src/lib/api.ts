@@ -308,23 +308,45 @@ const statusListeners = new Set<(ok: boolean) => void>();
  * One shared cache keyed by path: the shell, the rail and a page all asking for /actions?status=pending_approval
  * share one request per tick instead of one each.
  */
+/** Paths whose last poll failed with an error a page hides behind its last good data. */
+const failing = new Set<string>();
+
+/** Tests only: every view current again. */
+export function resetLive() {
+  failing.clear();
+  setLive(true);
+}
+
 /**
- * The poll's fetch. Every failure that showsError hides behind the last good data (network, 429, 5xx) also greys the
- * live dot, so a held view never looks current while its refreshes are failing.
+ * The poll's fetch. Every failure that showsError hides behind the last good data (network, 429, 5xx) greys the live
+ * dot, and it stays grey until each such view has refreshed: another view succeeding doesn't make a held one current.
  */
 export async function livePoll(path: string): Promise<unknown> {
   try {
     const data = await api<unknown>(path);
-    setLive(true);
+    failing.delete(path);
+    setLive(failing.size === 0);
     return data;
   } catch (e) {
     const err = e instanceof ApiError ? e : new ApiError(String(e), 0);
-    if (err.status === 0 || err.status === 429 || err.status >= 500) setLive(false);
+    if (err.status === 0 || err.status === 429 || err.status >= 500) {
+      failing.add(path);
+      setLive(false);
+    } else {
+      // A refusal shows its own error on the page; it isn't stale data on screen.
+      failing.delete(path);
+      setLive(failing.size === 0);
+    }
     throw err;
   }
 }
 
-const cache = new LiveCache(livePoll);
+/** A view that closes while failing no longer holds the dot grey: nothing stale of it is on screen. */
+export function forgetLive(path: string) {
+  if (failing.delete(path)) setLive(failing.size === 0);
+}
+
+const cache = new LiveCache(livePoll, forgetLive);
 
 function ensureTicker() {
   if (timer || typeof window === "undefined") return;

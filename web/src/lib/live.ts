@@ -28,7 +28,11 @@ function stableJson(value: unknown): string | undefined {
 export class LiveCache {
   private entries = new Map<string, Entry>();
 
-  constructor(private fetcher: (path: string) => Promise<unknown>) {}
+  /** onDrop: called when the last subscriber of a path leaves and its entry is discarded. */
+  constructor(
+    private fetcher: (path: string) => Promise<unknown>,
+    private onDrop: (path: string) => void = () => {},
+  ) {}
 
   /** Snapshot for a path (stable object until it changes, as useSyncExternalStore needs). */
   get<T>(path: string): Snapshot<T> {
@@ -49,7 +53,10 @@ export class LiveCache {
       const cur = this.entries.get(path);
       if (!cur) return;
       cur.subscribers.delete(onChange);
-      if (cur.subscribers.size === 0) this.entries.delete(path);
+      if (cur.subscribers.size === 0) {
+        this.entries.delete(path);
+        this.onDrop(path);
+      }
     };
   }
 
