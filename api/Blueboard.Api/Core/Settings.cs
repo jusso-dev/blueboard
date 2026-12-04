@@ -3,6 +3,8 @@ namespace Blueboard.Api.Core;
 /// <summary>App settings (environment variables). Read once at startup.</summary>
 public sealed record Settings
 {
+    private bool PrintMembers(System.Text.StringBuilder b) => SettingsPrinter.Print(this, b);
+
     public string? DatabaseUrl { get; init; }
     public string? PgHost { get; init; }
     public string? PgUser { get; init; }

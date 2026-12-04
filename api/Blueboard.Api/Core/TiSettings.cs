@@ -6,6 +6,8 @@ namespace Blueboard.Api.Core;
 /// </summary>
 public sealed record TiSettings
 {
+    private bool PrintMembers(System.Text.StringBuilder b) => SettingsPrinter.Print(this, b);
+
     public bool PwnWatch { get; init; }
     public bool Kev { get; init; }
     public bool Epss { get; init; }
