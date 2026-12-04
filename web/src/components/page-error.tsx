@@ -26,7 +26,7 @@ export function PageError({ inShell = false }: { inShell?: boolean }) {
     <div role="alert" className={inShell ? "mx-auto max-w-md px-6 py-16 text-center" : "mx-auto max-w-md px-6 py-24 text-center"}>
       <p className="text-sm font-medium text-ink-2">{title}</p>
       {detail && <p className="mt-1 text-ui text-muted [overflow-wrap:anywhere]">{detail}</p>}
-      {!staleBuild && <p className="mt-1 text-ui text-muted">Your other pages and the board itself are unaffected.</p>}
+      {inShell && !staleBuild && <p className="mt-1 text-ui text-muted">Your other pages and the board itself are unaffected.</p>}
       <div className="mt-4 flex items-center justify-center gap-3">
         <Button onClick={() => location.reload()}>Reload</Button>
         <Link to="/" reloadDocument={!inShell} className="text-ui text-accent underline-offset-4 hover:underline">

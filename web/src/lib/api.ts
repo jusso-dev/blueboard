@@ -213,10 +213,26 @@ export class ApiError extends Error {
  */
 export const FORCED_REFRESH_MS = 30_000;
 let lastForcedRefresh = Number.NEGATIVE_INFINITY;
+/** The forced refresh in flight, or the last one's result while it is recent: shared by every request that 401s. */
+let sharedRefresh: Promise<Record<string, string> | null> | null = null;
 
 /** Tests only: forget when the last forced refresh happened. */
 export function resetForcedRefresh() {
   lastForcedRefresh = Number.NEGATIVE_INFINITY;
+  sharedRefresh = null;
+}
+
+/**
+ * New headers after a 401. Starts a forced refresh at most every FORCED_REFRESH_MS; a request that 401s while one is
+ * in flight, or soon after, waits for that one and retries with its token instead of failing. Each request retries
+ * once, so a token the API keeps refusing still ends in a 401 rather than a loop.
+ */
+function refreshedHeaders(): Promise<Record<string, string> | null> {
+  if (!sharedRefresh || Date.now() - lastForcedRefresh >= FORCED_REFRESH_MS) {
+    lastForcedRefresh = Date.now();
+    sharedRefresh = authHeaders(true);
+  }
+  return sharedRefresh;
 }
 
 async function authedFetch(path: string, init?: RequestInit, defaultHeaders?: Record<string, string>): Promise<Response> {
@@ -230,10 +246,14 @@ async function authedFetch(path: string, init?: RequestInit, defaultHeaders?: Re
     });
   const res = await send(headers);
   // A cached Entra access token can expire right at a clock-skew boundary: refresh silently once before signing out.
-  if (res.status === 401 && current().mode === "entra" && Date.now() - lastForcedRefresh >= FORCED_REFRESH_MS) {
-    lastForcedRefresh = Date.now();
-    const fresh = await authHeaders(true);
+  if (res.status === 401 && current().mode === "entra") {
+    const fresh = await refreshedHeaders().catch((e) => {
+      sharedRefresh = null;
+      throw e;
+    });
     if (fresh === null) throw new ApiError("sign in required", 401);
+    // The shared refresh returned the token this request already sent: retrying can't help.
+    if (fresh.authorization === headers.authorization) return res;
     return send(fresh);
   }
   return res;
@@ -288,17 +308,23 @@ const statusListeners = new Set<(ok: boolean) => void>();
  * One shared cache keyed by path: the shell, the rail and a page all asking for /actions?status=pending_approval
  * share one request per tick instead of one each.
  */
-const cache = new LiveCache(async (path) => {
+/**
+ * The poll's fetch. Every failure that showsError hides behind the last good data (network, 429, 5xx) also greys the
+ * live dot, so a held view never looks current while its refreshes are failing.
+ */
+export async function livePoll(path: string): Promise<unknown> {
   try {
     const data = await api<unknown>(path);
     setLive(true);
     return data;
   } catch (e) {
     const err = e instanceof ApiError ? e : new ApiError(String(e), 0);
-    if (err.status === 0 || err.status >= 500) setLive(false);
+    if (err.status === 0 || err.status === 429 || err.status >= 500) setLive(false);
     throw err;
   }
-});
+}
+
+const cache = new LiveCache(livePoll);
 
 function ensureTicker() {
   if (timer || typeof window === "undefined") return;
@@ -307,6 +333,11 @@ function ensureTicker() {
   };
   timer = setInterval(tick, POLL_MS);
   document.addEventListener("visibilitychange", tick);
+}
+
+/** Whether the last poll reached the API (the live dot). */
+export function isLive(): boolean {
+  return lastOk;
 }
 
 export function setLive(ok: boolean) {

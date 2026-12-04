@@ -37,7 +37,7 @@ export function Shell() {
 /** Idle sign-out at the limit the API reports (SESSION_IDLE_MINUTES). */
 function SessionIdle() {
   const { data: s } = useLiveQuery<BoardStatus>("/status");
-  return <IdleSignOut minutes={s?.session_idle_minutes ?? 0} />;
+  return <IdleSignOut minutes={s?.session_idle_minutes} />;
 }
 
 /**

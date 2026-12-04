@@ -2,14 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const auth = vi.hoisted(() => ({
   mode: "entra" as "entra" | "dev",
-  authHeaders: vi.fn(async (_force?: boolean): Promise<Record<string, string> | null> => ({ authorization: "Bearer t" })),
+  // A forced refresh hands out a new token, as MSAL does.
+  authHeaders: vi.fn(async (force?: boolean): Promise<Record<string, string> | null> => ({ authorization: force ? "Bearer fresh" : "Bearer t" })),
 }));
 vi.mock("../lib/auth", () => ({
   authHeaders: auth.authHeaders,
   current: () => ({ mode: auth.mode, apiBase: "https://board.example/api" }),
 }));
 
-import { api, ApiError, download, FORCED_REFRESH_MS, resetForcedRefresh, showsError } from "../lib/api";
+import { api, ApiError, download, FORCED_REFRESH_MS, isLive, livePoll, resetForcedRefresh, setLive, showsError } from "../lib/api";
 
 const fetchMock = vi.fn<typeof fetch>();
 
@@ -97,6 +98,22 @@ describe("api() after a 401", () => {
     expect(auth.authHeaders.mock.calls.filter((c) => c[0] === true)).toHaveLength(2);
   });
 
+  it("requests that 401 together share one refresh and each retry with the new token", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    auth.authHeaders.mockImplementation(async (force?: boolean) => {
+      if (force) await gate;
+      return { authorization: force ? "Bearer fresh" : "Bearer t" };
+    });
+    fetchMock.mockImplementation(async (_url, init) =>
+      (init?.headers as Record<string, string>).authorization === "Bearer fresh" ? json(200, { ok: true }) : json(401, { error: "token expired" }));
+    const both = Promise.all([api("/channels"), api("/me")]);
+    await vi.waitFor(() => expect(auth.authHeaders.mock.calls.filter((c) => c[0] === true)).toHaveLength(1));
+    release();
+    expect(await both).toEqual([{ ok: true }, { ok: true }]);
+    expect(auth.authHeaders.mock.calls.filter((c) => c[0] === true)).toHaveLength(1);
+  });
+
   it("reports sign-in required when the refresh needs interaction", async () => {
     fetchMock.mockResolvedValueOnce(json(401, { error: "expired" }));
     auth.authHeaders.mockResolvedValueOnce({ authorization: "Bearer t" }).mockResolvedValueOnce(null);
@@ -135,5 +152,19 @@ describe("showsError() keeps the page on a transient poll failure", () => {
   });
   it("shows nothing without an error", () => {
     expect(showsError(null, undefined)).toBe(false);
+  });
+});
+
+describe("the live dot", () => {
+  it("greys on every failure a page hides behind its last good data, rate limits included", async () => {
+    for (const status of [429, 503]) {
+      setLive(true);
+      fetchMock.mockResolvedValueOnce(json(status, { error: "busy" }));
+      await rejection(livePoll("/status"));
+      expect(isLive()).toBe(false);
+    }
+    fetchMock.mockResolvedValueOnce(json(200, { ok: true }));
+    await livePoll("/status");
+    expect(isLive()).toBe(true);
   });
 });

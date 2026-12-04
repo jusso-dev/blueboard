@@ -78,15 +78,16 @@ export type IdleEnv = {
  * Watches for input and checks the clock every second. If the stored last activity is already past the limit when it
  * starts, it expires at once instead of recording this mount as activity. Input in this tab or (through storage) any other resets the
  * clock; storage is written at most every 5 s so typing doesn't hammer it. Calls onExpire once, then stops. Returns
- * a cleanup. With minutes <= 0 it does nothing.
+ * a cleanup. With minutes <= 0 it only records that the limit is off. Call it only with a limit the API confirmed.
  */
 export function watchIdle(minutes: number, env: IdleEnv): { touch: () => void; stop: () => void } {
-  if (minutes <= 0) return { touch: () => {}, stop: () => {} };
+  // The limit the API confirmed, 0 (off) included, so a board reopened later checks the current limit, not an old one.
   try {
-    env.store?.setItem(LIMIT_KEY, String(minutes));
+    env.store?.setItem(LIMIT_KEY, String(Math.max(0, minutes)));
   } catch {
     // Without storage the reopen check can't run; the in-tab timer still does.
   }
+  if (minutes <= 0) return { touch: () => {}, stop: () => {} };
   // A board reopened after sitting idle past the limit (no tab open to notice) signs out now, before this tab's
   // mount counts as activity.
   if (sessionStale(env.store, env.now(), minutes)) {

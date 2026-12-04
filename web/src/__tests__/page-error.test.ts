@@ -14,12 +14,12 @@ vi.mock("../lib/auth", () => ({
 import { describeRouteError, PageError } from "../components/page-error";
 import { routes } from "../routes";
 
-async function renderFailing(error: unknown) {
+async function renderFailing(error: unknown, inShell = true) {
   const router = createMemoryRouter(
     [
       {
         path: "/",
-        errorElement: createElement(PageError, { inShell: true }),
+        errorElement: createElement(PageError, { inShell }),
         loader: () => {
           throw error;
         },
@@ -42,6 +42,13 @@ describe("router error screen", () => {
     expect(html).toContain('role="alert"');
     expect(html).not.toContain("at ");
     expect(html).not.toContain("PAGE-BODY");
+  });
+
+  it("says the rest of the board is fine only when the shell survived", async () => {
+    expect(await renderFailing(new Error("page broke"))).toContain("the board itself are unaffected");
+    const top = await renderFailing(new Error("shell broke"), false);
+    expect(top).not.toContain("unaffected");
+    expect(top).toContain("Reload");
   });
 
   it("tells the user to reload after a deployment replaced the app's files", () => {

@@ -113,6 +113,17 @@ describe("watchIdle (the idle sign-out timer)", () => {
   });
 });
 
+describe("the stored idle limit", () => {
+  it("records a confirmed off (0) so a reopened board doesn't apply an old limit", () => {
+    const items = new Map<string, string>([[LIMIT_KEY, "15"], [ACTIVITY_KEY, "0"]]);
+    const store = { getItem: (k: string) => items.get(k) ?? null, setItem: (k: string, v: string) => void items.set(k, v) };
+    const w = watchIdle(0, { target: new EventTarget(), store, now: () => 10 * 3600_000, onState: () => {}, onExpire: () => {} });
+    w.stop();
+    expect(items.get(LIMIT_KEY)).toBe("0");
+    expect(sessionStale(store, 10 * 3600_000)).toBe(false);
+  });
+});
+
 describe("sessionStale (checked before a cached sign-in is restored)", () => {
   const store = (items: Record<string, string>) => ({ getItem: (k: string) => items[k] ?? null });
   const now = 10_000_000;

@@ -31,3 +31,13 @@ describe("polled lists are not live regions", () => {
     expect(src).toMatch(/waiting for approval/);
   });
 });
+
+describe("search status region", () => {
+  it("announces progress, the count, and a failure", async () => {
+    const { searchStatus } = await import("../pages/Search");
+    expect(searchStatus(true, undefined, undefined)).toBe("Searching");
+    expect(searchStatus(false, 1, undefined)).toBe("1 message found");
+    expect(searchStatus(false, undefined, "HTTP 502")).toBe("Search failed: HTTP 502");
+    expect(searchStatus(false, undefined, undefined)).toBe("");
+  });
+});

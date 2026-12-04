@@ -7,11 +7,14 @@ import { Button } from "./ui";
  * Signs the browser out after `minutes` without input (0: off). Shows a warning bar for the last minute with
  * "Stay signed in". Activity is shared across tabs through localStorage.
  */
-export function IdleSignOut({ minutes }: { minutes: number }) {
+export function IdleSignOut({ minutes: confirmed }: { minutes: number | undefined }) {
+  // Undefined while /status loads: watch nothing and leave the stored limit alone until the API says what it is.
+  const minutes = confirmed ?? 0;
   const [state, setState] = useState<IdleState>({ phase: "active", remainingMs: Infinity });
   const watch = useRef<{ touch: () => void } | null>(null);
 
   useEffect(() => {
+    if (confirmed === undefined) return;
     const store = (() => {
       try {
         return window.localStorage;
@@ -22,7 +25,7 @@ export function IdleSignOut({ minutes }: { minutes: number }) {
     const w = watchIdle(minutes, { target: window, store, now: Date.now, onState: setState, onExpire: () => void signOut() });
     watch.current = w;
     return w.stop;
-  }, [minutes]);
+  }, [confirmed, minutes]);
 
   const staySignedIn = () => {
     watch.current?.touch();
