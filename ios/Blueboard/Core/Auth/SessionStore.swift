@@ -142,6 +142,7 @@ final class SessionStore {
             }
             self.me = me
             Keychain.setCodable(CachedMe(me: me), for: "board.me")
+            SignedInFlag.set(me.handle)
             phase = .signedIn
         } catch let e as APIError where offlineOK && (e.isOffline || e.status >= 500 || e.status == 429 || e.status <= 0) {
             // Open with the last known identity; the views show the offline state and retry.
@@ -172,8 +173,11 @@ final class SessionStore {
 
     func signOut(anchor: ASPresentationAnchor?) async {
         await PushRegistrar.shared.unregister(api: api)
-        if let config, !config.isDev, let anchor { await EntraAuth.endSession(config: config, anchor: anchor) }
+        // Clear the local session before the browser logout: if the app is killed while that page is open, the next
+        // launch must not restore the session. The logout only needs the board's configuration, captured here.
+        let logout = config.flatMap { $0.isDev ? nil : $0 }
         await reset(keepBoard: true)
+        if let logout, let anchor { await EntraAuth.endSession(config: logout, anchor: anchor) }
     }
 
     func forgetBoard() async {
@@ -182,12 +186,13 @@ final class SessionStore {
     }
 
     private func reset(keepBoard: Bool) async {
-        SignedInFlag.set(false)
+        SignedInFlag.set(nil)
         await tokens.clear()
         Keychain.set(nil, for: Key.tokens)
         Keychain.set(nil, for: Key.devHandle)
         Keychain.set(nil, for: "board.me")
         BoardSnapshot.clear()
+        Drafts.store.removeAll()
         // The widget would otherwise show the last incidents until its next scheduled refresh.
         WidgetCenter.shared.reloadAllTimelines()
         AppRouter.shared.pendingReply = nil

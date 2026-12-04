@@ -474,12 +474,18 @@ import Testing
         #expect(cleared.isEmpty)
     }
 
-    @Test func signedInFlagRoundTripsThroughTheAppGroup() {
-        let before = SignedInFlag.isSignedIn
+    @Test func aPushShowsOnlyForThePersonItWasBuiltFor() {
+        let before = SignedInFlag.handle
         defer { SignedInFlag.set(before) }
-        SignedInFlag.set(true)
-        #expect(SignedInFlag.isSignedIn)
-        SignedInFlag.set(false)
-        #expect(!SignedInFlag.isSignedIn)
+        SignedInFlag.set(nil)
+        #expect(!SignedInFlag.mayShow(recipient: "ana"))
+        #expect(!SignedInFlag.mayShow(recipient: nil))
+        SignedInFlag.set("ana")
+        #expect(SignedInFlag.mayShow(recipient: "ana"))
+        #expect(SignedInFlag.mayShow(recipient: "ANA"))
+        // Someone else signed in on this phone after the push was sent.
+        #expect(!SignedInFlag.mayShow(recipient: "ben"))
+        // A board too old to say who it's for: shown while someone is signed in, as before.
+        #expect(SignedInFlag.mayShow(recipient: nil))
     }
 }

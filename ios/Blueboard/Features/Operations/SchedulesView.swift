@@ -493,6 +493,9 @@ private struct ScheduleEditorSheet: View {
     @State private var watchlistAlias: String
     @State private var huntTarget: String
     @State private var huntQuery: String
+    /// Kept as loaded: the editor has no fields for these, so saving must not reset them to the defaults.
+    private let huntTimespan: String
+    private let huntPostOnlyIfHits: Bool
     @State private var prompt: String
     @State private var mentions: String
     @State private var busy = false
@@ -515,6 +518,8 @@ private struct ScheduleEditorSheet: View {
         _watchlistAlias = State(initialValue: existing?.config?["alias"]?.string ?? "")
         _huntTarget = State(initialValue: existing?.config?["target"]?.string ?? "defender")
         _huntQuery = State(initialValue: existing?.config?["query"]?.string ?? "DeviceProcessEvents | where ProcessCommandLine has_any ('-enc', 'FromBase64String') | take 25")
+        huntTimespan = existing?.config?["timespan"]?.string ?? "P1D"
+        if case .bool(let only)? = existing?.config?["post_only_if_hits"] { huntPostOnlyIfHits = only } else { huntPostOnlyIfHits = true }
         _prompt = State(initialValue: existing?.config?["prompt"]?.string ?? "Check the last 24h of threat intel findings, CISA KEV additions, and our configured tech-stack watches. For any CVE or campaign overlapping our environment, check exposure and post a concise morning threat picture.")
         let existingMentions = existing?.config?["mentions"]?.array?.compactMap(\.string).joined(separator: ", ")
         _mentions = State(initialValue: existingMentions ?? "enrichment-agent")
@@ -638,7 +643,7 @@ private struct ScheduleEditorSheet: View {
         case "watchlist_sync":
             cfg = .object(["alias": .string(watchlistAlias), "post_summary": .bool(true)])
         case "kql_hunt":
-            cfg = .object(["target": .string(huntTarget), "timespan": .string("P1D"), "query": .string(huntQuery), "post_only_if_hits": .bool(true)])
+            cfg = .object(["target": .string(huntTarget), "timespan": .string(huntTimespan), "query": .string(huntQuery), "post_only_if_hits": .bool(huntPostOnlyIfHits)])
         default:
             let handles = mentions.split(whereSeparator: { $0 == "," || $0 == " " || $0 == ";" })
                 .map { String($0).trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "@", with: "") }

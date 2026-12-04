@@ -122,7 +122,11 @@ final class BoardStore {
         } catch let e as APIError {
             offline = e.isOffline || e.status >= 500
             error = e.message
-            if e.isUnauthorized && poller != nil { stopPolling(); await SessionStore.shared.sessionExpired() }
+            // The board rejected this session, whether a foreground poll or background refresh asked.
+            if e.isUnauthorized {
+                if poller != nil { stopPolling() }
+                await SessionStore.shared.sessionExpired()
+            }
         } catch {
             self.error = error.localizedDescription
         }
@@ -131,6 +135,8 @@ final class BoardStore {
 
     /// Badge = approvals waiting on me + incidents needing a person; widget gets the same numbers.
     private func publish() {
+        // A refresh that finished after sign-out (or after someone else signed in) must not put this board back.
+        guard SignedInFlag.handle == me.handle else { return }
         let approvals = actionableApprovals.count
         let needs = needsHuman.count
         Task { try? await UNUserNotificationCenter.current().setBadgeCount(approvals + needs) }

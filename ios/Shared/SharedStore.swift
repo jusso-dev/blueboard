@@ -8,12 +8,22 @@ enum AppGroup {
     static var defaults: UserDefaults { UserDefaults(suiteName: id) ?? .standard }
 }
 
-/// Whether someone is signed in to the app, for the notification service extension: with nobody signed in it replaces
-/// a push's title and body with a generic line, so a signed-out phone never shows board content. A flag only, no identity.
+/// Who is signed in to the app, for the notification service extension and the widget. The extension shows a push's
+/// content only when it was built for this person (`bb.to`), and the widget shows the board only while someone is
+/// signed in. A handle only, never a credential.
 enum SignedInFlag {
-    private static let key = "board.signed_in"
-    static var isSignedIn: Bool { AppGroup.defaults.bool(forKey: key) }
-    static func set(_ on: Bool) { AppGroup.defaults.set(on, forKey: key) }
+    private static let key = "board.signed_in_handle"
+    static var handle: String? { AppGroup.defaults.string(forKey: key).flatMap { $0.isEmpty ? nil : $0 } }
+    static var isSignedIn: Bool { handle != nil }
+    static func set(_ handle: String?) { AppGroup.defaults.set(handle, forKey: key) }
+
+    /// Whether a push may show its content on this phone now: someone is signed in and it was built for them.
+    /// A push with no recipient is from a board older than the check, and is shown only while someone is signed in.
+    static func mayShow(recipient: String?) -> Bool {
+        guard let me = handle else { return false }
+        guard let recipient, !recipient.isEmpty else { return true }
+        return recipient.caseInsensitiveCompare(me) == .orderedSame
+    }
 }
 
 /// What a push shows while nobody is signed in: everything a signed-out phone could read is replaced with a generic
@@ -78,6 +88,8 @@ enum PushKeys {
     static let channel = "channel"
     static let incidentGraphId = "incident_graph_id"
     static let test = "test"
+    /// The handle the push was built for.
+    static let recipient = "to"
 }
 
 enum PushCategory {

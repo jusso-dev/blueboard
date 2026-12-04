@@ -19,13 +19,17 @@ struct SnapshotEntry: TimelineEntry {
 struct SnapshotProvider: TimelineProvider {
     func placeholder(in context: Context) -> SnapshotEntry { .init(date: .now, snapshot: .placeholder) }
 
+    /// The board, only while someone is signed in: a snapshot left behind (or written by a refresh that finished after
+    /// sign-out) never shows on a signed-out phone.
+    static func current() -> BoardSnapshot? { SignedInFlag.isSignedIn ? BoardSnapshot.load() : nil }
+
     func getSnapshot(in context: Context, completion: @escaping (SnapshotEntry) -> Void) {
-        completion(.init(date: .now, snapshot: context.isPreview ? .placeholder : BoardSnapshot.load()))
+        completion(.init(date: .now, snapshot: context.isPreview ? .placeholder : Self.current()))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<SnapshotEntry>) -> Void) {
         // The app reloads timelines when the numbers change; this is the fallback.
-        completion(Timeline(entries: [.init(date: .now, snapshot: BoardSnapshot.load())], policy: .after(.now.addingTimeInterval(30 * 60))))
+        completion(Timeline(entries: [.init(date: .now, snapshot: Self.current())], policy: .after(.now.addingTimeInterval(30 * 60))))
     }
 }
 

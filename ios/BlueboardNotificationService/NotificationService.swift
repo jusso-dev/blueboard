@@ -14,13 +14,14 @@ final class NotificationService: UNNotificationServiceExtension {
             return
         }
         best = content
-        // Nobody signed in (signed out, session expired, or a push raced sign-out): show no board content.
-        if !SignedInFlag.isSignedIn {
+        let bb = content.userInfo[PushKeys.root] as? [String: Any] ?? [:]
+        // Nobody signed in, or someone other than the person it was built for (the phone changed hands after APNs
+        // accepted the push): show no board content.
+        if !SignedInFlag.mayShow(recipient: bb[PushKeys.recipient] as? String) {
             SignedOutRedaction.apply(to: content)
             deliver()
             return
         }
-        let bb = content.userInfo[PushKeys.root] as? [String: Any] ?? [:]
         let event = bb[PushKeys.event] as? String ?? ""
 
         if content.subtitle.isEmpty, let subtitle = Self.subtitle(event: event, bb: bb) {

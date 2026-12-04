@@ -26,9 +26,9 @@ final class PushRegistrar {
     }
 
     /// Called once signed in: remember the API and ask APNs for a token (no prompt).
-    func activate(api: BoardAPI) async {
+    func activate(api: BoardAPI, handle: String) async {
         self.api = api
-        SignedInFlag.set(true)
+        SignedInFlag.set(handle)
         await refreshAuthorization()
         UIApplication.shared.registerForRemoteNotifications()
     }
@@ -84,7 +84,7 @@ final class PushRegistrar {
     func unregister(api: BoardAPI?) async {
         if let token = currentToken, let api { try? await api.unregisterDevice(token: token) }
         currentToken = nil
-        SignedInFlag.set(false)
+        SignedInFlag.set(nil)
         UIApplication.shared.unregisterForRemoteNotifications()
         self.api = nil
         registered = false
