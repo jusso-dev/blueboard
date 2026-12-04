@@ -15,6 +15,7 @@ type Entry = {
   lastJson: string | undefined;
   subscribers: Set<() => void>;
   inflight: Promise<void> | null;
+  stale: boolean;
 };
 
 function stableJson(value: unknown): string | undefined {
@@ -28,7 +29,17 @@ function stableJson(value: unknown): string | undefined {
 export class LiveCache {
   private entries = new Map<string, Entry>();
 
-  constructor(private fetcher: (path: string) => Promise<unknown>) {}
+  /**
+   * held: whether a failure leaves the last good data on screen as stale (network, rate limit, 5xx), as opposed to a
+   * refusal the page shows. onHealth: called with true when no subscribed path is held stale, false otherwise. Only
+   * the current entry for a path counts, so a late result for a view that closed (or closed and reopened) can't
+   * change it.
+   */
+  constructor(
+    private fetcher: (path: string) => Promise<unknown>,
+    private held: (error: unknown) => boolean = () => false,
+    private onHealth: (ok: boolean) => void = () => {},
+  ) {}
 
   /** Snapshot for a path (stable object until it changes, as useSyncExternalStore needs). */
   get<T>(path: string): Snapshot<T> {
@@ -40,7 +51,7 @@ export class LiveCache {
     let e = this.entries.get(path);
     const first = !e;
     if (!e) {
-      e = { snap: EMPTY, lastJson: undefined, subscribers: new Set(), inflight: null };
+      e = { snap: EMPTY, lastJson: undefined, subscribers: new Set(), inflight: null, stale: false };
       this.entries.set(path, e);
     }
     e.subscribers.add(onChange);
@@ -49,7 +60,10 @@ export class LiveCache {
       const cur = this.entries.get(path);
       if (!cur) return;
       cur.subscribers.delete(onChange);
-      if (cur.subscribers.size === 0) this.entries.delete(path);
+      if (cur.subscribers.size === 0) {
+        this.entries.delete(path);
+        if (cur.stale) this.report();
+      }
     };
   }
 
@@ -64,6 +78,7 @@ export class LiveCache {
     }
     e.inflight = this.fetcher(path).then(
       (data) => {
+        this.mark(e, false);
         const json = stableJson(data);
         if (json !== undefined && json === e.lastJson && e.snap.error === null && !e.snap.loading) {
           return;
@@ -71,7 +86,10 @@ export class LiveCache {
         e.lastJson = json;
         this.set(e, { data, error: null, loading: false });
       },
-      (error: unknown) => this.set(e, { data: e.snap.data, error, loading: false }),
+      (error: unknown) => {
+        this.mark(e, this.held(error));
+        this.set(e, { data: e.snap.data, error, loading: false });
+      },
     ).finally(() => {
       e.inflight = null;
     });
@@ -85,6 +103,23 @@ export class LiveCache {
 
   get paths(): string[] {
     return [...this.entries.keys()];
+  }
+
+  /** True when no subscribed path is showing data its last poll failed to refresh. */
+  get healthy(): boolean {
+    for (const e of this.entries.values()) if (e.stale) return false;
+    return true;
+  }
+
+  private mark(e: Entry, stale: boolean) {
+    if (e.stale === stale) return;
+    e.stale = stale;
+    // An entry already dropped (its view closed) no longer affects health.
+    if ([...this.entries.values()].includes(e)) this.report();
+  }
+
+  private report() {
+    this.onHealth(this.healthy);
   }
 
   private set(e: Entry, snap: Snapshot<unknown>) {

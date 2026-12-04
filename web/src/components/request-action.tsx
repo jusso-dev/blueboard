@@ -1,9 +1,26 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import { api, ApiError, refreshAll, useLiveQuery, type Action, type Assessment, type CatalogEntry, type JsonSchema } from "../lib/api";
+import { api, type ApiError, refreshAll, useLiveQuery, type Action, type Assessment, type CatalogEntry, type JsonSchema } from "../lib/api";
 import { actionsFor, initialParams, MIN_JUSTIFICATION, MODE_WORDS, type ActionTarget } from "../lib/actions";
 import { useMe } from "./shell";
 import { Button, cx, ErrorLine, Input, Select, Tag } from "./ui";
+
+/** The POST /actions body. The justification is trimmed: the API counts its characters. */
+export function requestBody(kind: string, params: Record<string, unknown>, justification: string, incident: string | null) {
+  return { kind, params, justification: justification.trim(), incident };
+}
+
+/** Where to go after filing: the request's thread in #containment, where approvers see it (or a repeat joined). */
+export function requestLocation(a: Pick<Action, "request_message_id">) {
+  return `/channels/containment${a.request_message_id ? `#m-${a.request_message_id}` : ""}`;
+}
+
+/** The message to show when filing failed; a rate limit says when to try again. */
+export function requestError(e: unknown) {
+  const ae = e as Partial<ApiError>;
+  const message = ae?.message || "the request couldn't be filed";
+  return ae?.status === 429 && ae.retryAfter ? `${message} (try again in ${ae.retryAfter}s)` : message;
+}
 
 /** Board.RequestActions maps to the "requester" role. Without it the button is never shown (the API also returns 403). */
 export function useCanRequest() {
@@ -105,14 +122,12 @@ function RequestActionPanel({ targets, incident, onClose }: { targets: [ActionTa
     setBusy(true);
     setErr(null);
     try {
-      const a = await api<Action>("/actions", { method: "POST", body: JSON.stringify({ kind: def.kind, params, justification: justification.trim(), incident }) });
+      const a = await api<Action>("/actions", { method: "POST", body: JSON.stringify(requestBody(def.kind, params, justification, incident)) });
       refreshAll();
       onClose();
-      // Show the request where approvers see it: its thread in #containment.
-      navigate(`/channels/containment${a.request_message_id ? `#m-${a.request_message_id}` : ""}`);
+      navigate(requestLocation(a));
     } catch (e) {
-      const ae = e as ApiError;
-      setErr(ae.status === 429 && ae.retryAfter ? `${ae.message} (try again in ${ae.retryAfter}s)` : ae.message);
+      setErr(requestError(e));
       setBusy(false);
     }
   };

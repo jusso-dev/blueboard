@@ -1,7 +1,7 @@
 import { Link, useNavigate } from "react-router";
 import { useMemo, useState } from "react";
 import { PageHeader, useMe } from "../components/shell";
-import { api, refreshAll, useLiveQuery } from "../lib/api";
+import { api, refreshAll, showsError, useLiveQuery } from "../lib/api";
 import { safeHref } from "../lib/gifs";
 import { Button, cx, Empty, ErrorLine, Input, KindBadge, Select, Tag, Time } from "../components/ui";
 
@@ -114,7 +114,7 @@ export default function IntelPage() {
   const navigate = useNavigate();
   const [key, setKey] = useState("");
 
-  if (error) return <Empty title="Couldn't load threat intel">{error.message}</Empty>;
+  if (showsError(error, data)) return <Empty title="Couldn't load threat intel">{error.message}</Empty>;
   const stale = data?.sources.find((s) => s.id === "pwn.watch" && s.enabled && s.freshness?.stale);
 
   return (

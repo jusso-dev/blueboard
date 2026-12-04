@@ -39,6 +39,9 @@ docs/design/.build-*.html
 # test output
 TestResults/
 
+# local security test runs (reports can quote code and config)
+strix_runs/
+
 # Docusaurus documentation site
 website/node_modules/
 website/build/

@@ -158,7 +158,7 @@ function BudgetForm({ b, onDone }: { b: AgentBudgetRow; onDone: () => void }) {
             <Input inputMode="decimal" className="w-28" value={v as string} onChange={(e) => (set as (x: string) => void)(e.target.value)} placeholder="none" />
           </label>
         ))}
-        <Input required minLength={5} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason (audited)" className="min-w-48 flex-1" />
+        <Input required minLength={5} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason (audited)" aria-label="Reason for this change (audited)" className="min-w-48 flex-1" />
         <Button type="submit" variant="primary" size="sm" loading={busy}>
           Save budget
         </Button>
@@ -348,7 +348,7 @@ function SettingsSection() {
           Quarantine at risk
           <Input inputMode="numeric" className="w-28" value={quarantine} onChange={(e) => setQuarantine(e.target.value)} placeholder="off" />
         </label>
-        <Input required minLength={5} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason (audited)" className="min-w-48 flex-1" />
+        <Input required minLength={5} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason (audited)" aria-label="Reason for this change (audited)" className="min-w-48 flex-1" />
         <Button type="submit" size="sm" variant="primary" loading={busy}>
           Save
         </Button>

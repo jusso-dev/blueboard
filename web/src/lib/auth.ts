@@ -1,4 +1,5 @@
 import type { AccountInfo, IPublicClientApplication } from "@azure/msal-browser";
+import { resetActivity, sessionStale } from "./idle";
 
 /**
  * Microsoft Entra sign-in for the browser (MSAL, authorisation code flow with PKCE).
@@ -30,12 +31,37 @@ export async function devApiConfirms(apiBase: string, fetcher: typeof fetch = fe
   }
 }
 
+const REQUIRED = ["tenant_id", "client_id", "authority", "api_base_url", "scope"] as const;
+
+/**
+ * The web host's /config.json, checked before MSAL sees it: a host that serves index.html for every path, or a
+ * config missing a field, fails with a message naming the problem instead of a JSON parse error or an MSAL one.
+ */
+export function parseConfig(text: string): PublicConfig | DevConfig {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new Error("web host configuration (/config.json) isn't JSON: check the web host serves it and not the app page");
+  }
+  if (!raw || typeof raw !== "object") throw new Error("web host configuration (/config.json) must be a JSON object");
+  const c = raw as Record<string, unknown>;
+  const str = (k: string) => typeof c[k] === "string" && (c[k] as string).trim() !== "";
+  if (c.mode === "dev") {
+    if (!str("api_base_url")) throw new Error("web host configuration (/config.json) is missing api_base_url");
+    return c as DevConfig;
+  }
+  const missing = REQUIRED.filter((k) => !str(k));
+  if (missing.length) throw new Error(`web host configuration (/config.json) is missing ${missing.join(", ")}`);
+  return c as PublicConfig;
+}
+
 export async function initAuth(): Promise<Auth> {
   if (auth) return auth;
   if (import.meta.env.DEV) return (auth = { mode: "dev", apiBase: "/api" });
   const res = await fetch("/config.json", { cache: "no-store" });
-  if (!res.ok) throw new Error("web host configuration missing (/config.json)");
-  const raw = (await res.json()) as PublicConfig | DevConfig;
+  if (!res.ok) throw new Error(`web host configuration missing (/config.json: HTTP ${res.status})`);
+  const raw = parseConfig(await res.text());
   if (raw.mode === "dev") {
     if (!(await devApiConfirms(raw.api_base_url))) throw new Error("the web host is in dev mode but the API does not accept dev sign-in");
     return (auth = { mode: "dev", apiBase: raw.api_base_url });
@@ -59,9 +85,27 @@ export async function initAuth(): Promise<Auth> {
     // Stale or cancelled redirect state shouldn't prevent the app from booting into a cached session or sign-in screen.
     console.warn("auth redirect handling failed", e);
   }
+  const store = storage();
+  if (result?.account) {
+    // A completed interactive sign-in starts the idle clock afresh.
+    resetActivity(store, Date.now());
+  } else if (sessionStale(store, Date.now())) {
+    // Left idle past the limit with no tab open: don't restore the cached session, ask for sign-in instead.
+    await pca.clearCache();
+    resetActivity(store, null);
+    return (auth = { mode: "entra", apiBase: config.api_base_url, pca, config });
+  }
   const acc = result?.account ?? resolveAccount(pca);
   if (acc) pca.setActiveAccount(acc);
   return (auth = { mode: "entra", apiBase: config.api_base_url, pca, config });
+}
+
+function storage(): Storage | null {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
 }
 
 type AccountPca = Pick<IPublicClientApplication, "getActiveAccount" | "getAllAccounts" | "setActiveAccount">;
@@ -86,13 +130,22 @@ export function account(): AccountInfo | null {
   return a.mode === "entra" ? resolveAccount(a.pca) : null;
 }
 
+/** True in local development and the local demo (dev identities, no Entra). */
+export function isDevMode(): boolean {
+  return auth?.mode === "dev";
+}
+
 export async function signIn() {
   const a = current();
   if (a.mode === "entra") await a.pca.loginRedirect({ scopes: [a.config.scope], redirectStartPage: location.href });
+  // The demo host has no Microsoft sign-in: choosing an identity is the sign-in.
+  else location.assign("/dev-login");
 }
 
 export async function signOut() {
   const a = current();
+  // The next sign-in starts a fresh idle clock rather than inheriting the one that just expired.
+  resetActivity(storage(), null);
   if (a.mode === "entra") await a.pca.logoutRedirect({ account: resolveAccount(a.pca) });
   else {
     sessionStorage.removeItem("bb_dev_principal");

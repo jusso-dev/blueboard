@@ -207,6 +207,34 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * A forced token refresh after a 401 happens at most this often. A 401 a new token can't fix (wrong tenant, missing
+ * scope, token issued to another app) would otherwise send every request of every poll tick to Entra.
+ */
+export const FORCED_REFRESH_MS = 30_000;
+let lastForcedRefresh = Number.NEGATIVE_INFINITY;
+/** The forced refresh in flight, or the last one's result while it is recent: shared by every request that 401s. */
+let sharedRefresh: Promise<Record<string, string> | null> | null = null;
+
+/** Tests only: forget when the last forced refresh happened. */
+export function resetForcedRefresh() {
+  lastForcedRefresh = Number.NEGATIVE_INFINITY;
+  sharedRefresh = null;
+}
+
+/**
+ * New headers after a 401. Starts a forced refresh at most every FORCED_REFRESH_MS; a request that 401s while one is
+ * in flight, or soon after, waits for that one and retries with its token instead of failing. Each request retries
+ * once, so a token the API keeps refusing still ends in a 401 rather than a loop.
+ */
+function refreshedHeaders(): Promise<Record<string, string> | null> {
+  if (!sharedRefresh || Date.now() - lastForcedRefresh >= FORCED_REFRESH_MS) {
+    lastForcedRefresh = Date.now();
+    sharedRefresh = authHeaders(true);
+  }
+  return sharedRefresh;
+}
+
 async function authedFetch(path: string, init?: RequestInit, defaultHeaders?: Record<string, string>): Promise<Response> {
   const headers = await authHeaders();
   if (headers === null) throw new ApiError("sign in required", 401);
@@ -219,11 +247,26 @@ async function authedFetch(path: string, init?: RequestInit, defaultHeaders?: Re
   const res = await send(headers);
   // A cached Entra access token can expire right at a clock-skew boundary: refresh silently once before signing out.
   if (res.status === 401 && current().mode === "entra") {
-    const fresh = await authHeaders(true);
+    const fresh = await refreshedHeaders().catch((e) => {
+      sharedRefresh = null;
+      throw e;
+    });
     if (fresh === null) throw new ApiError("sign in required", 401);
+    // The shared refresh returned the token this request already sent: retrying can't help.
+    if (fresh.authorization === headers.authorization) return res;
     return send(fresh);
   }
   return res;
+}
+
+/**
+ * The API's `{ "error": "..." }` text when the body has one, otherwise the status line. HTTP/2 has no reason phrase,
+ * so a proxy's HTML 502 would otherwise become an empty message.
+ */
+async function errorFrom(res: Response): Promise<ApiError> {
+  const body: unknown = await res.json().catch(() => null);
+  const text = body && typeof body === "object" && typeof (body as { error?: unknown }).error === "string" ? (body as { error: string }).error : "";
+  return new ApiError(text || res.statusText || `HTTP ${res.status}`, res.status, res.headers.get("retry-after"));
 }
 
 /**
@@ -233,15 +276,17 @@ async function authedFetch(path: string, init?: RequestInit, defaultHeaders?: Re
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await authedFetch(path, init, { "content-type": "application/json" });
   if (res.status === 204) return undefined as T;
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(body.error ?? res.statusText, res.status, res.headers.get("retry-after"));
+  if (!res.ok) throw await errorFrom(res);
+  // A success that isn't JSON is a proxy sign-in page or a web host's index.html (a wrong api_base_url), never the API.
+  const body: unknown = await res.json().catch(() => undefined);
+  if (body === undefined || body === null) throw new ApiError("unexpected response from the board API (not JSON)", 502);
   return body as T;
 }
 
 /** Fetch a file from the API with auth and save it (CSV export). Links can't carry a bearer token. */
 export async function download(path: string, filename: string) {
   const res = await authedFetch(path);
-  if (!res.ok) throw new ApiError(res.statusText, res.status);
+  if (!res.ok) throw await errorFrom(res);
   const url = URL.createObjectURL(await res.blob());
   const a = document.createElement("a");
   a.href = url;
@@ -263,17 +308,26 @@ const statusListeners = new Set<(ok: boolean) => void>();
  * One shared cache keyed by path: the shell, the rail and a page all asking for /actions?status=pending_approval
  * share one request per tick instead of one each.
  */
-const cache = new LiveCache(async (path) => {
+/** A poll failure a page hides behind its last good data (showsError): network, rate limit or 5xx. */
+export function heldFailure(e: unknown): boolean {
+  const status = e instanceof ApiError ? e.status : 0;
+  return status === 0 || status === 429 || status >= 500;
+}
+
+/** The poll's fetch, with errors normalised to ApiError. */
+async function livePoll(path: string): Promise<unknown> {
   try {
-    const data = await api<unknown>(path);
-    setLive(true);
-    return data;
+    return await api<unknown>(path);
   } catch (e) {
-    const err = e instanceof ApiError ? e : new ApiError(String(e), 0);
-    if (err.status === 0 || err.status >= 500) setLive(false);
-    throw err;
+    throw e instanceof ApiError ? e : new ApiError(String(e), 0);
   }
-});
+}
+
+/**
+ * The live dot is grey while any open view is showing data its last poll couldn't refresh, and turns green once each
+ * has refreshed or closed. Another view succeeding doesn't make a held one current.
+ */
+const cache = new LiveCache(livePoll, heldFailure, setLive);
 
 function ensureTicker() {
   if (timer || typeof window === "undefined") return;
@@ -282,6 +336,11 @@ function ensureTicker() {
   };
   timer = setInterval(tick, POLL_MS);
   document.addEventListener("visibilitychange", tick);
+}
+
+/** Whether the last poll reached the API (the live dot). */
+export function isLive(): boolean {
+  return lastOk;
 }
 
 export function setLive(ok: boolean) {
@@ -302,6 +361,17 @@ export function useLive() {
     return () => void statusListeners.delete(setOk);
   }, []);
   return ok;
+}
+
+/**
+ * Whether a page should give way to its error view. A transient failure (network, rate limit, 5xx) while the last good
+ * data is still on screen only greys the live dot: replacing the page would throw away an open thread or a half-typed
+ * request on one failed poll. A refusal (403, 404) always shows, since the data is no longer the caller's to see.
+ */
+export function showsError(error: ApiError | null, data: unknown): error is ApiError {
+  if (!error) return false;
+  if (data === undefined) return true;
+  return !(error.status === 0 || error.status === 429 || error.status >= 500);
 }
 
 const idle: Snapshot<never> = Object.freeze({ data: undefined, error: null, loading: false });

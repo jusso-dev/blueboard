@@ -79,9 +79,9 @@ public sealed record ScheduleInput(
     [StringLength(1000)] string? Description = null,
     [Description("playbook | kql_hunt | watchlist_sync | agent_prompt")]
     [AllowedValues("playbook", "kql_hunt", "watchlist_sync", "agent_prompt")] string Kind = "playbook",
-    [Description("Standard 5-field UTC cron expression: 'minute hour day-of-month month day-of-week' (e.g. '0 21 * * *')")]
+    [Description("Standard 5-field cron expression in the schedule's time zone: 'minute hour day-of-month month day-of-week' (e.g. '0 7 * * 1-5')")]
     [StringLength(64, MinimumLength = 9)] string CronExpr = "0 21 * * *",
-    [Description("Display timezone label (e.g. 'UTC', 'Australia/Sydney (AEST +10)', 'Australia/Sydney (AEDT +11)')")]
+    [Description("Time zone the cron expression runs in: 'UTC' or an IANA id such as 'Australia/Sydney' (follows daylight saving)")]
     [StringLength(64)] string Timezone = "UTC",
     [Description("Target board channel (e.g. 'triage', 'intel', 'general')")]
     [StringLength(64)] string Channel = "triage",

@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { PageHeader } from "../components/shell";
 import { api, refreshAll, useLiveQuery, type Channel } from "../lib/api";
 import {
+  COMMON_ZONES,
   CRON_PRESETS,
   describeCronClient,
   formatCountdown,
@@ -507,6 +508,7 @@ function ScheduleForm({
   channels: Channel[];
   onDone: () => void;
 }) {
+  const fid = useId();
   const sentinelWatchlists = watchlists.filter((w) => w.source_kind === "sentinel_arm" || w.source_kind === "sentinel_kql");
   const initKind: ScheduleKind = initial?.kind ?? (presetWatchlist ? "watchlist_sync" : "playbook");
 
@@ -521,7 +523,7 @@ function ScheduleForm({
   const [description, setDescription] = useState(initial?.description ?? "");
   const [kind, setKind] = useState<ScheduleKind>(initKind);
   const [cronExpr, setCronExpr] = useState(initial?.cron_expr ?? (presetWatchlist ? "0 */6 * * *" : "0 21 * * *"));
-  const [timezone, setTimezone] = useState(initial?.timezone ?? "UTC (AEST +10)");
+  const [timezone, setTimezone] = useState(initial?.timezone ?? "UTC");
   const [channel, setChannel] = useState(initial?.channel ?? (presetPlaybook === "emerging-threat-detection" ? "intel" : "triage"));
   const [enabled, setEnabled] = useState(initial?.enabled ?? true);
 
@@ -606,7 +608,8 @@ function ScheduleForm({
                 setName("Morning news & emerging threats sweep");
                 setDescription("Check CISA KEV, new advisories, and configured tech-stack watches for anything affecting our tenant.");
                 setKind("agent_prompt");
-                setCronExpr("0 22 * * 0-4");
+                setCronExpr("0 8 * * 1-5");
+                setTimezone("Australia/Sydney");
                 setChannel("intel");
                 setPrompt("Check the last 24h of threat intel findings, CISA KEV additions, and our configured tech-stack watches (`list_ti_watches`, `list_ti_findings`). For any new CVE or active campaign that overlaps our environment, run `check_cve_exposure` and post a concise morning threat picture in #intel (or note 'all clear' if nothing new applies).");
                 setMentions("enrichment-agent");
@@ -621,7 +624,8 @@ function ScheduleForm({
                 setName("Midday environment & exposure check");
                 setDescription("Proactive daytime sweep of open incidents, risky sign-ins, VIP/HVA watchlist hits, and pending approvals.");
                 setKind("agent_prompt");
-                setCronExpr("0 2 * * 1-5");
+                setCronExpr("0 12 * * 1-5");
+                setTimezone("Australia/Sydney");
                 setChannel("triage");
                 setPrompt("Run a quick midday environment health check: review open incidents (`list_incidents`), check any VIP/HighValueAssets watchlist overlaps (`list_watchlists`), and run a quick Defender/Sentinel sweep for unusual sign-ins or high-severity exposure changes over the last 6 hours. Summarize only actionable items.");
                 setMentions("enrichment-agent");
@@ -636,7 +640,8 @@ function ScheduleForm({
                 setName("End-of-day SOC handover");
                 setDescription("Daily shift handover in #general covering resolved incidents, open work, and waiting approvals.");
                 setKind("agent_prompt");
-                setCronExpr("0 7 * * 1-5");
+                setCronExpr("0 17 * * 1-5");
+                setTimezone("Australia/Sydney");
                 setChannel("general");
                 setPrompt("Post a concise end-of-day SOC handover covering the last 12 hours: incidents triaged or resolved, open incidents needing follow-up, pending approvals waiting on a human, and any emerging threat intel items to watch overnight.");
                 setMentions("enrichment-agent");
@@ -651,7 +656,8 @@ function ScheduleForm({
                 setName("Daily threat brief playbook");
                 setDescription("Run the structured scheduled-threat-brief playbook every morning.");
                 setKind("playbook");
-                setCronExpr("0 21 * * *");
+                setCronExpr("0 7 * * *");
+                setTimezone("Australia/Sydney");
                 setChannel("intel");
                 setPlaybookId("scheduled-threat-brief");
               }}
@@ -663,12 +669,12 @@ function ScheduleForm({
 
         <div className="grid gap-3 sm:grid-cols-3">
           <div className="sm:col-span-2">
-            <label className="mb-1 block text-xs text-ink-2">Name</label>
-            <Input className="w-full" required value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Morning Threat & Exposure Brief" />
+            <label htmlFor={`${fid}-f1`} className="mb-1 block text-xs text-ink-2">Name</label>
+            <Input id={`${fid}-f1`} className="w-full" required value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Morning Threat & Exposure Brief" />
           </div>
           <div>
-            <label className="mb-1 block text-xs text-ink-2">Kind</label>
-            <Select className="w-full" value={kind} onChange={(e) => setKind(e.target.value as ScheduleKind)}>
+            <label htmlFor={`${fid}-f2`} className="mb-1 block text-xs text-ink-2">Kind</label>
+            <Select id={`${fid}-f2`} className="w-full" value={kind} onChange={(e) => setKind(e.target.value as ScheduleKind)}>
               <option value="playbook">Run playbook</option>
               <option value="kql_hunt">Run KQL hunt</option>
               <option value="watchlist_sync">Sync Sentinel watchlist</option>
@@ -679,17 +685,23 @@ function ScheduleForm({
 
         <div className="grid gap-3 sm:grid-cols-3">
           <div>
-            <label className="mb-1 block text-xs text-ink-2">UTC Cron expression (5 fields)</label>
-            <Input className="w-full font-mono" required value={cronExpr} onChange={(e) => setCronExpr(e.target.value)} placeholder="0 21 * * *" />
-            <p className="mt-1 text-meta text-accent">{describeCronClient(cronExpr)}</p>
+            <label htmlFor={`${fid}-f3`} className="mb-1 block text-xs text-ink-2">Cron expression (5 fields, in the time zone)</label>
+            <Input id={`${fid}-f3`} className="w-full font-mono" required value={cronExpr} onChange={(e) => setCronExpr(e.target.value)} placeholder="0 21 * * *" />
+            <p className="mt-1 text-meta text-accent">{describeCronClient(cronExpr, timezone.trim() || "UTC")}</p>
           </div>
           <div>
-            <label className="mb-1 block text-xs text-ink-2">Timezone display label</label>
-            <Input className="w-full" value={timezone} onChange={(e) => setTimezone(e.target.value)} placeholder="UTC (AEST +10)" />
+            <label htmlFor={`${fid}-f4`} className="mb-1 block text-xs text-ink-2">Time zone</label>
+            <Input id={`${fid}-f4`} className="w-full" list={`${fid}-zones`} value={timezone} onChange={(e) => setTimezone(e.target.value)} placeholder="UTC or Australia/Sydney" />
+            <datalist id={`${fid}-zones`}>
+              {COMMON_ZONES.map((z) => (
+                <option key={z} value={z} />
+              ))}
+            </datalist>
+            <p className="mt-1 text-meta text-faint">Follows daylight saving.</p>
           </div>
           <div>
-            <label className="mb-1 block text-xs text-ink-2">Target channel</label>
-            <Select className="w-full" value={channel} onChange={(e) => setChannel(e.target.value)}>
+            <label htmlFor={`${fid}-f5`} className="mb-1 block text-xs text-ink-2">Target channel</label>
+            <Select id={`${fid}-f5`} className="w-full" value={channel} onChange={(e) => setChannel(e.target.value)}>
               {(channels.length ? channels : [{ name: "triage" }, { name: "intel" }, { name: "general" }]).map((c) => (
                 <option key={c.name} value={c.name}>
                   # {c.name}
@@ -706,7 +718,10 @@ function ScheduleForm({
               key={p.label}
               type="button"
               title={p.hint}
-              onClick={() => setCronExpr(p.expr)}
+              onClick={() => {
+                setCronExpr(p.expr);
+                if (p.zone) setTimezone(p.zone);
+              }}
               className="rounded-full border border-rule bg-paper px-2 py-0.5 text-meta text-muted hover:border-accent hover:text-ink"
             >
               {p.label}
@@ -717,8 +732,8 @@ function ScheduleForm({
         {kind === "playbook" && (
           <div className="grid gap-3 rounded border border-rule bg-paper p-3 sm:grid-cols-2">
             <div>
-              <label className="mb-1 block text-xs text-ink-2">Playbook</label>
-              <Select className="w-full" value={playbookId} onChange={(e) => setPlaybookId(e.target.value)}>
+              <label htmlFor={`${fid}-f6`} className="mb-1 block text-xs text-ink-2">Playbook</label>
+              <Select id={`${fid}-f6`} className="w-full" value={playbookId} onChange={(e) => setPlaybookId(e.target.value)}>
                 {playbooks.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.title} ({p.scope})
@@ -727,8 +742,8 @@ function ScheduleForm({
               </Select>
             </div>
             <div>
-              <label className="mb-1 block text-xs text-ink-2">Starting context note (optional)</label>
-              <Input className="w-full" value={playbookContext} onChange={(e) => setPlaybookContext(e.target.value)} placeholder="Focus on critical CVEs and internet-facing assets" />
+              <label htmlFor={`${fid}-f7`} className="mb-1 block text-xs text-ink-2">Starting context note (optional)</label>
+              <Input id={`${fid}-f7`} className="w-full" value={playbookContext} onChange={(e) => setPlaybookContext(e.target.value)} placeholder="Focus on critical CVEs and internet-facing assets" />
             </div>
           </div>
         )}
@@ -742,8 +757,8 @@ function ScheduleForm({
             ) : (
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-xs text-ink-2">Sentinel-synced watchlist</label>
-                  <Select className="w-full" value={watchlistAlias} onChange={(e) => setWatchlistAlias(e.target.value)}>
+                  <label htmlFor={`${fid}-f8`} className="mb-1 block text-xs text-ink-2">Sentinel-synced watchlist</label>
+                  <Select id={`${fid}-f8`} className="w-full" value={watchlistAlias} onChange={(e) => setWatchlistAlias(e.target.value)}>
                     {sentinelWatchlists.map((w) => (
                       <option key={w.alias} value={w.alias}>
                         {w.name} ({w.alias} · {w.row_count} rows)
@@ -764,15 +779,15 @@ function ScheduleForm({
           <div className="space-y-2 rounded border border-rule bg-paper p-3">
             <div className="grid gap-3 sm:grid-cols-3">
               <div>
-                <label className="mb-1 block text-xs text-ink-2">Target</label>
-                <Select className="w-full" value={huntTarget} onChange={(e) => setHuntTarget(e.target.value)}>
+                <label htmlFor={`${fid}-f9`} className="mb-1 block text-xs text-ink-2">Target</label>
+                <Select id={`${fid}-f9`} className="w-full" value={huntTarget} onChange={(e) => setHuntTarget(e.target.value)}>
                   <option value="defender">Defender XDR Advanced Hunting</option>
                   <option value="sentinel">Microsoft Sentinel Log Analytics</option>
                 </Select>
               </div>
               <div>
-                <label className="mb-1 block text-xs text-ink-2">Lookback timespan (ISO-8601)</label>
-                <Select className="w-full" value={huntTimespan} onChange={(e) => setHuntTimespan(e.target.value)}>
+                <label htmlFor={`${fid}-f10`} className="mb-1 block text-xs text-ink-2">Lookback timespan (ISO-8601)</label>
+                <Select id={`${fid}-f10`} className="w-full" value={huntTimespan} onChange={(e) => setHuntTimespan(e.target.value)}>
                   <option value="PT1H">Last 1 hour (PT1H)</option>
                   <option value="PT6H">Last 6 hours (PT6H)</option>
                   <option value="P1D">Last 24 hours (P1D)</option>
@@ -785,8 +800,8 @@ function ScheduleForm({
               </label>
             </div>
             <div>
-              <label className="mb-1 block text-xs text-ink-2">Read-only KQL query (checked by lexical KQL guard)</label>
-              <textarea
+              <label htmlFor={`${fid}-f11`} className="mb-1 block text-xs text-ink-2">Read-only KQL query (checked by lexical KQL guard)</label>
+              <textarea id={`${fid}-f11`}
                 rows={3}
                 required
                 value={huntQuery}
@@ -800,12 +815,12 @@ function ScheduleForm({
         {kind === "agent_prompt" && (
           <div className="space-y-2 rounded border border-rule bg-paper p-3">
             <div>
-              <label className="mb-1 block text-xs text-ink-2">Mention handles (comma-separated, optional)</label>
-              <Input className="w-full" value={mentions} onChange={(e) => setMentions(e.target.value)} placeholder="threat-intel-agent, sentinel-hunter" />
+              <label htmlFor={`${fid}-f12`} className="mb-1 block text-xs text-ink-2">Mention handles (comma-separated, optional)</label>
+              <Input id={`${fid}-f12`} className="w-full" value={mentions} onChange={(e) => setMentions(e.target.value)} placeholder="threat-intel-agent, sentinel-hunter" />
             </div>
             <div>
-              <label className="mb-1 block text-xs text-ink-2">Claimable task instructions</label>
-              <textarea
+              <label htmlFor={`${fid}-f13`} className="mb-1 block text-xs text-ink-2">Claimable task instructions</label>
+              <textarea id={`${fid}-f13`}
                 rows={3}
                 required
                 value={prompt}
@@ -817,7 +832,7 @@ function ScheduleForm({
         )}
 
         <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
-          <Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Description / rationale (optional)" />
+          <Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Description / rationale (optional)" aria-label="Description (optional)" />
           <label className="flex items-center gap-2 text-xs text-ink-2">
             <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
             Enabled

@@ -7,6 +7,8 @@ namespace Blueboard.Api.Core;
 /// </summary>
 public sealed record ConnectorSettings
 {
+    private bool PrintMembers(System.Text.StringBuilder b) => SettingsPrinter.Print(this, b);
+
     public OktaSettings Okta { get; init; } = new();
     public ServiceNowSettings ServiceNow { get; init; } = new();
     public JiraSettings Jira { get; init; } = new();
@@ -158,6 +160,8 @@ public sealed record ConnectorSettings
 
 public sealed record OktaSettings
 {
+    private bool PrintMembers(System.Text.StringBuilder b) => SettingsPrinter.Print(this, b);
+
     /// <summary>
     /// The least the connector needs. okta.users.read: users, factors, groups. okta.logs.read: System Log.
     /// okta.roles.read: admin roles on lookups (optional; without it lookups say not_checked). okta.users.manage:
@@ -182,6 +186,8 @@ public sealed record OktaSettings
 
 public sealed record ServiceNowSettings
 {
+    private bool PrintMembers(System.Text.StringBuilder b) => SettingsPrinter.Print(this, b);
+
     public string? InstanceUrl { get; init; }
     public string? ClientId { get; init; }
     /// <summary>OAuth client secret. A secret: never logged or returned.</summary>
@@ -198,6 +204,8 @@ public sealed record ServiceNowSettings
 
 public sealed record JiraSettings
 {
+    private bool PrintMembers(System.Text.StringBuilder b) => SettingsPrinter.Print(this, b);
+
     public string? BaseUrl { get; init; }
     public string? Email { get; init; }
     /// <summary>Atlassian API token for the integration account. A secret: never logged or returned.</summary>

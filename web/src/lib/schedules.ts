@@ -81,13 +81,14 @@ export type SchedulesOverview = {
   system_jobs: SystemJobRow[];
 };
 
-export const CRON_PRESETS: { label: string; expr: string; hint: string }[] = [
+/** Presets that name a local time also set the zone, so they stay right through daylight saving. */
+export const CRON_PRESETS: { label: string; expr: string; hint: string; zone?: string }[] = [
   { label: "Every 30 min", expr: "*/30 * * * *", hint: "High-frequency hunts" },
-  { label: "Hourly", expr: "0 * * * *", hint: "Top of every hour (UTC)" },
+  { label: "Hourly", expr: "0 * * * *", hint: "Top of every hour" },
   { label: "Every 6 hours", expr: "0 */6 * * *", hint: "Ideal for Sentinel watchlist sync" },
-  { label: "Daily 07:00 AEST", expr: "0 21 * * *", hint: "21:00 UTC = 07:00 AEST / 08:00 AEDT" },
-  { label: "Weekdays 08:00 AEST", expr: "0 22 * * 0-4", hint: "Mon–Fri morning Sydney brief" },
-  { label: "Weekly Mon 09:00 AEST", expr: "0 23 * * 0", hint: "Weekly exposure & posture review" },
+  { label: "Daily 07:00 Sydney", expr: "0 7 * * *", hint: "07:00 Sydney time, AEST or AEDT", zone: "Australia/Sydney" },
+  { label: "Weekdays 08:00 Sydney", expr: "0 8 * * 1-5", hint: "Mon to Fri morning Sydney brief", zone: "Australia/Sydney" },
+  { label: "Weekly Mon 09:00 Sydney", expr: "0 9 * * 1", hint: "Weekly exposure & posture review", zone: "Australia/Sydney" },
 ];
 
 export const KIND_LABEL: Record<ScheduleKind, string> = {
@@ -97,21 +98,36 @@ export const KIND_LABEL: Record<ScheduleKind, string> = {
   agent_prompt: "Agent task",
 };
 
-export function describeCronClient(expr: string): string {
+/** Zones offered in the schedule form; any IANA id the API knows is accepted. */
+export const COMMON_ZONES = [
+  "UTC",
+  "Australia/Sydney",
+  "Australia/Melbourne",
+  "Australia/Brisbane",
+  "Australia/Adelaide",
+  "Australia/Perth",
+  "Australia/Hobart",
+  "Australia/Darwin",
+  "Pacific/Auckland",
+  "Asia/Singapore",
+  "Europe/London",
+  "America/New_York",
+];
+
+export function describeCronClient(expr: string, zone = "UTC"): string {
   const p = expr.trim().split(/\s+/);
-  if (p.length !== 5) return "Must be 5 UTC fields: min hour dom month dow";
+  if (p.length !== 5) return "Must be 5 fields: min hour dom month dow";
   const [m = "", h = "", dom = "", mon = "", dow = ""] = p;
   if (m.startsWith("*/") && h === "*" && dom === "*" && mon === "*" && dow === "*") return `Every ${m.slice(2)} minutes`;
-  if (/^\d+$/.test(m) && h === "*" && dom === "*" && mon === "*" && dow === "*") return `Every hour at :${m.padStart(2, "0")} UTC`;
-  if (/^\d+$/.test(m) && h.startsWith("*/") && dom === "*" && mon === "*" && dow === "*") return `Every ${h.slice(2)} hours at :${m.padStart(2, "0")} UTC`;
+  if (/^\d+$/.test(m) && h === "*" && dom === "*" && mon === "*" && dow === "*") return `Every hour at :${m.padStart(2, "0")} ${zone}`;
+  if (/^\d+$/.test(m) && h.startsWith("*/") && dom === "*" && mon === "*" && dow === "*") return `Every ${h.slice(2)} hours at :${m.padStart(2, "0")} ${zone}`;
   if (/^\d+$/.test(m) && /^\d+$/.test(h) && dom === "*" && mon === "*") {
-    const t = `${h.padStart(2, "0")}:${m.padStart(2, "0")} UTC`;
+    const t = `${h.padStart(2, "0")}:${m.padStart(2, "0")} ${zone}`;
     if (dow === "*") return `Daily at ${t}`;
-    if (dow === "1-5") return `Weekdays (UTC) at ${t}`;
-    if (dow === "0-4") return `Sun–Thu UTC (Mon–Fri AEST) at ${t}`;
+    if (dow === "1-5") return `Weekdays at ${t}`;
     return `At ${t} (dow ${dow})`;
   }
-  return `${expr.trim()} UTC`;
+  return `${expr.trim()} (${zone})`;
 }
 
 export function formatCountdown(iso: string | null, nowMs = Date.now()): string {

@@ -14,6 +14,7 @@ import { Avatar, Button, cx, ErrorLine, KindBadge, Tag } from "./ui";
 import { IconCheck, IconChevronRight, IconLink, IconReply, IconSmilePlus } from "./icons";
 import { RequestActionButton, useCanRequest } from "./request-action";
 import { targetFromIoc } from "../lib/actions";
+import { FOCUSABLE, trapTarget } from "../lib/focus";
 import { extractGif } from "../lib/gifs";
 import { isInteractiveTarget, isTouchLikePointer, LONG_PRESS_MS, LONG_PRESS_SUPPRESS_MS, shouldCancelLongPress } from "../lib/longpress";
 import { GifAttachment } from "./gifs";
@@ -278,11 +279,25 @@ function MessageActionSheet({
   const armed = useRef(false);
   const allowClick = (e: MouseEvent) => e.detail === 0 || armed.current;
 
+  // A modal sheet: focus moves in, Tab stays inside, Esc closes, and focus returns to the message when it closes.
+  const sheet = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    sheet.current?.querySelector<HTMLElement>(FOCUSABLE)?.focus({ preventScroll: true });
+    return () => before?.focus?.({ preventScroll: true });
+  }, []);
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
         onClose();
+      } else if (e.key === "Tab") {
+        const els = [...(sheet.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])];
+        const next = trapTarget(els, document.activeElement as HTMLElement | null, e.shiftKey);
+        if (next) {
+          e.preventDefault();
+          next.focus();
+        }
       }
     };
     window.addEventListener("keydown", onKey);
@@ -308,7 +323,7 @@ function MessageActionSheet({
           if (allowClick(e)) onClose();
         }}
       />
-      <div className="relative z-10 mx-auto w-full max-w-lg rounded-t-2xl border-t border-rule-strong bg-paper-2 px-4 pt-2.5 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-[var(--shadow-pop)]">
+      <div ref={sheet} className="relative z-10 mx-auto w-full max-w-lg rounded-t-2xl border-t border-rule-strong bg-paper-2 px-4 pt-2.5 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-[var(--shadow-pop)]">
         <div aria-hidden className="mx-auto mb-3 h-1 w-10 rounded-full bg-rule-strong" />
         <p className="mb-3 truncate px-1 text-xs text-muted">
           <span className="font-semibold text-ink-2">{m.author.display_name}</span>

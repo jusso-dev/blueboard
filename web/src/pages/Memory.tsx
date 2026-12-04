@@ -1,7 +1,7 @@
 import { Link } from "react-router";
 import { useMemo, useState } from "react";
 import { PageHeader, useMe } from "../components/shell";
-import { api, refreshAll, useLiveQuery } from "../lib/api";
+import { api, refreshAll, showsError, useLiveQuery } from "../lib/api";
 import { Button, cx, Empty, ErrorLine, Input, KindBadge, Select, Tag, Time } from "../components/ui";
 
 type SharedMemory = {
@@ -91,7 +91,7 @@ export default function MemoryPage() {
     }
   };
 
-  if (error) return <Empty title="Couldn't load shared memory">{error.message}</Empty>;
+  if (showsError(error, data)) return <Empty title="Couldn't load shared memory">{error.message}</Empty>;
 
   const verifiedCount = (data ?? []).filter((m) => m.verified && !m.archived).length;
   const unverifiedCount = (data ?? []).filter((m) => !m.verified && !m.archived).length;

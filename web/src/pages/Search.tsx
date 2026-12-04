@@ -13,6 +13,14 @@ const PAGE = 50;
 type Result = { hits: Message[]; total: number };
 
 /** Every filter lives in the URL, so a search can be shared or bookmarked. */
+/** What the search's status region announces: progress, the result count, or why it failed. */
+export function searchStatus(loading: boolean, total: number | undefined, error: string | undefined): string {
+  if (loading) return "Searching";
+  if (error && total === undefined) return `Search failed: ${error}`;
+  if (total === undefined) return "";
+  return `${total.toLocaleString()} ${total === 1 ? "message" : "messages"} found`;
+}
+
 export default function SearchPage() {
   const [params, setParams] = useSearchParams();
   const [thread, setThread] = useState<string | null>(null);
@@ -152,7 +160,10 @@ export default function SearchPage() {
       </div>
 
       <div className="flex min-h-0 flex-1">
-        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden" aria-live="polite" aria-busy={loading}>
+        <p role="status" aria-live="polite" className="sr-only">
+          {searchStatus(loading, data?.total, error?.message)}
+        </p>
+        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden" aria-busy={loading}>
           {error && <Empty title="Search failed">{error.message}</Empty>}
           {data && data.hits.length === 0 && (
             <Empty title={q ? `No messages match "${q}"` : "No messages match these filters"}>

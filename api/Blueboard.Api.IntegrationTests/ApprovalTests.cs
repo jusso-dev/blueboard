@@ -214,4 +214,62 @@ public sealed class ApprovalTests(TestBoard t) : IClassFixture<TestBoard>
         Assert.True(iso.Expired >= 1);
         Assert.True(r.DryRun.WouldHaveRun >= 1);
     }
+
+    [DbFact]
+    public async Task Repeating_an_identical_pending_request_returns_the_one_already_waiting()
+    {
+        var app = await Fresh(new Policy());
+        var agent = await t.As("agent");
+        var first = await app.Broker.RequestAsync(agent, A1.Isolate(), Ct);
+        Assert.Equal("pending_approval", first.Status);
+
+        // An agent that timed out and retried, or two concurrent identical calls: one request, never two to approve.
+        var again = await Task.WhenAll(Enumerable.Range(0, 3).Select(_ => app.Broker.RequestAsync(agent, A1.Isolate("Retried after a timeout: encoded PowerShell download on ws-042."), Ct)));
+        Assert.All(again, a => Assert.Equal(first.Id, a.Id));
+        Assert.Equal(1, await t.ScalarAsync("select count(*) from actions where requested_by = @p and kind = 'isolate_device' and status = any(@s)", ("p", agent.Id), ("s", ActionStatus.Open)));
+        Assert.Equal(3, await t.ScalarAsync("select count(*) from audit_log where event = 'action.request_repeated' and subject = @a", ("a", first.Id.ToString())));
+
+        // A different target, or a repeat after a decision, files a new request.
+        Assert.NotEqual(first.Id, (await app.Broker.RequestAsync(agent, new ActionRequest("isolate_device", A1.El(new { machine_id = TestBoard.Device, isolation_type = "Selective" }),
+            "Selective isolation instead, to keep the EDR channel open.", TestBoard.IncidentGraphId), Ct)).Id);
+        // The same action with a different automatic undo is a different request: reusing the first would drop the undo.
+        var timed = await app.Broker.RequestAsync(agent, A1.Isolate() with { RevertAfterMinutes = 60 }, Ct);
+        Assert.NotEqual(first.Id, timed.Id);
+        Assert.Equal(60, timed.RevertAfterMinutes);
+        Assert.Equal(timed.Id, (await app.Broker.RequestAsync(agent, A1.Isolate() with { RevertAfterMinutes = 60 }, Ct)).Id);
+        await app.Broker.DecideAsync(await t.As("analyst"), first.Id, "deny", "not yet", Ct);
+        Assert.NotEqual(first.Id, (await app.Broker.RequestAsync(agent, A1.Isolate(), Ct)).Id);
+    }
+
+    [DbFact]
+    public async Task A_request_past_its_approval_period_is_not_reused()
+    {
+        var app = await Fresh(new Policy());
+        var agent = await t.As("agent");
+        var first = await app.Broker.RequestAsync(agent, A1.Disable("lapsed@contoso.com"), Ct);
+        // Expired but not yet swept: approving it would fail with "action is expired".
+        await t.OwnerExecAsync($"update actions set expires_at = now() - interval '1 minute' where id = '{first.Id}'");
+        var again = await app.Broker.RequestAsync(agent, A1.Disable("lapsed@contoso.com"), Ct);
+        Assert.NotEqual(first.Id, again.Id);
+        Assert.Equal("pending_approval", again.Status);
+    }
+
+    [DbFact]
+    public async Task A_second_requester_asking_for_the_same_action_joins_the_waiting_request()
+    {
+        var app = await Fresh(new Policy());
+        var first = await app.Broker.RequestAsync(await t.As("agent"), A1.Isolate(), Ct);
+        var agent2 = await t.As("agent2");
+
+        // Two agents reaching the same conclusion: one request to approve, never two runs of the same isolation.
+        var second = await app.Broker.RequestAsync(agent2, A1.Isolate("Independent hunt: same encoded PowerShell beacon from ws-042 to the C2."), Ct);
+        Assert.Equal(first.Id, second.Id);
+        Assert.Equal("agent", second.RequestedBy);
+        Assert.Equal(0, await t.ScalarAsync("select count(*) from actions where requested_by = @p", ("p", agent2.Id)));
+        Assert.Equal(1, await t.ScalarAsync("select count(*) from audit_log where event = 'action.request_joined' and subject = @a and actor_id = @p", ("a", first.Id.ToString()), ("p", agent2.Id)));
+        // Their reasoning is in the request's thread for the approver.
+        Assert.Equal(1, await t.ScalarAsync("select count(*) from messages where parent_id = @m and payload->>'state' = 'action_request_joined' and body like '%Independent hunt%'",
+            ("m", first.RequestMessageId)));
+
+    }
 }

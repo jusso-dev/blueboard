@@ -158,6 +158,12 @@ public sealed partial class MemoryService(Db db, Audit audit, BoardService board
         var existing = await GetByKeyAsync(key, ct);
         if (existing is not null && !me.IsHuman && existing.Verified)
             throw BoardException.Forbidden("only a human analyst can edit a human-verified memory (create a separate key or ask an analyst to update it)");
+        // The same rule as forget_memory: an agent changes only its own entries, and never brings back one a person
+        // archived. Otherwise one agent could rewrite another's knowledge while the entry still names the first.
+        if (existing is not null && !me.IsHuman && existing.CreatedBy.Handle != me.Handle)
+            throw BoardException.Forbidden("agents can only update memories they wrote (use a separate key or ask an analyst)");
+        if (existing is not null && !me.IsHuman && existing.Archived)
+            throw BoardException.Forbidden("this memory was archived; only a human analyst can restore it");
 
         // Humans can verify/pin directly; agent-written memories always start unverified and unpinned.
         var verified = me.IsHuman && (input.Verified ?? true);
@@ -192,14 +198,18 @@ public sealed partial class MemoryService(Db db, Audit audit, BoardService board
               expires_at = excluded.expires_at,
               updated_by = excluded.updated_by,
               updated_at = now()
+            where @human or (not shared_memories.verified and not shared_memories.archived and shared_memories.created_by = @me)
             returning id
             """)
             .With("key", key).With("cat", category).With("title", title).With("content", content)
             .With("tags", tags).With("entities", entities).With("conf", input.Confidence)
             .With("ver", verified).With("vby", verifiedBy).With("vat", verifiedAt).With("pin", pinned)
-            .With("inc", incidentId).With("msg", input.SourceMessageId).With("exp", expiresAt).With("me", me.Id);
+            .With("inc", incidentId).With("msg", input.SourceMessageId).With("exp", expiresAt).With("me", me.Id)
+            .With("human", me.IsHuman);
 
-        var id = (Guid)(await cmd.ExecuteScalarAsync(ct))!;
+        // No row back: a person verified or archived it, or it changed hands, between the check above and this write.
+        var id = await cmd.ExecuteScalarAsync(ct) as Guid?
+            ?? throw BoardException.Forbidden("this memory changed while saving (verified or archived by an analyst); recall it and try again");
         await audit.WriteAsync(me.Id, existing is null ? "memory.saved" : "memory.updated", key,
             new { id, category, verified, pinned, entities = entities.Length, tags = tags.Length }, ct);
         return (await GetByIdAsync(id, ct))!;

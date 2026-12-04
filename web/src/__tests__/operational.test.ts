@@ -22,11 +22,16 @@ describe("playbooks helpers", () => {
 });
 
 describe("schedules helpers", () => {
-  it("describes common UTC cron expressions in plain English", () => {
+  it("describes common cron expressions in plain English, UTC by default", () => {
     expect(describeCronClient("*/30 * * * *")).toBe("Every 30 minutes");
     expect(describeCronClient("0 */6 * * *")).toBe("Every 6 hours at :00 UTC");
     expect(describeCronClient("0 21 * * *")).toBe("Daily at 21:00 UTC");
-    expect(describeCronClient("bad")).toContain("5 UTC fields");
+    expect(describeCronClient("bad")).toContain("5 fields");
+  });
+
+  it("describes the time in the schedule's own zone", () => {
+    expect(describeCronClient("0 7 * * 1-5", "Australia/Sydney")).toBe("Weekdays at 07:00 Australia/Sydney");
+    expect(describeCronClient("15 3 1 * *", "Australia/Perth")).toBe("15 3 1 * * (Australia/Perth)");
   });
 
   it("formats relative countdowns", () => {

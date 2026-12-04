@@ -329,6 +329,17 @@ public sealed partial class ConnectorHub
     /// <summary>Creates the ticket and its link once (unique per incident and system). Null when the incident already has one.</summary>
     private async Task<TicketChip?> OpenTicketAsync(Guid incidentId, string system, string reason, Guid? actor, CancellationToken ct)
     {
+        // One opener per incident and system at a time, held across the check, the external create and the link insert:
+        // without it a double click, a retry or the sync timer racing a person both pass the check and each create a
+        // ticket in the external system. The link is written on its own connection and commits before the lock is let go.
+        await using var lockConn = await _db.OpenAsync(ct);
+        await using var lockTx = await lockConn.BeginTransactionAsync(ct);
+        await using (var lk = new Npgsql.NpgsqlCommand("select pg_advisory_xact_lock(hashtext('ticket:' || @i::text || ':' || @s))", lockConn, lockTx))
+        {
+            lk.Parameters.AddWithValue("i", incidentId);
+            lk.Parameters.AddWithValue("s", system);
+            await lk.ExecuteNonQueryAsync(ct);
+        }
         await using (var ex = _db.Command("select 1 from ticket_links where incident_id = @i and system = @s").With("i", incidentId).With("s", system))
             if (await ex.ExecuteScalarAsync(ct) is not null) return null;
         string graphId, name, severity, status;
@@ -356,7 +367,12 @@ public sealed partial class ConnectorHub
             values (@i, @s, @id, @k, @u, @r, now()) on conflict do nothing returning id
             """).With("i", incidentId).With("s", system).With("id", t.Id).With("k", t.Key).With("u", t.Url).With("r", Clip(reason, 200)))
         {
-            if (await ins.ExecuteScalarAsync(ct) is not Guid g) return null; // a concurrent run won; the extra ticket is reported in the log
+            // Can't happen while the lock above is held, short of a link written outside this method.
+            if (await ins.ExecuteScalarAsync(ct) is not Guid g)
+            {
+                await _audit.WriteAsync(actor, "connector.ticket_orphaned", t.Key, new { system, incident = graphId, ticket_id = t.Id }, ct);
+                return null;
+            }
             linkId = g;
         }
         await _audit.WriteAsync(actor, "connector.ticket_created", t.Key, new { system, incident = graphId, ticket_id = t.Id, reason }, ct);

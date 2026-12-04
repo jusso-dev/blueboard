@@ -2,7 +2,7 @@ import { Link } from "react-router";
 import { useEffect, useMemo, useState } from "react";
 import { PageHeader, useMe } from "../components/shell";
 import { download, useLiveQuery } from "../lib/api";
-import { cx, Empty, fmtDuration, Segmented, Select, Severity } from "../components/ui";
+import { cx, Empty, ErrorLine, fmtDuration, Segmented, Select, Severity } from "../components/ui";
 
 type Stat = { median: number | null; p90: number | null; n: number };
 type Row = {
@@ -85,6 +85,7 @@ export default function ReportsPage() {
   const [days, setDays] = useState<(typeof RANGES)[number]["value"]>("30");
   const [severity, setSeverity] = useState("");
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "first_seen_at", dir: -1 });
+  const [exportErr, setExportErr] = useState<string | null>(null);
 
   // The window is computed on the client after mount, so server and client HTML agree.
   const [now, setNow] = useState<number | null>(null);
@@ -151,7 +152,11 @@ export default function ReportsPage() {
         <button
           type="button"
           disabled={!query}
-          onClick={() => query && void download(`/reports?${query}&format=csv`, "blueboard-report.csv")}
+          onClick={() => {
+            if (!query) return;
+            setExportErr(null);
+            download(`/reports?${query}&format=csv`, "blueboard-report.csv").catch((e: unknown) => setExportErr(`Export failed: ${(e as Error).message}`));
+          }}
           className="inline-flex h-9 items-center rounded-[var(--radius-control)] border border-control bg-paper-2 px-3 text-ui text-ink transition-colors duration-150 hover:border-ink-2 hover:bg-paper-3 disabled:pointer-events-none disabled:opacity-50"
         >
           Export CSV
@@ -159,6 +164,11 @@ export default function ReportsPage() {
       </PageHeader>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
+        {exportErr && (
+          <div className="px-6 pt-3 max-sm:px-4">
+            <ErrorLine>{exportErr}</ErrorLine>
+          </div>
+        )}
         {error && <Empty title="Couldn't build the report">{error.message}</Empty>}
         {r && (
           <>

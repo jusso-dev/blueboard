@@ -4,7 +4,7 @@
  * the API, which re-checks the ceiling, the human-admin role and the second-admin rule; the page only explains.
  */
 import { useId, useState } from "react";
-import { api, refreshAll, useLiveQuery } from "../lib/api";
+import { api, refreshAll, showsError, useLiveQuery } from "../lib/api";
 import { MODE_WORDS } from "../lib/actions";
 import {
   allowedModes,
@@ -46,7 +46,7 @@ const json = (body: unknown) => ({ body: JSON.stringify(body) });
 
 export function AutomationAdmin({ me }: { me: string | undefined }) {
   const { data: v, error } = useLiveQuery<AutomationView>("/policy/automation");
-  if (error) return <p className="px-6 max-sm:px-4 py-4 text-xs text-critical">Couldn't load automation: {error.message}</p>;
+  if (showsError(error, v)) return <p className="px-6 max-sm:px-4 py-4 text-xs text-critical">Couldn't load automation: {error.message}</p>;
   if (!v) return null;
   return (
     <>

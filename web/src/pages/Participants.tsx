@@ -210,6 +210,7 @@ export default function ParticipantsPage() {
   const { data: list, error } = useLiveQuery<Participant[]>(isAdmin ? "/manage/participants" : null);
   const { data: risks } = useLiveQuery<AgentRiskScore[]>(isAdmin ? "/manage/agents/risk" : null);
   const riskBy = new Map((risks ?? []).map((r) => [r.handle, r]));
+  const [exportErr, setExportErr] = useState<string | null>(null);
   if (me && !isAdmin) {
     return (
       <>
@@ -224,11 +225,23 @@ export default function ParticipantsPage() {
         title="Access review"
         sub="People and agents on the board. Roles are as last seen in Entra: grant or remove them in Entra (groups, PIM). Disable here to cut access at once."
       >
-        <Button onClick={() => void download("/manage/audit?event=principal.&format=csv", `blueboard-access-changes-${new Date().toISOString().slice(0, 10)}.csv`)}>
+        <Button
+          onClick={() => {
+            setExportErr(null);
+            download("/manage/audit?event=principal.&format=csv", `blueboard-access-changes-${new Date().toISOString().slice(0, 10)}.csv`).catch((e: unknown) =>
+              setExportErr(`Export failed: ${(e as Error).message}`),
+            );
+          }}
+        >
           Export access changes
         </Button>
       </PageHeader>
       <div className="min-h-0 flex-1 overflow-y-auto">
+        {exportErr && (
+          <div className="px-6 pt-3 max-sm:px-4">
+            <ErrorLine>{exportErr}</ErrorLine>
+          </div>
+        )}
         {isAdmin && <BrokerCard />}
         {error && <Empty title="Couldn't load participants">{error.message}</Empty>}
         <div className="overflow-x-auto">

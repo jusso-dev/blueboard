@@ -280,7 +280,11 @@ export default function ApprovalsPage() {
           ]}
         />
       </PageHeader>
-      <div ref={nav.container as React.RefObject<HTMLDivElement>} className="min-h-0 flex-1 overflow-y-auto" aria-live="polite">
+      {/* Announce the count, not the list: a live list re-reads every relative time on each poll. */}
+      <p role="status" aria-live="polite" className="sr-only">
+        {view === "pending" && pending ? `${pending.length} ${pending.length === 1 ? "action" : "actions"} waiting for approval` : ""}
+      </p>
+      <div ref={nav.container as React.RefObject<HTMLDivElement>} className="min-h-0 flex-1 overflow-y-auto">
         {error && <Empty title="Couldn't load actions">{error.message}</Empty>}
         {view === "pending" && status?.automation_paused && (
           <p role="status" className="border-b border-rule bg-warning-soft/40 px-6 max-sm:px-4 py-2 text-xs text-ink">

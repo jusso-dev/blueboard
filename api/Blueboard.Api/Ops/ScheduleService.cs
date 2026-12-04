@@ -22,6 +22,16 @@ public sealed class ScheduleService(
     Enrichment enrichment, WatchlistService watchlists, Settings settings, ILogger<ScheduleService> log)
 {
     public const int MaxSchedules = 50;
+
+    /// <summary>
+    /// A run still "running" after this long outlived any host: the Functions timeout is 30 minutes on Flex Consumption.
+    /// </summary>
+    internal static readonly TimeSpan StaleRunAfter = TimeSpan.FromMinutes(35);
+
+    /// <summary>An interrupted timer run that posted nothing is re-run once, if it was due within this window.</summary>
+    internal static readonly TimeSpan CatchUpWithin = TimeSpan.FromHours(6);
+
+    internal const string InterruptedError = "interrupted: the host stopped before the run finished";
     public static readonly string[] Kinds = ["playbook", "kql_hunt", "watchlist_sync", "agent_prompt"];
 
     public sealed record ScheduleRow(
@@ -55,7 +65,7 @@ public sealed class ScheduleService(
         var systemJobs = await ListSystemJobsAsync(ct);
         return new
         {
-            can_edit = me.Has(Roles.Hunter) || me.Has(Roles.Admin),
+            can_edit = CanEdit(me),
             can_approve = me.Has(Roles.Approver) && me.Kind == "human",
             schedules,
             followups,
@@ -117,7 +127,7 @@ public sealed class ScheduleService(
                 throw new BoardException($"at most {MaxSchedules} schedules per board");
 
         var (name, desc, kind, cron, tz, channel, cfg) = await ValidateInputAsync(input, ct);
-        var next = input.Enabled ? cron.NextUtc(DateTimeOffset.UtcNow) : null;
+        var next = input.Enabled ? cron.NextUtc(DateTimeOffset.UtcNow, ZoneOf(tz)) : null;
 
         await using var cmd = db.Command("""
             insert into schedules (name, description, kind, cron_expr, timezone, channel, config, enabled, next_run_at, created_by)
@@ -135,7 +145,7 @@ public sealed class ScheduleService(
         RequireEditor(me);
         var existing = await GetAsync(id, ct) ?? throw BoardException.NotFound("schedule");
         var (name, desc, kind, cron, tz, channel, cfg) = await ValidateInputAsync(input, ct);
-        var next = input.Enabled ? cron.NextUtc(DateTimeOffset.UtcNow) : null;
+        var next = input.Enabled ? cron.NextUtc(DateTimeOffset.UtcNow, ZoneOf(tz)) : null;
 
         await using var cmd = db.Command("""
             update schedules
@@ -153,7 +163,7 @@ public sealed class ScheduleService(
     {
         RequireEditor(me);
         var existing = await GetAsync(id, ct) ?? throw BoardException.NotFound("schedule");
-        var next = enabled ? CronSchedule.Parse(existing.CronExpr).NextUtc(DateTimeOffset.UtcNow) : null;
+        var next = enabled ? CronSchedule.Parse(existing.CronExpr).NextUtc(DateTimeOffset.UtcNow, ZoneOf(existing.Timezone)) : null;
         await using var cmd = db.Command("update schedules set enabled = @en, next_run_at = @next, updated_at = now() where id = @id")
             .With("en", enabled).With("next", next).With("id", id);
         await cmd.ExecuteNonQueryAsync(ct);
@@ -180,13 +190,21 @@ public sealed class ScheduleService(
         return await ExecuteOneAsync(s, $"@{me.Handle}", me, ct);
     }
 
-    /// <summary>Called every minute by the run-schedules timer. Claims due schedules with SKIP LOCKED and executes each.</summary>
+    /// <summary>
+    /// Called every minute by the run-schedules timer. Closes runs a stopped host left behind, then claims due schedules
+    /// with SKIP LOCKED and executes each. The claim advances next_run_at and files the run row in one transaction, so
+    /// a crash after the claim leaves a "running" row that the next sweep finds, instead of silently skipping the
+    /// occurrence.
+    /// </summary>
     public async Task<int> RunDueAsync(CancellationToken ct = default)
     {
-        var due = new List<ScheduleRow>();
+        var catchUp = await RecoverInterruptedAsync(ct);
+
+        var due = new List<(ScheduleRow Schedule, Guid RunId)>();
         await using (var conn = await db.OpenAsync(ct))
         await using (var tx = await conn.BeginTransactionAsync(ct))
         {
+            var picked = new List<ScheduleRow>();
             await using (var pick = new NpgsqlCommand("""
                 select s.id, s.name, s.description, s.kind, s.cron_expr, s.timezone, s.channel, s.config::text,
                        s.enabled, s.next_run_at, s.last_run_at, s.last_status, s.last_error, s.last_message_id,
@@ -197,44 +215,95 @@ public sealed class ScheduleService(
                 limit 10 for update of s skip locked
                 """, conn, tx))
             await using (var r = await pick.ExecuteReaderAsync(ct))
-                while (await r.ReadAsync(ct)) due.Add(ReadSchedule(r));
+                while (await r.ReadAsync(ct)) picked.Add(ReadSchedule(r));
 
             var now = DateTimeOffset.UtcNow;
-            foreach (var s in due)
+            foreach (var s in picked)
             {
-                var next = CronSchedule.Parse(s.CronExpr).NextUtc(now);
-                await using var adv = new NpgsqlCommand("update schedules set next_run_at = @n, updated_at = now() where id = @id", conn, tx)
-                    .With("n", next).With("id", s.Id);
-                await adv.ExecuteNonQueryAsync(ct);
+                var next = CronSchedule.Parse(s.CronExpr).NextUtc(now, ZoneOf(s.Timezone));
+                await using (var adv = new NpgsqlCommand("update schedules set next_run_at = @n, updated_at = now() where id = @id", conn, tx)
+                    .With("n", next).With("id", s.Id))
+                    await adv.ExecuteNonQueryAsync(ct);
+                await using var ins = new NpgsqlCommand("insert into schedule_runs (schedule_id, triggered_by, status) values (@s, 'timer', 'running') returning id", conn, tx)
+                    .With("s", s.Id);
+                due.Add((s, (Guid)(await ins.ExecuteScalarAsync(ct))!));
             }
             await tx.CommitAsync(ct);
         }
 
-        foreach (var s in due)
-        {
-            try { await ExecuteOneAsync(s, "timer", null, ct); }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                log.LogWarning(ex, "scheduled job {ScheduleId} ({Name}) failed", s.Id, s.Name);
-            }
-        }
-        return due.Count;
+        foreach (var s in catchUp)
+            await RunLoggedAsync(s, "timer (catch-up)", null, ct);
+        foreach (var (s, runId) in due)
+            await RunLoggedAsync(s, "timer", runId, ct);
+        return due.Count + catchUp.Count;
     }
 
-    private async Task<ScheduleRunRow> ExecuteOneAsync(ScheduleRow s, string triggeredBy, Principal? actor, CancellationToken ct)
+    private async Task RunLoggedAsync(ScheduleRow s, string triggeredBy, Guid? runId, CancellationToken ct)
+    {
+        try { await ExecuteOneAsync(s, triggeredBy, null, ct, runId); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            log.LogWarning(ex, "scheduled job {ScheduleId} ({Name}) failed", s.Id, s.Name);
+        }
+    }
+
+    /// <summary>
+    /// Closes runs left "running" by a host that stopped mid-run (crash, deployment, timeout) as interrupted errors.
+    /// Returns the enabled schedules whose interrupted timer run was recent and posted nothing, to run once more:
+    /// a run that did post is never repeated, so a crash can't double-post a hunt or a task.
+    /// </summary>
+    internal async Task<IReadOnlyList<ScheduleRow>> RecoverInterruptedAsync(CancellationToken ct)
+    {
+        var interrupted = new List<(Guid ScheduleId, string TriggeredBy, bool Posted, DateTimeOffset StartedAt)>();
+        await using (var cmd = db.Command("""
+            update schedule_runs r set status = 'error', finished_at = now(), error = @e, summary = 'Failed: ' || @e
+            where r.status = 'running' and r.started_at < now() - make_interval(secs => @stale)
+            returning r.schedule_id, r.triggered_by, r.started_at,
+                      exists (select 1 from messages m where m.payload->>'schedule_id' = r.schedule_id::text and m.created_at >= r.started_at)
+            """).With("e", InterruptedError).With("stale", StaleRunAfter.TotalSeconds))
+        await using (var r = await cmd.ExecuteReaderAsync(ct))
+            while (await r.ReadAsync(ct))
+                interrupted.Add((r.GetGuid(0), r.GetString(1), r.GetBoolean(3), r.GetFieldValue<DateTimeOffset>(2)));
+        if (interrupted.Count == 0) return [];
+
+        var again = new List<ScheduleRow>();
+        foreach (var run in interrupted.GroupBy(x => x.ScheduleId))
+        {
+            await using (var upd = db.Command("""
+                update schedules set last_status = 'error', last_error = @e, updated_at = now()
+                where id = @id and (last_run_at is null or last_run_at <= @at)
+                """).With("e", InterruptedError).With("id", run.Key).With("at", run.Max(x => x.StartedAt)))
+                await upd.ExecuteNonQueryAsync(ct);
+            log.LogWarning("closed {Count} interrupted run(s) of schedule {ScheduleId}", run.Count(), run.Key);
+
+            var timer = run.Where(x => x.TriggeredBy == "timer").ToList();
+            if (timer.Count == 0 || timer.Any(x => x.Posted) || timer.Max(x => x.StartedAt) < DateTimeOffset.UtcNow - CatchUpWithin) continue;
+            if (await GetAsync(run.Key, ct) is { Enabled: true } s) again.Add(s);
+        }
+        return again;
+    }
+
+    private async Task<ScheduleRunRow> ExecuteOneAsync(ScheduleRow s, string triggeredBy, Principal? actor, CancellationToken ct, Guid? claimedRun = null)
     {
         Guid runId;
-        await using (var ins = db.Command("insert into schedule_runs (schedule_id, triggered_by, status) values (@s, @t, 'running') returning id")
-            .With("s", s.Id).With("t", triggeredBy))
-            runId = (Guid)(await ins.ExecuteScalarAsync(ct))!;
+        if (claimedRun is { } claimed) runId = claimed;
+        else
+            await using (var ins = db.Command("insert into schedule_runs (schedule_id, triggered_by, status) values (@s, @t, 'running') returning id")
+                .With("s", s.Id).With("t", triggeredBy))
+                runId = (Guid)(await ins.ExecuteScalarAsync(ct))!;
 
         var status = "ok";
         string? summary = null;
         string? error = null;
         Guid? msgId = null;
+        OperationCanceledException? cancelled = null;
 
         try
         {
+            // A timer run needs an owner who may still manage schedules. Agents can't make schedules any more, but one an
+            // agent made before that, or one whose creator was disabled or lost the role, must not keep running as the
+            // board (TM-12). A person who may can still run it by hand, or recreate it as their own.
+            if (actor is null) await RunnableOwnerAsync(s.Id, ct);
             switch (s.Kind)
             {
                 case "playbook":
@@ -266,7 +335,9 @@ public sealed class ScheduleService(
                     var query = J.Str(s.Config, "query") ?? throw new BoardException("missing KQL query");
                     var timespan = J.Str(s.Config, "timespan") ?? "P1D";
                     var postOnlyIfHits = !s.Config.TryGetProperty("post_only_if_hits", out var po) || po.ValueKind != JsonValueKind.False;
-                    var runner = actor ?? await system.GetAsync(ct);
+                    // Checked again at run time, not only when saved: the rules may have tightened since.
+                    Enrichment.ValidateKql(query, timespan);
+                    var runner = actor ?? await HuntOwnerAsync(s.Id, ct);
                     var runPrincipal = new Principal(runner.Id, runner.Handle, runner.DisplayName, runner.Kind, [.. runner.Roles.Append(Roles.Hunter).Distinct()]);
                     var result = target == "sentinel"
                         ? await enrichment.SentinelQueryAsync(runPrincipal, query, timespan, ct)
@@ -307,10 +378,19 @@ public sealed class ScheduleService(
                     throw new BoardException($"unsupported schedule kind '{s.Kind}'");
             }
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (OperationCanceledException ex)
         {
+            // Host shutdown or an aborted Run now: record it, so the run doesn't show "running" for ever.
+            cancelled = ex;
             status = "error";
-            error = ex.Message.Length > 400 ? ex.Message[..400] : ex.Message;
+            error = "cancelled before it finished";
+            summary = $"Failed: {error}";
+        }
+        catch (Exception ex)
+        {
+            if (ex is not BoardException) log.LogWarning(ex, "schedule {ScheduleId} ({Name}) failed", s.Id, s.Name);
+            status = "error";
+            error = ErrorText.Safe(ex, 400);
             summary = $"Failed: {error}";
         }
 
@@ -327,7 +407,43 @@ public sealed class ScheduleService(
             """).With("st", status).With("e", error).With("m", msgId).With("id", s.Id))
             await updSched.ExecuteNonQueryAsync(CancellationToken.None);
 
+        if (cancelled is not null) throw cancelled;
         return (await ListRunsAsync(s.Id, 1, ct)).First();
+    }
+
+    /// <summary>Refuses a timer run whose creator is gone, disabled, an agent, or no longer has Board.Hunt or Board.Admin.</summary>
+    private async Task RunnableOwnerAsync(Guid scheduleId, CancellationToken ct)
+    {
+        await using var cmd = db.Command("""
+            select p.handle, p.kind, p.enabled, p.roles from schedules s left join principals p on p.id = s.created_by where s.id = @id
+            """).With("id", scheduleId);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        if (!await r.ReadAsync(ct) || r.IsDBNull(0))
+            throw new BoardException("this schedule no longer runs on the timer: its creator no longer exists (recreate it to run it on the timer; Run now still works)");
+        var handle = r.GetString(0);
+        var may = r.GetString(1) == "human" && r.GetBoolean(2) && r.GetFieldValue<string[]>(3) is var roles
+                  && (roles.Contains(Roles.Hunter) || roles.Contains(Roles.Admin));
+        if (!may)
+            throw new BoardException($"this schedule no longer runs on the timer: @{handle} may not manage schedules (recreate it to run it on the timer; Run now still works)");
+    }
+
+    /// <summary>
+    /// Who a timer hunt runs as: the person who created the schedule, while they are still enabled and may manage
+    /// schedules. The hunt is audited and rate-limited as them. A schedule whose owner was disabled, removed or lost
+    /// Board.Hunt and Board.Admin stops hunting until someone who may recreates it.
+    /// </summary>
+    private async Task<Principal> HuntOwnerAsync(Guid scheduleId, CancellationToken ct)
+    {
+        await using var cmd = db.Command("""
+            select p.id, p.handle, p.display_name, p.kind, p.roles, p.enabled
+            from schedules s join principals p on p.id = s.created_by where s.id = @id
+            """).With("id", scheduleId);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        if (!await r.ReadAsync(ct)) throw new BoardException("this hunt's owner no longer exists: recreate the schedule to run it");
+        var owner = new Principal(r.GetGuid(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetFieldValue<string[]>(4));
+        if (!r.GetBoolean(5) || !CanEdit(owner))
+            throw new BoardException($"@{owner.Handle} can no longer run hunts (disabled, or no Board.Hunt or Board.Admin): recreate the schedule to run it");
+        return owner;
     }
 
     // ── Follow-ups & Scheduled Auto-Reverts ──────────────────────────────────────────────────────
@@ -406,8 +522,7 @@ public sealed class ScheduleService(
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             sw.Stop();
-            var err = ex.Message.Length > 300 ? ex.Message[..300] : ex.Message;
-            await UpsertSystemJobAsync(jobId, "error", (int)sw.ElapsedMilliseconds, null, err);
+            await UpsertSystemJobAsync(jobId, "error", (int)sw.ElapsedMilliseconds, null, ErrorText.Safe(ex));
             throw;
         }
     }
@@ -466,10 +581,19 @@ public sealed class ScheduleService(
 
     // ── Validation & mapping helpers ─────────────────────────────────────────────────────────────
 
+    /// <summary>
+    /// People with Board.Hunt or Board.Admin. Never an agent: a schedule posts as the board itself and keeps running on
+    /// the timer with no actor, so an agent-created schedule would outlive the agent being disabled.
+    /// </summary>
+    internal static bool CanEdit(Principal me) => me.IsHuman && (me.Has(Roles.Hunter) || me.Has(Roles.Admin));
+
+    /// <summary>A stored schedule's zone. Rows are validated on save; a zone this host doesn't know runs in UTC.</summary>
+    internal static TimeZoneInfo ZoneOf(string? tz) => CronSchedule.TryZone(tz) ?? TimeZoneInfo.Utc;
+
     private static void RequireEditor(Principal me)
     {
-        if (!me.Has(Roles.Hunter) && !me.Has(Roles.Admin))
-            throw BoardException.Forbidden("managing schedules requires Board.Hunt or Board.Admin");
+        if (!me.IsHuman) throw BoardException.Forbidden("only people can manage schedules");
+        if (!CanEdit(me)) throw BoardException.Forbidden("managing schedules requires Board.Hunt or Board.Admin");
     }
 
     private async Task<(string Name, string? Description, string Kind, CronSchedule Cron, string Timezone, string Channel, JsonElement Config)>
@@ -481,13 +605,17 @@ public sealed class ScheduleService(
         var kind = input.Kind.Trim().ToLowerInvariant();
         if (!Kinds.Contains(kind)) throw new BoardException($"kind must be one of {string.Join(", ", Kinds)}");
         var cron = CronSchedule.Parse(input.CronExpr);
-        var minGap = cron.MinIntervalMinutes(DateTimeOffset.UtcNow);
+        var zone = CronSchedule.TryZone(input.Timezone)
+                   ?? throw new BoardException("timezone must be UTC or an IANA time zone such as Australia/Sydney");
+        if (cron.NextUtc(DateTimeOffset.UtcNow, zone) is null)
+            throw new BoardException($"cron_expr '{cron.Expression}' never fires (check the day and month)");
+        var minGap = cron.MinIntervalMinutes(DateTimeOffset.UtcNow, zone);
         if (kind is "kql_hunt" or "watchlist_sync" && minGap < 15)
             throw new BoardException($"{kind} schedules must run at most once every 15 minutes");
         if (minGap < 5)
             throw new BoardException("schedules must run at most once every 5 minutes");
 
-        var tz = WatchlistCsv.CleanCell(string.IsNullOrWhiteSpace(input.Timezone) ? "UTC" : input.Timezone, 64);
+        var tz = zone.Id;
         var channel = string.IsNullOrWhiteSpace(input.Channel) ? "triage" : input.Channel.Trim().TrimStart('#').ToLowerInvariant();
         await board.ResolveChannelAsync(channel, ct);
 
@@ -532,7 +660,7 @@ public sealed class ScheduleService(
     {
         var expr = r.GetString(4);
         return new ScheduleRow(
-            r.GetGuid(0), r.GetString(1), r.Get<string>("description"), r.GetString(3), expr, CronSchedule.Describe(expr),
+            r.GetGuid(0), r.GetString(1), r.Get<string>("description"), r.GetString(3), expr, CronSchedule.Describe(expr, r.GetString(5)),
             r.GetString(5), r.GetString(6), Json.ParseElement(r.GetString(7)),
             r.GetBoolean(8), r.Get<DateTimeOffset?>("next_run_at"), r.Get<DateTimeOffset?>("last_run_at"),
             r.Get<string>("last_status"), r.Get<string>("last_error"), r.Get<Guid?>("last_message_id"),

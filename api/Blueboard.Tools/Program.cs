@@ -193,14 +193,14 @@ internal static class Seed
         // Seed two realistic recurring schedules (idempotent by name) so /schedules is populated out of the box.
         var demoSchedules = new (string Name, string Desc, string Kind, string Cron, string Tz, string Channel, string Config)[]
         {
-            ("Morning SOC Threat & Exposure Brief", "Daily shift brief summarising open threat intel, top exposures and pending approvals.", "playbook", "0 21 * * *", "UTC (AEST +10)", "intel", """{"playbook_id":"scheduled-threat-brief","context":"Focus on CISA KEV additions and high-value assets."}"""),
-            ("Sync Sentinel VIP Users Watchlist", "Pulls latest VIP & executive user list from Microsoft Sentinel every 6 hours.", "watchlist_sync", "0 */6 * * *", "UTC (AEST +10)", "triage", """{"alias":"vip-users","post_summary":false}"""),
+            ("Morning SOC Threat & Exposure Brief", "Daily shift brief summarising open threat intel, top exposures and pending approvals.", "playbook", "0 21 * * *", "UTC", "intel", """{"playbook_id":"scheduled-threat-brief","context":"Focus on CISA KEV additions and high-value assets."}"""),
+            ("Sync Sentinel VIP Users Watchlist", "Pulls latest VIP & executive user list from Microsoft Sentinel every 6 hours.", "watchlist_sync", "0 */6 * * *", "UTC", "triage", """{"alias":"vip-users","post_summary":false}"""),
         };
         foreach (var s in demoSchedules)
         {
             await using var exists = db.Command("select 1 from schedules where name = @n").With("n", s.Name);
             if (await exists.ExecuteScalarAsync() is not null) continue;
-            var next = CronSchedule.Parse(s.Cron).NextUtc(DateTimeOffset.UtcNow);
+            var next = CronSchedule.Parse(s.Cron).NextUtc(DateTimeOffset.UtcNow, CronSchedule.TryZone(s.Tz) ?? TimeZoneInfo.Utc);
             await using var scmd = db.Command("""
                 insert into schedules (name, description, kind, cron_expr, timezone, channel, config, enabled, next_run_at, created_by)
                 values (@n, @d, @k, @c, @tz, @ch, @cfg::jsonb, true, @next, @by)

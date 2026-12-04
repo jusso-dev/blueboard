@@ -4,12 +4,12 @@ import { Feed } from "../components/feed";
 import { PageHeader } from "../components/shell";
 import { usePaletteCommands } from "../components/shortcuts";
 import { CopySummaryButton, SummaryPanel } from "../components/summary";
-import { useLiveQuery, type IncidentSummary, type SummaryEntity } from "../lib/api";
+import { showsError, useLiveQuery, type IncidentSummary, type SummaryEntity } from "../lib/api";
 import { statusWords } from "../lib/queue";
 import { targetsFromEntities, type ActionTarget, type IncidentEntities } from "../lib/actions";
 import { RequestActionButton, useCanRequest } from "../components/request-action";
 import { safeHref } from "../lib/gifs";
-import { Button, Empty, Segmented, Severity, Tag, useStoredState } from "../components/ui";
+import { Button, Empty, Loading, Segmented, Severity, Tag, useStoredState } from "../components/ui";
 import { CveRef } from "../components/cve";
 import { TraceList } from "../components/agent-trace";
 import type { TraceCall } from "../lib/agents";
@@ -49,8 +49,8 @@ export default function IncidentPage() {
   );
   const [panel, setPanel] = useStoredState<"summary" | "attack">("bb_incident_panel", "summary");
   const targets = useMemo(() => (inc ? targetsFromEntities(inc.entities, inc.graph_id) : []), [inc]);
-  if (error) return <Empty title="Couldn't load this incident">{error.message}</Empty>;
-  if (!inc) return null;
+  if (showsError(error, inc)) return <Empty title="Couldn't load this incident">{error.message}</Empty>;
+  if (!inc) return <Loading />;
   const e = inc.entities;
   return (
     <>
