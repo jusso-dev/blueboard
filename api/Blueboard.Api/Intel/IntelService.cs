@@ -1095,7 +1095,14 @@ public sealed partial class IntelService(
         me.Require(Roles.Poster);
         status = status.Trim().ToLowerInvariant();
         if (!FindingStatuses.Contains(status)) throw new BoardException($"status must be one of {string.Join(", ", FindingStatuses)}");
-        if (!await store.UpdateFindingStatusAsync(id, status, ct)) throw BoardException.NotFound("threat intel finding");
+        // People triage any finding. An agent closes only findings it posted: otherwise a noisy or compromised agent
+        // could dismiss a person's critical finding out of the open view.
+        if (!await store.UpdateFindingStatusAsync(id, status, me.IsHuman ? null : me.Id, ct))
+        {
+            if (!me.IsHuman && await store.GetFindingAsync(id, ct) is not null)
+                throw BoardException.Forbidden("agents can only change the status of findings they posted");
+            throw BoardException.NotFound("threat intel finding");
+        }
         await new Audit(db).WriteAsync(me.Id, "ti.finding_status_changed", id.ToString(), new { status }, ct);
         return (await store.GetFindingAsync(id, ct))!;
     }

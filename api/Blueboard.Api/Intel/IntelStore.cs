@@ -335,9 +335,16 @@ public sealed class IntelStore(Db db)
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    public async Task<bool> UpdateFindingStatusAsync(Guid id, string status, CancellationToken ct = default)
+    /// <summary>
+    /// Sets a finding's triage status. <paramref name="onlyAuthor"/>: change it only if that principal posted it (agents
+    /// triage their own findings only). False when no row matched.
+    /// </summary>
+    public async Task<bool> UpdateFindingStatusAsync(Guid id, string status, Guid? onlyAuthor = null, CancellationToken ct = default)
     {
-        await using var cmd = db.Command("update ti_findings set status = @s, updated_at = now() where id = @id").With("s", status).With("id", id);
+        await using var cmd = db.Command("""
+            update ti_findings set status = @s, updated_at = now()
+            where id = @id and (@author::uuid is null or author_id = @author)
+            """).With("s", status).With("id", id).With("author", onlyAuthor);
         return await cmd.ExecuteNonQueryAsync(ct) == 1;
     }
 
