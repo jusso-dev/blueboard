@@ -77,7 +77,7 @@ public sealed class WatchlistService(Db db, Audit audit, MsClient ms, Settings s
     {
         var wl = await GetByAliasAsync(alias, ct) ?? throw BoardException.NotFound($"watchlist '{alias}'");
         limit = Math.Clamp(limit, 1, 500);
-        offset = Math.Max(0, offset);
+        offset = Math.Clamp(offset, 0, 10_000);
         var items = await QueryItemsAsync(wl.Id, q, limit, offset, ct);
         return new { watchlist = wl, items, offset, limit };
     }

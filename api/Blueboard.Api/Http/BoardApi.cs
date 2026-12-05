@@ -211,9 +211,9 @@ public sealed class BoardApi(Endpoint ep, BoardService board, Search search, Rep
     [Function("incident-sync")]
     [RouteDoc("Fetch a Defender/Sentinel incident from Microsoft Graph by numeric id and upsert it")]
     public Task<IActionResult> IncidentSync([HttpTrigger(AuthorizationLevel.Anonymous, "post", Route = "incidents/{id}/sync")] HttpRequest req, string id) =>
-        ep.RunAsync(req, async _ =>
+        ep.RunAsync(req, async me =>
         {
-            var (outcome, graphId) = await ingest.SyncOneAsync(id, Ct(req));
+            var (outcome, graphId) = await ingest.SyncOneAsync(id, me, Ct(req));
             return new { graph_id = graphId, outcome = outcome.ToString().ToLowerInvariant() };
         });
 

@@ -54,8 +54,8 @@ public sealed class Authenticator(Settings settings, TokenValidator tokens, Db d
     /// </summary>
     internal const string TouchSql = """
         with p as (select id, handle, display_name, kind, roles, enabled, last_seen_at from principals where {0} for update)
-        update principals t set roles = @r, last_seen_at = now(), username = coalesce(@u, t.username)
-        from p where t.id = p.id and p.enabled and (p.roles is distinct from @r::text[] or p.last_seen_at is null or p.last_seen_at < now() - interval '1 minute')
+        update principals t set roles = @r, kind = @k, last_seen_at = now(), username = coalesce(@u, t.username)
+        from p where t.id = p.id and p.enabled and (p.roles is distinct from @r::text[] or p.kind is distinct from @k or p.last_seen_at is null or p.last_seen_at < now() - interval '1 minute')
         returning t.id, t.handle, p.roles as old_roles
         """;
 
@@ -84,14 +84,16 @@ public sealed class Authenticator(Settings settings, TokenValidator tokens, Db d
             if (await pr.ReadAsync(ct))
             {
                 if (!pr.GetBoolean(5)) throw BoardException.Forbidden("principal disabled");
+                var storedKind = pr.GetString(3);
                 var storedRoles = pr.GetFieldValue<string[]>(4);
                 var lastSeen = pr.IsDBNull(6) ? (DateTimeOffset?)null : pr.GetFieldValue<DateTimeOffset>(6);
                 var storedUser = pr.IsDBNull(7) ? null : pr.GetString(7);
                 var rolesMatch = storedRoles.Length == id.Roles.Length && storedRoles.AsSpan().SequenceEqual(id.Roles);
+                var kindMatch = string.Equals(storedKind, id.Kind, StringComparison.Ordinal);
                 var userMatch = username is null || string.Equals(storedUser, username, StringComparison.Ordinal);
                 var fresh = lastSeen is not null && lastSeen >= DateTimeOffset.UtcNow.AddMinutes(-1);
-                if (rolesMatch && userMatch && fresh)
-                    return new Principal(pr.GetGuid(0), pr.GetString(1), pr.GetString(2), pr.GetString(3), id.Roles);
+                if (rolesMatch && kindMatch && userMatch && fresh)
+                    return new Principal(pr.GetGuid(0), pr.GetString(1), pr.GetString(2), storedKind, id.Roles);
             }
         }
         {
@@ -100,7 +102,7 @@ public sealed class Authenticator(Settings settings, TokenValidator tokens, Db d
             await using var conn = await db.OpenAsync(ct);
             await using var tx = await conn.BeginTransactionAsync(ct);
             (Guid Id, string Handle, string[] Before)? changed = null;
-            await using (var touch = new NpgsqlCommand(string.Format(TouchSql, "entra_oid = @o"), conn, tx).With("r", id.Roles).With("o", id.Oid).With("u", username))
+            await using (var touch = new NpgsqlCommand(string.Format(TouchSql, "entra_oid = @o"), conn, tx).With("r", id.Roles).With("k", id.Kind).With("o", id.Oid).With("u", username))
             await using (var tr = await touch.ExecuteReaderAsync(ct))
             {
                 if (await tr.ReadAsync(ct))
@@ -112,9 +114,7 @@ public sealed class Authenticator(Settings settings, TokenValidator tokens, Db d
             if (changed is { } c)
             {
                 var (added, removed) = RoleDelta(c.Before, id.Roles);
-                await using var log = new NpgsqlCommand("insert into audit_log (actor_id, event, subject, detail) values (@a, 'principal.roles_changed', @s, @d)", conn, tx)
-                    .With("a", c.Id).With("s", c.Handle).WithJson("d", new { added, removed, roles = id.Roles, source = "entra_token" });
-                await log.ExecuteNonQueryAsync(ct);
+                await audit.WriteInTransactionAsync(conn, tx, c.Id, "principal.roles_changed", c.Handle, new { added, removed, roles = id.Roles, source = "entra_token" }, ct);
             }
             await tx.CommitAsync(ct);
         }
@@ -127,23 +127,56 @@ public sealed class Authenticator(Settings settings, TokenValidator tokens, Db d
                 return new Principal(r.GetGuid(0), r.GetString(1), r.GetString(2), r.GetString(3), id.Roles);
             }
         }
-        var (handle, name) = Handles.Default(id);
-        await using (var clash = db.Command("select 1 from principals where handle = @h").With("h", handle))
-            if (await clash.ExecuteScalarAsync(ct) is not null) handle = $"{handle}-{id.Oid[..6]}";
-
-        await using var ins = db.Command("""
-            insert into principals (handle, display_name, kind, entra_oid, entra_app_id, roles, last_seen_at, username)
-            values (@h, @n, @k, @o, @a, @r, now(), @u)
-            on conflict (entra_oid) do update set roles = excluded.roles, last_seen_at = now(), username = coalesce(excluded.username, principals.username)
-            returning id, handle, display_name, kind, roles
-            """).With("h", handle).With("n", name).With("k", id.Kind).With("o", id.Oid).With("a", id.AppId).With("r", id.Roles).With("u", username);
-        Principal p;
-        await using (var rd = await ins.ExecuteReaderAsync(ct))
+        var (baseHandle, name) = Handles.Default(id);
+        var suffix = id.Oid[..Math.Min(6, id.Oid.Length)].ToLowerInvariant();
+        string Suffixed(string b, string s)
         {
-            await rd.ReadAsync(ct);
-            p = new Principal(rd.GetGuid(0), rd.GetString(1), rd.GetString(2), rd.GetString(3), rd.GetFieldValue<string[]>(4));
+            var maxBase = Math.Max(1, 32 - 1 - s.Length);
+            var prefix = b.Length > maxBase ? b[..maxBase].TrimEnd('-') : b;
+            return $"{(prefix.Length > 0 ? prefix : id.Kind)}-{s}";
         }
-        await audit.WriteAsync(p.Id, "principal.joined", p.Handle, new { kind = id.Kind, app_id = id.AppId }, ct);
+
+        var handle = baseHandle;
+        await using (var clash = db.Command("select 1 from principals where handle = @h").With("h", handle))
+            if (await clash.ExecuteScalarAsync(ct) is not null) handle = Suffixed(baseHandle, suffix);
+
+        Principal p = null!;
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                // Commit principal creation and its principal.joined audit atomically so a failed or cancelled audit
+                // write rolls back the insert and lets a competing first-sign-in create and audit the principal.
+                await using var conn = await db.OpenAsync(ct);
+                await using var tx = await conn.BeginTransactionAsync(ct);
+                bool inserted;
+                await using (var ins = new NpgsqlCommand("""
+                    insert into principals (handle, display_name, kind, entra_oid, entra_app_id, roles, last_seen_at, username)
+                    values (@h, @n, @k, @o, @a, @r, now(), @u)
+                    on conflict (entra_oid) do update
+                      set roles = case when principals.enabled then excluded.roles else principals.roles end,
+                          kind = case when principals.enabled then excluded.kind else principals.kind end,
+                          last_seen_at = case when principals.enabled then now() else principals.last_seen_at end,
+                          username = case when principals.enabled then coalesce(excluded.username, principals.username) else principals.username end
+                    returning id, handle, display_name, kind, roles, enabled, (xmax = 0) as inserted
+                    """, conn, tx).With("h", handle).With("n", name).With("k", id.Kind).With("o", id.Oid).With("a", id.AppId).With("r", id.Roles).With("u", username))
+                await using (var rd = await ins.ExecuteReaderAsync(ct))
+                {
+                    await rd.ReadAsync(ct);
+                    if (!rd.GetBoolean(5)) throw BoardException.Forbidden("principal disabled");
+                    p = new Principal(rd.GetGuid(0), rd.GetString(1), rd.GetString(2), rd.GetString(3), rd.GetFieldValue<string[]>(4));
+                    inserted = rd.GetBoolean(6);
+                }
+                if (inserted)
+                    await audit.WriteInTransactionAsync(conn, tx, p.Id, "principal.joined", p.Handle, new { kind = id.Kind, app_id = id.AppId }, ct);
+                await tx.CommitAsync(ct);
+                break;
+            }
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation && ex.ConstraintName == "principals_handle_key" && attempt < 2)
+            {
+                handle = attempt == 0 ? Suffixed(baseHandle, suffix) : Suffixed(baseHandle, Guid.NewGuid().ToString("N")[..8]);
+            }
+        }
         return p;
     }
 }

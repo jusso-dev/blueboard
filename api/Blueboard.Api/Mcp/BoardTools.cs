@@ -203,9 +203,9 @@ public sealed class BoardTools(Authenticator auth, BoardService board, Search se
 
     [Function(nameof(SyncIncident))]
     public Task<string> SyncIncident([McpToolTrigger(Tools.SyncIncident, Tools.SyncIncidentDoc)] ToolInvocationContext ctx) =>
-        Call<IncidentQuery>(ctx, async (_, q) =>
+        Call<IncidentQuery>(ctx, async (me, q) =>
         {
-            var (outcome, graphId) = await ingest.SyncOneAsync(q.Incident);
+            var (outcome, graphId) = await ingest.SyncOneAsync(q.Incident, me);
             return new { graph_id = graphId, outcome = outcome.ToString().ToLowerInvariant() };
         });
 

@@ -60,7 +60,11 @@ public static class ServiceRegistration
         services.AddSingleton<PlaybookRunner>();
         services.AddSingleton<IncidentQueries>();
         services.AddSingleton<AttackViews>();
-        services.AddSingleton<Ingest>();
+        services.AddSingleton<Ingest>(sp => new Ingest(
+            sp.GetRequiredService<Db>(), sp.GetRequiredService<BoardService>(), sp.GetRequiredService<MsClient>(),
+            sp.GetRequiredService<SystemPrincipal>(), settings, sp.GetRequiredService<PlaybookRunner>(),
+            sp.GetRequiredService<Blueboard.Api.Agents.AgentFeedback>(), sp.GetRequiredService<RateLimiter>(),
+            sp.GetRequiredService<Audit>()));
         services.AddSingleton<WebhookService>(sp => new WebhookService(
             sp.GetRequiredService<Db>(), sp.GetRequiredService<Audit>(), sp.GetRequiredService<BoardService>(),
             sp.GetRequiredService<SystemPrincipal>(), settings, sp.GetRequiredService<ILogger<WebhookService>>(),

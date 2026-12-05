@@ -96,6 +96,10 @@ public sealed record PushDeviceInput(
     [Description("App version, for the device list")][StringLength(64)] string? AppVersion = null,
     [Description("Device name or model, for the device list")][StringLength(100)] string? DeviceName = null);
 
+public sealed record PushDeviceRemoveInput(
+    [Description("APNs device token to remove, hex (32 to 200 bytes)")]
+    [StringLength(400, MinimumLength = 64), RegularExpression("^[0-9A-Fa-f]+$")] string Token);
+
 /// <summary>One of the caller's push devices.</summary>
 public sealed record PushDevice(
     [property: Description("Last 6 characters of the device token")] string TokenSuffix,

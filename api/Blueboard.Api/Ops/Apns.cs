@@ -312,33 +312,53 @@ public sealed class PushDevices(Db db, Audit audit, Settings settings)
 
         PushDevice device;
         Guid? previous;
-        await using (var cmd = db.Command("""
-            with prev as (select principal_id from push_devices where token = @t)
-            insert into push_devices (principal_id, token, environment, bundle_id, app_version, device_name) values (@p, @t, @e, @b, @v, @n)
-            on conflict (token) do update set principal_id = excluded.principal_id, environment = excluded.environment, bundle_id = excluded.bundle_id,
-              app_version = excluded.app_version, device_name = excluded.device_name, last_seen_at = now(),
-              created_at = case when push_devices.principal_id = excluded.principal_id then push_devices.created_at else now() end
-            returning environment, app_version, device_name, created_at, last_seen_at, (select principal_id from prev) as previous
-            """).With("p", p.Id).With("t", token).With("e", input.Environment).With("b", bundle)
-                .With("v", Text(input.AppVersion, 64)).With("n", Text(input.DeviceName, 100)))
-        await using (var r = await cmd.ExecuteReaderAsync(ct))
+        string? previousHandle;
+        await using (var conn = await db.OpenAsync(ct))
+        await using (var tx = await conn.BeginTransactionAsync(ct))
         {
-            await r.ReadAsync(ct);
-            device = new PushDevice(Apns.Suffix(token), r.GetString(0), r.Get<string>("app_version"), r.Get<string>("device_name"),
-                r.GetFieldValue<DateTimeOffset>(3), r.GetFieldValue<DateTimeOffset>(4));
-            previous = r.Get<Guid?>("previous");
-        }
+            // Serialize registrations per device token so concurrent first-time registrations by two people
+            // always observe the committed owner displaced by ON CONFLICT under Read Committed isolation.
+            await using (var lk = new Npgsql.NpgsqlCommand("select pg_advisory_xact_lock(7340031, hashtext(@t))", conn, tx).With("t", token))
+                await lk.ExecuteNonQueryAsync(ct);
+            await using (var cmd = new Npgsql.NpgsqlCommand("""
+                with prev as (
+                  select d.principal_id, p.handle from push_devices d join principals p on p.id = d.principal_id where d.token = @t
+                )
+                insert into push_devices (principal_id, token, environment, bundle_id, app_version, device_name) values (@p, @t, @e, @b, @v, @n)
+                on conflict (token) do update set principal_id = excluded.principal_id, environment = excluded.environment, bundle_id = excluded.bundle_id,
+                  app_version = excluded.app_version, device_name = excluded.device_name, last_seen_at = now(),
+                  created_at = case when push_devices.principal_id = excluded.principal_id then push_devices.created_at else now() end
+                returning environment, app_version, device_name, created_at, last_seen_at,
+                          (select principal_id from prev) as previous,
+                          (select handle from prev) as previous_handle
+                """, conn, tx).With("p", p.Id).With("t", token).With("e", input.Environment).With("b", bundle)
+                    .With("v", Text(input.AppVersion, 64)).With("n", Text(input.DeviceName, 100)))
+            await using (var r = await cmd.ExecuteReaderAsync(ct))
+            {
+                await r.ReadAsync(ct);
+                device = new PushDevice(Apns.Suffix(token), r.GetString(0), r.Get<string>("app_version"), r.Get<string>("device_name"),
+                    r.GetFieldValue<DateTimeOffset>(3), r.GetFieldValue<DateTimeOffset>(4));
+                previous = r.Get<Guid?>("previous");
+                previousHandle = r.Get<string>("previous_handle");
+            }
 
-        await using (var trim = db.Command("""
-            delete from push_devices where principal_id = @p
-              and id not in (select id from push_devices where principal_id = @p order by last_seen_at desc, id desc limit @max)
-            """).With("p", p.Id).With("max", MaxPerPerson))
-            await trim.ExecuteNonQueryAsync(ct);
+            await using (var trim = new Npgsql.NpgsqlCommand("""
+                delete from push_devices where principal_id = @p
+                  and id not in (select id from push_devices where principal_id = @p order by last_seen_at desc, id desc limit @max)
+                """, conn, tx).With("p", p.Id).With("max", MaxPerPerson))
+                await trim.ExecuteNonQueryAsync(ct);
+            await tx.CommitAsync(ct);
+        }
 
         // The app re-registers on every launch: only a new device (or one moving between people) is audited.
         if (previous != p.Id)
+        {
             await audit.WriteAsync(p.Id, "push.device_registered", p.Handle,
                 new { token_suffix = device.TokenSuffix, environment = device.Environment, reassigned = previous is not null }, ct);
+            if (previous is not null && previousHandle is not null)
+                await audit.WriteAsync(p.Id, "push.device_reassigned", previousHandle,
+                    new { token_suffix = device.TokenSuffix, previous_owner = previousHandle, new_owner = p.Handle }, ct);
+        }
         return device;
     }
 
@@ -462,7 +482,10 @@ public sealed partial class Notifier
             {
                 dead++;
                 _log.LogInformation("apns: removing dead device token …{Suffix} ({Reason})", Apns.Suffix(token), result.Error);
-                await using var del = db.Command("delete from push_devices where token = @t").With("t", token);
+                // Scope deletion to the owner and environment we actually sent to: if the phone changed hands or
+                // re-registered in a different environment while APNs was in flight, never delete the new registration.
+                await using var del = db.Command("delete from push_devices where token = @t and principal_id = @p and environment = @e")
+                    .With("t", token).With("p", ownerId).With("e", environment);
                 await del.ExecuteNonQueryAsync(CancellationToken.None);
             }
             else if (result.Outcome == ApnsOutcome.Failed)
