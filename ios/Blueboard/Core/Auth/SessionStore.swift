@@ -18,6 +18,14 @@ final class SessionStore {
 
     private let tokens = TokenBox()
 
+    /// Bumped the moment a session starts ending (sign-out, expiry, forget) and when a new one starts. A store captures
+    /// it when created and publishes only while it is unchanged, so a refresh still in flight from an old session
+    /// (even one for the same handle on another board) can never write the widget snapshot.
+    private(set) var generation = 0
+
+    /// Whether `generation` still names the session a store was created for.
+    func isCurrent(_ g: Int) -> Bool { g == generation && phase == .signedIn }
+
     private enum Key {
         static let config = "board.config"
         static let web = "board.web"
@@ -142,6 +150,7 @@ final class SessionStore {
             }
             self.me = me
             Keychain.setCodable(CachedMe(me: me), for: "board.me")
+            generation += 1
             SignedInFlag.set(me.handle)
             phase = .signedIn
         } catch let e as APIError where offlineOK && (e.isOffline || e.status >= 500 || e.status == 429 || e.status <= 0) {
@@ -164,6 +173,7 @@ final class SessionStore {
     /// Called by views when a call comes back 401 after the client's own refresh: the session is over.
     func sessionExpired() async {
         guard phase == .signedIn else { return }
+        generation += 1
         // The credential is dead, so the board can't be told; unregistering from APNs kills the token instead, and the
         // board drops the device on its next push to it.
         await PushRegistrar.shared.unregister(api: nil)
@@ -172,6 +182,9 @@ final class SessionStore {
     }
 
     func signOut(anchor: ASPresentationAnchor?) async {
+        // Before the first await: a refresh that finishes while the device is being unregistered must not publish.
+        generation += 1
+        SignedInFlag.set(nil)
         await PushRegistrar.shared.unregister(api: api)
         // Clear the local session before the browser logout: if the app is killed while that page is open, the next
         // launch must not restore the session. The logout only needs the board's configuration, captured here.
@@ -181,6 +194,8 @@ final class SessionStore {
     }
 
     func forgetBoard() async {
+        generation += 1
+        SignedInFlag.set(nil)
         await PushRegistrar.shared.unregister(api: api)
         await reset(keepBoard: false)
     }

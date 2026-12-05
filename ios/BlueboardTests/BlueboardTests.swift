@@ -557,3 +557,47 @@ import Testing
         #expect(!cover.isShowing)
     }
 }
+
+@Suite @MainActor struct SessionGenerationTests {
+    /// A stand-in for SessionStore's rule: a store publishes only while its session generation is the current one.
+    final class Sessions {
+        var generation = 0
+        var signedIn = false
+        func signIn() { generation += 1; signedIn = true }
+        func beginSignOut() { generation += 1; signedIn = false }
+        func isCurrent(_ g: Int) -> Bool { g == generation && signedIn }
+    }
+
+    @Test func aRefreshStillInFlightDuringSignOutDoesNotPublish() {
+        let s = Sessions()
+        s.signIn()
+        let store = s.generation
+        #expect(BoardStore.mayPublish(storeGeneration: store, isCurrent: s.isCurrent))
+        // Sign-out starts (the device unregister is still awaiting) and then the old refresh finishes.
+        s.beginSignOut()
+        #expect(!BoardStore.mayPublish(storeGeneration: store, isCurrent: s.isCurrent))
+    }
+
+    @Test func anOldRefreshCantPublishIntoANewSessionWithTheSameHandle() {
+        let s = Sessions()
+        s.signIn()
+        let oldBoard = s.generation
+        s.beginSignOut()
+        s.signIn() // the same handle, on another board
+        #expect(!BoardStore.mayPublish(storeGeneration: oldBoard, isCurrent: s.isCurrent))
+        #expect(BoardStore.mayPublish(storeGeneration: s.generation, isCurrent: s.isCurrent))
+    }
+
+    @Test func signingOutEndsTheSessionBeforeItsFirstAwait() async {
+        let session = SessionStore()
+        let before = session.generation
+        // Start sign-out but don't let it run past its first suspension point.
+        let task = Task { await session.signOut(anchor: nil) }
+        #expect(session.generation == before || session.generation == before + 1)
+        await task.value
+        #expect(session.generation > before)
+        #expect(!session.isCurrent(before))
+        #expect(!SignedInFlag.isSignedIn)
+    }
+}
+

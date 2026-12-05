@@ -32,9 +32,16 @@ final class BoardStore {
     private var poller: Task<Void, Never>?
     static let pollSeconds: Double = 8
 
-    init(api: BoardAPI, me: Me) {
+    /// The session this store belongs to (`SessionStore.generation` when it was created).
+    let generation: Int
+    /// Whether that session is still the current one; injectable for tests.
+    private let isCurrent: @MainActor (Int) -> Bool
+
+    init(api: BoardAPI, me: Me, generation: Int? = nil, isCurrent: (@MainActor (Int) -> Bool)? = nil) {
         self.api = api
         self.me = me
+        self.generation = generation ?? SessionStore.shared.generation
+        self.isCurrent = isCurrent ?? { SessionStore.shared.isCurrent($0) }
         ReadState.shared.configure(scope: "\(api.client.baseURL.host() ?? "board").\(me.handle)")
     }
 
@@ -135,8 +142,9 @@ final class BoardStore {
 
     /// Badge = approvals waiting on me + incidents needing a person; widget gets the same numbers.
     private func publish() {
-        // A refresh that finished after sign-out (or after someone else signed in) must not put this board back.
-        guard SignedInFlag.handle == me.handle else { return }
+        // A refresh that finished after its session ended (sign-out, expiry, or a new sign-in, even with the same
+        // handle on another board) must not put this board back.
+        guard Self.mayPublish(storeGeneration: generation, isCurrent: isCurrent) else { return }
         let approvals = actionableApprovals.count
         let needs = needsHuman.count
         Task { try? await UNUserNotificationCenter.current().setBadgeCount(approvals + needs) }
@@ -151,6 +159,8 @@ final class BoardStore {
             WidgetCenter.shared.reloadAllTimelines()
         }
     }
+
+    static func mayPublish(storeGeneration: Int, isCurrent: (Int) -> Bool) -> Bool { isCurrent(storeGeneration) }
 
     /// After a write: refresh now rather than on the next tick.
     func changed() { Task { await refresh() } }
