@@ -127,23 +127,48 @@ public sealed class Authenticator(Settings settings, TokenValidator tokens, Db d
                 return new Principal(r.GetGuid(0), r.GetString(1), r.GetString(2), r.GetString(3), id.Roles);
             }
         }
-        var (handle, name) = Handles.Default(id);
-        await using (var clash = db.Command("select 1 from principals where handle = @h").With("h", handle))
-            if (await clash.ExecuteScalarAsync(ct) is not null) handle = $"{handle}-{id.Oid[..6]}";
-
-        await using var ins = db.Command("""
-            insert into principals (handle, display_name, kind, entra_oid, entra_app_id, roles, last_seen_at, username)
-            values (@h, @n, @k, @o, @a, @r, now(), @u)
-            on conflict (entra_oid) do update set roles = excluded.roles, last_seen_at = now(), username = coalesce(excluded.username, principals.username)
-            returning id, handle, display_name, kind, roles
-            """).With("h", handle).With("n", name).With("k", id.Kind).With("o", id.Oid).With("a", id.AppId).With("r", id.Roles).With("u", username);
-        Principal p;
-        await using (var rd = await ins.ExecuteReaderAsync(ct))
+        var (baseHandle, name) = Handles.Default(id);
+        var suffix = id.Oid[..Math.Min(6, id.Oid.Length)].ToLowerInvariant();
+        string Suffixed(string b, string s)
         {
-            await rd.ReadAsync(ct);
-            p = new Principal(rd.GetGuid(0), rd.GetString(1), rd.GetString(2), rd.GetString(3), rd.GetFieldValue<string[]>(4));
+            var maxBase = Math.Max(1, 32 - 1 - s.Length);
+            var prefix = b.Length > maxBase ? b[..maxBase].TrimEnd('-') : b;
+            return $"{(prefix.Length > 0 ? prefix : id.Kind)}-{s}";
         }
-        await audit.WriteAsync(p.Id, "principal.joined", p.Handle, new { kind = id.Kind, app_id = id.AppId }, ct);
+
+        var handle = baseHandle;
+        await using (var clash = db.Command("select 1 from principals where handle = @h").With("h", handle))
+            if (await clash.ExecuteScalarAsync(ct) is not null) handle = Suffixed(baseHandle, suffix);
+
+        Principal p = null!;
+        var inserted = false;
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                await using var ins = db.Command("""
+                    insert into principals (handle, display_name, kind, entra_oid, entra_app_id, roles, last_seen_at, username)
+                    values (@h, @n, @k, @o, @a, @r, now(), @u)
+                    on conflict (entra_oid) do update
+                      set roles = case when principals.enabled then excluded.roles else principals.roles end,
+                          last_seen_at = case when principals.enabled then now() else principals.last_seen_at end,
+                          username = case when principals.enabled then coalesce(excluded.username, principals.username) else principals.username end
+                    returning id, handle, display_name, kind, roles, enabled, (xmax = 0) as inserted
+                    """).With("h", handle).With("n", name).With("k", id.Kind).With("o", id.Oid).With("a", id.AppId).With("r", id.Roles).With("u", username);
+                await using var rd = await ins.ExecuteReaderAsync(ct);
+                await rd.ReadAsync(ct);
+                if (!rd.GetBoolean(5)) throw BoardException.Forbidden("principal disabled");
+                p = new Principal(rd.GetGuid(0), rd.GetString(1), rd.GetString(2), rd.GetString(3), rd.GetFieldValue<string[]>(4));
+                inserted = rd.GetBoolean(6);
+                break;
+            }
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation && ex.ConstraintName == "principals_handle_key" && attempt < 2)
+            {
+                handle = attempt == 0 ? Suffixed(baseHandle, suffix) : Suffixed(baseHandle, Guid.NewGuid().ToString("N")[..8]);
+            }
+        }
+        if (inserted)
+            await audit.WriteAsync(p.Id, "principal.joined", p.Handle, new { kind = id.Kind, app_id = id.AppId }, ct);
         return p;
     }
 }

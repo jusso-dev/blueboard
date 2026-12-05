@@ -19,8 +19,18 @@ public sealed class DevicesApi(Endpoint ep, PushDevices devices)
     public Task<IActionResult> List([HttpTrigger(AuthorizationLevel.Anonymous, "get", Route = "devices")] HttpRequest req) =>
         ep.RunAsync(req, async me => await devices.ListAsync(me, req.HttpContext.RequestAborted), role: null);
 
+    [Function("devices-unregister")]
+    [RouteDoc("Remove one of your push devices by token in the JSON body so the token never appears in URLs (people; 204)", Body = typeof(PushDeviceRemoveInput), Role = null)]
+    public Task<IActionResult> Unregister([HttpTrigger(AuthorizationLevel.Anonymous, "post", Route = "devices/unregister")] HttpRequest req) =>
+        ep.RunAsync(req, async me =>
+        {
+            var body = await Endpoint.BodyAsync<PushDeviceRemoveInput>(req);
+            await devices.RemoveAsync(me, body.Token, req.HttpContext.RequestAborted);
+            return null;
+        }, role: null);
+
     [Function("devices-remove")]
-    [RouteDoc("Remove one of your push devices by its full token (people; 204)", Role = null)]
+    [RouteDoc("Remove one of your push devices by its full token (people; 204; prefer POST /api/devices/unregister)", Role = null)]
     public Task<IActionResult> Remove([HttpTrigger(AuthorizationLevel.Anonymous, "delete", Route = "devices/{token}")] HttpRequest req, string token) =>
         ep.RunAsync(req, async me =>
         {

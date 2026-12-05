@@ -72,7 +72,8 @@ public sealed class TokenValidator
         var oid = Get("oid") ?? Get("http://schemas.microsoft.com/identity/claims/objectidentifier")
                   ?? throw BoardException.Unauthorized("token has no oid");
         // App-only (workload identity) tokens have idtyp=app and no scp / preferred_username.
-        var isApp = Get("idtyp") == "app" || (Get("scp") is null && Get("preferred_username") is null);
+        var hasScope = Get("scp") is not null || Get("http://schemas.microsoft.com/identity/claims/scope") is not null;
+        var isApp = Get("idtyp") == "app" || (!hasScope && Get("preferred_username") is null);
         var kind = isApp ? "agent" : "human";
         var roles = claims.FindAll("roles").Concat(claims.FindAll(ClaimTypes.Role)).Select(c => c.Value);
         return new CallerIdentity(

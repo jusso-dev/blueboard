@@ -15,23 +15,34 @@ public sealed record IngestResult(string Since, int Fetched, int Created, int Up
 /// Polls Graph /security/incidents (Defender XDR + Sentinel) and announces new or changed incidents in
 /// #incidents. New incidents get a root `incident` message (and the first matching playbook); meaningful changes get a `status` reply.
 /// </summary>
-public sealed class Ingest(Db db, BoardService board, MsClient ms, SystemPrincipal system, Settings settings, PlaybookRunner? playbooks = null, Agents.AgentFeedback? feedback = null)
+public sealed class Ingest(Db db, BoardService board, MsClient ms, SystemPrincipal system, Settings settings, PlaybookRunner? playbooks = null, Agents.AgentFeedback? feedback = null, RateLimiter? limiter = null, Audit? audit = null)
 {
     private const string CursorKey = KvState.IngestCursor;
 
     /// <summary>
     /// Fetch a single incident directly from Microsoft Graph using the board's own managed identity and upsert it.
     /// Lets Sentinel Automation Rules / Logic Apps and analysts push immediate wake-ups without trusting caller data.
+    /// Rate-limited under the caller's lookup bucket and audited so a looping agent cannot exhaust Graph quotas.
     /// </summary>
-    public async Task<(UpsertOutcome Outcome, string GraphId)> SyncOneAsync(string graphId, CancellationToken ct = default)
+    public async Task<(UpsertOutcome Outcome, string GraphId)> SyncOneAsync(string graphId, Principal? caller = null, CancellationToken ct = default)
     {
+        if (caller is not null)
+        {
+            caller.Require(Roles.Poster);
+            if (limiter is not null) await limiter.TakeAsync(caller, "lookup", ct);
+        }
         if (string.IsNullOrWhiteSpace(graphId) || graphId.Length > 20 || !graphId.All(char.IsAsciiDigit))
             throw new BoardException("incident must be a numeric Defender XDR / Sentinel incident id");
         var inc = await ms.SendAsync(MsApi.Graph, $"/v1.0/security/incidents/{Uri.EscapeDataString(graphId)}?$expand=alerts", ct: ct)
                   ?? throw BoardException.NotFound($"incident {graphId}");
         var outcome = await UpsertAsync(inc, ct);
+        if (caller is not null && audit is not null)
+            await audit.WriteAsync(caller.Id, "incident.synced", graphId, new { outcome = outcome.ToString().ToLowerInvariant() }, ct);
         return (outcome, graphId);
     }
+
+    public Task<(UpsertOutcome Outcome, string GraphId)> SyncOneAsync(string graphId, CancellationToken ct) =>
+        SyncOneAsync(graphId, null, ct);
 
     public async Task<IngestResult> RunOnceAsync(CancellationToken ct = default)
     {

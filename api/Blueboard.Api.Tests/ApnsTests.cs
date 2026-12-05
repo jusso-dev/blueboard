@@ -347,6 +347,12 @@ public class ApnsTests
     public void Device_input_is_validated_by_its_record(string json, string field) =>
         Assert.Contains(field, Assert.Throws<ContractException>(() => Contract.Read<PushDeviceInput>(JsonDocument.Parse(json).RootElement)).Message);
 
+    [Theory]
+    [InlineData("""{"token":"zz"}""", "token")]
+    [InlineData("""{}""", "token")]
+    public void Device_remove_input_is_validated_by_its_record(string json, string field) =>
+        Assert.Contains(field, Assert.Throws<ContractException>(() => Contract.Read<PushDeviceRemoveInput>(JsonDocument.Parse(json).RootElement)).Message);
+
     // ── dead tokens ──────────────────────────────────────────────────────────────────────────────
     [Theory]
     [InlineData(410, "Unregistered", true)]
