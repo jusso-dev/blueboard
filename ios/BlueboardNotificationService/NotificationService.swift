@@ -17,7 +17,7 @@ final class NotificationService: UNNotificationServiceExtension {
         let bb = content.userInfo[PushKeys.root] as? [String: Any] ?? [:]
         // Nobody signed in, or someone other than the person it was built for (the phone changed hands after APNs
         // accepted the push): show no board content.
-        if !SignedInFlag.mayShow(recipient: bb[PushKeys.recipient] as? String) {
+        if !SignedInFlag.mayShow(recipientId: bb[PushKeys.recipientId] as? String) {
             SignedOutRedaction.apply(to: content)
             deliver()
             return

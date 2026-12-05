@@ -130,20 +130,20 @@ public static partial class Apns
 
     /// <summary>
     /// The APNs body the iOS app reads: aps (alert, sound, thread-id, category, interruption-level, relevance-score,
-    /// mutable-content) and bb (event, the ids it opens, and the recipient's handle). The body is cut, on a character boundary, until it fits 4 KB.
+    /// mutable-content) and bb (event, the ids it opens, and the recipient's handle and principal id). The body is cut, on a character boundary, until it fits 4 KB.
     /// </summary>
-    public static string PayloadJson(ApnsNotice n, string? recipient = null)
+    public static string PayloadJson(ApnsNotice n, string? recipient = null, Guid? recipientId = null)
     {
         var body = n.Body;
         while (true)
         {
-            var json = JsonSerializer.Serialize(Payload(n, body, recipient), PayloadOptions);
+            var json = JsonSerializer.Serialize(Payload(n, body, recipient, recipientId), PayloadOptions);
             if (Encoding.UTF8.GetByteCount(json) <= MaxPayloadBytes || body.Length == 0) return json;
             body = Cut(body, body.Length * 3 / 4);
         }
     }
 
-    private static Dictionary<string, object?> Payload(ApnsNotice n, string body, string? recipient) => new()
+    private static Dictionary<string, object?> Payload(ApnsNotice n, string body, string? recipient, Guid? recipientId) => new()
     {
         ["aps"] = new Dictionary<string, object?>
         {
@@ -167,6 +167,9 @@ public static partial class Apns
             // Who this push was built for. The app's notification extension shows the content only if that person is
             // the one signed in on the phone now: a token can change owner after APNs has accepted a push.
             ["to"] = recipient,
+            // The recipient's principal id. A handle is unique only within one board; the id is unique across boards,
+            // so a push from board A can't show to the same handle signed in to board B on this phone.
+            ["to_id"] = recipientId,
         },
     };
 
@@ -424,7 +427,7 @@ public sealed partial class Notifier
     {
         if (Apns.Problem(settings) is { } problem) throw new BoardException(problem);
         if (n.Recipients.Count == 0) return "nobody to push to";
-        var devices = new List<(string Token, string Environment, string Owner)>();
+        var devices = new List<(string Token, string Environment, string Owner, Guid OwnerId)>();
         await using (var age = db.Command("""
             delete from push_devices d using principals p
             where p.id = d.principal_id and p.handle = any(@h) and d.last_seen_at < now() - make_interval(days => @days)
@@ -434,27 +437,27 @@ public sealed partial class Notifier
             if (aged > 0) _log.LogInformation("apns: removed {Count} device(s) not seen for {Days} days", aged, PushDevices.MaxAgeDays);
         }
         await using (var cmd = db.Command("""
-            select d.token, d.environment, p.handle from push_devices d join principals p on p.id = d.principal_id
+            select d.token, d.environment, p.handle, p.id from push_devices d join principals p on p.id = d.principal_id
             where p.handle = any(@h) and p.kind = 'human' and p.enabled and d.bundle_id = @b
             order by d.last_seen_at desc
             """).With("h", n.Recipients.ToArray()).With("b", settings.ApnsBundleId))
         await using (var r = await cmd.ExecuteReaderAsync(ct))
-            while (await r.ReadAsync(ct)) devices.Add((r.GetString(0), r.GetString(1), r.GetString(2)));
+            while (await r.ReadAsync(ct)) devices.Add((r.GetString(0), r.GetString(1), r.GetString(2), r.GetGuid(3)));
         if (devices.Count == 0) return "no iOS devices registered";
 
         int failed = 0, dead = 0, skipped = 0;
         string? error = null;
-        foreach (var (token, environment, owner) in devices)
+        foreach (var (token, environment, owner, ownerId) in devices)
         {
             // Earlier sends await APNs, and a phone can change hands in the meantime: skip a device that no longer
             // belongs to the person this notice was looked up for. The phone also checks bb.to before showing it.
-            if (!await StillOwnedAsync(token, owner, ct))
+            if (!await StillOwnedAsync(token, ownerId, ct))
             {
                 skipped++;
                 continue;
             }
             // Built per device for the person who owns it now, so the phone can check it against who is signed in.
-            var result = await ApnsSender.SendAsync(token, environment, Apns.PayloadJson(n, owner), n, ct);
+            var result = await ApnsSender.SendAsync(token, environment, Apns.PayloadJson(n, owner, ownerId), n, ct);
             if (result.Outcome == ApnsOutcome.DeadToken)
             {
                 dead++;
@@ -475,13 +478,13 @@ public sealed partial class Notifier
             + (dead > 0 ? $", removed {dead} expired" : "") + (skipped > 0 ? $", skipped {skipped} that changed hands" : "");
     }
 
-    /// Whether this token still belongs to an enabled person with this handle.
-    private async Task<bool> StillOwnedAsync(string token, string handle, CancellationToken ct)
+    /// Whether this token still belongs to this enabled person.
+    private async Task<bool> StillOwnedAsync(string token, Guid ownerId, CancellationToken ct)
     {
         await using var cmd = db.Command("""
             select 1 from push_devices d join principals p on p.id = d.principal_id
-            where d.token = @t and p.handle = @h and p.kind = 'human' and p.enabled
-            """).With("t", token).With("h", handle);
+            where d.token = @t and p.id = @id and p.kind = 'human' and p.enabled
+            """).With("t", token).With("id", ownerId);
         return await cmd.ExecuteScalarAsync(ct) is not null;
     }
 }

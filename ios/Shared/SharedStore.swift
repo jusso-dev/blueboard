@@ -8,20 +8,32 @@ enum AppGroup {
     static var defaults: UserDefaults { UserDefaults(suiteName: id) ?? .standard }
 }
 
-/// Who is signed in to the app, for the notification service extension and the widget. The extension shows a push's
-/// content only when it was built for this person (`bb.to`), and the widget shows the board only while someone is
-/// signed in. A handle only, never a credential.
+/// Who is signed in to the app, for the notification service extension and the widget: their handle and their
+/// principal id on that board. The extension shows a push's content only when it was built for this exact principal
+/// (`bb.to_id`): a handle is unique only within one board, so the same handle on another board doesn't match. The
+/// widget shows the board only while someone is signed in. Identifiers only, never a credential.
 enum SignedInFlag {
-    private static let key = "board.signed_in_handle"
-    static var handle: String? { AppGroup.defaults.string(forKey: key).flatMap { $0.isEmpty ? nil : $0 } }
-    static var isSignedIn: Bool { handle != nil }
-    static func set(_ handle: String?) { AppGroup.defaults.set(handle, forKey: key) }
+    private static let handleKey = "board.signed_in_handle"
+    private static let idKey = "board.signed_in_id"
+    /// The App Group, or a test's own suite (tests must not share the real flag).
+    nonisolated(unsafe) static var store: UserDefaults = AppGroup.defaults
 
-    /// Whether a push may show its content on this phone now: someone is signed in and it was built for them. A push
-    /// that doesn't say who it is for can't be checked, so its content is hidden too.
-    static func mayShow(recipient: String?) -> Bool {
-        guard let me = handle, let recipient, !recipient.isEmpty else { return false }
-        return recipient.caseInsensitiveCompare(me) == .orderedSame
+    static var handle: String? { store.string(forKey: handleKey).flatMap { $0.isEmpty ? nil : $0 } }
+    static var principalId: String? { store.string(forKey: idKey).flatMap { $0.isEmpty ? nil : $0 } }
+    static var isSignedIn: Bool { handle != nil }
+
+    static func set(handle: String?, principalId: String?) {
+        store.set(handle, forKey: handleKey)
+        store.set(handle == nil ? nil : principalId, forKey: idKey)
+    }
+    static func clear() { set(handle: nil, principalId: nil) }
+
+    /// Whether a push may show its content on this phone now: someone is signed in and it was built for that exact
+    /// principal. A push that doesn't say who it's for, or that names someone else (even the same handle on another
+    /// board), can't be shown.
+    static func mayShow(recipientId: String?) -> Bool {
+        guard let me = principalId, let recipientId, !recipientId.isEmpty else { return false }
+        return recipientId.caseInsensitiveCompare(me) == .orderedSame
     }
 }
 
@@ -87,8 +99,9 @@ enum PushKeys {
     static let channel = "channel"
     static let incidentGraphId = "incident_graph_id"
     static let test = "test"
-    /// The handle the push was built for.
+    /// The handle and the board-specific principal id the push was built for.
     static let recipient = "to"
+    static let recipientId = "to_id"
 }
 
 enum PushCategory {

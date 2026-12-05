@@ -96,7 +96,7 @@ struct MainView: View {
                 r.cancelsTouchesInView = false
                 w.addGestureRecognizer(r)
             }
-            await PushRegistrar.shared.activate(api: store.api, handle: store.me.handle)
+            await PushRegistrar.shared.activate(api: store.api, me: store.me)
             await router.sendPendingReplyIfPossible()
             try? await Task.sleep(for: .milliseconds(150))
             router.uiReady = true

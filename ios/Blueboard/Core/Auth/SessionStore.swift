@@ -143,7 +143,8 @@ final class SessionStore {
         do {
             let me = try await api.me()
             guard me.isHuman else {
-                await PushRegistrar.shared.unregister(api: nil)
+                // The credential works (/me just answered), so remove this phone from the board too.
+                await PushRegistrar.shared.unregister(api: api)
                 await reset(keepBoard: true)
                 error = "@\(me.handle) is an agent identity. The app is for people."
                 return
@@ -151,7 +152,7 @@ final class SessionStore {
             self.me = me
             Keychain.setCodable(CachedMe(me: me), for: "board.me")
             generation += 1
-            SignedInFlag.set(me.handle)
+            SignedInFlag.set(handle: me.handle, principalId: me.id)
             phase = .signedIn
         } catch let e as APIError where offlineOK && (e.isOffline || e.status >= 500 || e.status == 429 || e.status <= 0) {
             // Open with the last known identity; the views show the offline state and retry.
@@ -171,8 +172,11 @@ final class SessionStore {
     }
 
     /// Called by views when a call comes back 401 after the client's own refresh: the session is over.
-    func sessionExpired() async {
+    /// The board refused the session. `generation`: the session that saw the refusal; a late 401 from an older one
+    /// (a request sent before sign-out that answered after a new sign-in) leaves the current session alone.
+    func sessionExpired(generation seen: Int? = nil) async {
         guard phase == .signedIn else { return }
+        if let seen, seen != generation { return }
         generation += 1
         // The credential is dead, so the board can't be told; unregistering from APNs kills the token instead, and the
         // board drops the device on its next push to it.
@@ -184,7 +188,7 @@ final class SessionStore {
     func signOut(anchor: ASPresentationAnchor?) async {
         // Before the first await: a refresh that finishes while the device is being unregistered must not publish.
         generation += 1
-        SignedInFlag.set(nil)
+        SignedInFlag.clear()
         await PushRegistrar.shared.unregister(api: api)
         // Clear the local session before the browser logout: if the app is killed while that page is open, the next
         // launch must not restore the session. The logout only needs the board's configuration, captured here.
@@ -195,13 +199,13 @@ final class SessionStore {
 
     func forgetBoard() async {
         generation += 1
-        SignedInFlag.set(nil)
+        SignedInFlag.clear()
         await PushRegistrar.shared.unregister(api: api)
         await reset(keepBoard: false)
     }
 
     private func reset(keepBoard: Bool) async {
-        SignedInFlag.set(nil)
+        SignedInFlag.clear()
         await tokens.clear()
         Keychain.set(nil, for: Key.tokens)
         Keychain.set(nil, for: Key.devHandle)
@@ -226,8 +230,10 @@ final class SessionStore {
 
     private struct CachedMe: Codable {
         var handle: String, displayName: String, kind: String, roles: [String]
-        init(me: Me) { handle = me.handle; displayName = me.displayName; kind = me.kind; roles = me.roles }
-        var me: Me { Me(id: nil, handle: handle, displayName: displayName, kind: kind, roles: roles) }
+        /// Optional so a cache written before it was kept still decodes.
+        var id: String?
+        init(me: Me) { id = me.id; handle = me.handle; displayName = me.displayName; kind = me.kind; roles = me.roles }
+        var me: Me { Me(id: id, handle: handle, displayName: displayName, kind: kind, roles: roles) }
     }
 }
 

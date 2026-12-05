@@ -445,53 +445,22 @@ import Testing
     }
 }
 
-@Suite(.serialized) struct SignedOutPushTests {
-    @Test func signedOutRedactionHidesBoardContent() {
-        let c = UNMutableNotificationContent()
-        c.title = "Credential theft on ws-042"
-        c.subtitle = "Needs your approval · INC 1001"
-        c.body = "Action: Isolate device (MDE)\nTarget: ws-042"
-        c.categoryIdentifier = "BB_ACTION"
-        c.userInfo = ["bb": ["incident_graph_id": "1001", "action_id": "a1"]]
-        SignedOutRedaction.apply(to: c)
-        let shown = [c.title, c.subtitle, c.body].joined(separator: " ")
-        #expect(!shown.contains("ws-042"))
-        #expect(!shown.contains("1001"))
-        #expect(c.userInfo.isEmpty)
-        #expect(c.categoryIdentifier == "BB_ACTION")
-    }
 
-    @Test @MainActor func aReinstallForgetsTheOldSignIn() throws {
-        // The App Group container goes with the app; the Keychain doesn't. Stand-ins for both.
-        let defaults = try #require(UserDefaults(suiteName: "bb-test-\(UUID().uuidString)"))
-        var cleared: [String] = []
-        SessionStore.forgetPreviousInstall(defaults: defaults) { cleared.append($0) }
-        #expect(Set(cleared) == Set(SessionStore.sessionKeys))
-        #expect(cleared.contains("entra.tokens"))
-        #expect(cleared.contains(PushRegistrar.tokenKey))
-        // Later launches of the same install keep their sign-in.
-        cleared = []
-        SessionStore.forgetPreviousInstall(defaults: defaults) { cleared.append($0) }
-        #expect(cleared.isEmpty)
+/// Points SignedInFlag at a private suite for the duration of a test, so tests never touch the real App Group flag
+/// or each other's.
+@MainActor @discardableResult
+func withIsolatedSignedInFlag<T>(_ body: @MainActor () async throws -> T) async rethrows -> T {
+    let previous = SignedInFlag.store
+    let suite = "bb-test-flag-\(UUID().uuidString)"
+    SignedInFlag.store = UserDefaults(suiteName: suite)!
+    defer {
+        SignedInFlag.store.removePersistentDomain(forName: suite)
+        SignedInFlag.store = previous
     }
-
-    @Test func aPushShowsOnlyForThePersonItWasBuiltFor() {
-        let before = SignedInFlag.handle
-        defer { SignedInFlag.set(before) }
-        SignedInFlag.set(nil)
-        #expect(!SignedInFlag.mayShow(recipient: "ana"))
-        #expect(!SignedInFlag.mayShow(recipient: nil))
-        SignedInFlag.set("ana")
-        #expect(SignedInFlag.mayShow(recipient: "ana"))
-        #expect(SignedInFlag.mayShow(recipient: "ANA"))
-        // Someone else signed in on this phone after the push was sent.
-        #expect(!SignedInFlag.mayShow(recipient: "ben"))
-        // A push that doesn't say who it's for can't be checked: hidden.
-        #expect(!SignedInFlag.mayShow(recipient: nil))
-        #expect(!SignedInFlag.mayShow(recipient: ""))
-    }
+    return try await body()
 }
 
+/// Every test that changes SignedInFlag runs in here, one at a time (`.serialized` covers nested suites).
 @Suite struct FeedCursorTests {
     @Test func aMessageIPostedDoesNotMoveThePollCursor() {
         var c = FeedCursor()
@@ -504,6 +473,17 @@ import Testing
         // An empty page leaves it where it was.
         c.received([], initial: false)
         #expect(c.afterSeq == "105")
+    }
+
+    @Test func anEmptyFirstPageStillPagesForwardFromTheStart() {
+        var c = FeedCursor()
+        c.received([], initial: true)
+        // after_seq=0 makes the server page oldest-first, so a burst bigger than one page isn't skipped.
+        #expect(c.afterSeq == "0")
+        c.received(Array(1...100), initial: false)
+        #expect(c.afterSeq == "100")
+        c.received(Array(101...150), initial: false)
+        #expect(c.afterSeq == "150")
     }
 
     @Test func aFailedLoadLeavesTheReadMarker() {
@@ -559,46 +539,96 @@ import Testing
     }
 }
 
-@Suite @MainActor struct SessionGenerationTests {
-    /// A stand-in for SessionStore's rule: a store publishes only while its session generation is the current one.
-    final class Sessions {
-        var generation = 0
-        var signedIn = false
-        func signIn() { generation += 1; signedIn = true }
-        func beginSignOut() { generation += 1; signedIn = false }
-        func isCurrent(_ g: Int) -> Bool { g == generation && signedIn }
+@Suite(.serialized) struct SignedInFlagTests {
+    @Suite(.serialized) struct SignedOutPushTests {
+        @Test func signedOutRedactionHidesBoardContent() {
+            let c = UNMutableNotificationContent()
+            c.title = "Credential theft on ws-042"
+            c.subtitle = "Needs your approval · INC 1001"
+            c.body = "Action: Isolate device (MDE)\nTarget: ws-042"
+            c.categoryIdentifier = "BB_ACTION"
+            c.userInfo = ["bb": ["incident_graph_id": "1001", "action_id": "a1"]]
+            SignedOutRedaction.apply(to: c)
+            let shown = [c.title, c.subtitle, c.body].joined(separator: " ")
+            #expect(!shown.contains("ws-042"))
+            #expect(!shown.contains("1001"))
+            #expect(c.userInfo.isEmpty)
+            #expect(c.categoryIdentifier == "BB_ACTION")
+        }
+
+        @Test @MainActor func aReinstallForgetsTheOldSignIn() throws {
+            // The App Group container goes with the app; the Keychain doesn't. Stand-ins for both.
+            let defaults = try #require(UserDefaults(suiteName: "bb-test-\(UUID().uuidString)"))
+            var cleared: [String] = []
+            SessionStore.forgetPreviousInstall(defaults: defaults) { cleared.append($0) }
+            #expect(Set(cleared) == Set(SessionStore.sessionKeys))
+            #expect(cleared.contains("entra.tokens"))
+            #expect(cleared.contains(PushRegistrar.tokenKey))
+            // Later launches of the same install keep their sign-in.
+            cleared = []
+            SessionStore.forgetPreviousInstall(defaults: defaults) { cleared.append($0) }
+            #expect(cleared.isEmpty)
+        }
+
+        @Test @MainActor func aPushShowsOnlyForThePrincipalItWasBuiltFor() async { await withIsolatedSignedInFlag {
+            let ana = "11111111-2222-3333-4444-555555555555"
+            let anaOnAnotherBoard = "99999999-8888-7777-6666-555555555555"
+            SignedInFlag.clear()
+            #expect(!SignedInFlag.mayShow(recipientId: ana))
+            SignedInFlag.set(handle: "ana", principalId: ana)
+            #expect(SignedInFlag.mayShow(recipientId: ana))
+            #expect(SignedInFlag.mayShow(recipientId: ana.uppercased()))
+            // Same handle, another board: a different principal.
+            #expect(!SignedInFlag.mayShow(recipientId: anaOnAnotherBoard))
+            // A push that doesn't say who it's for can't be checked: hidden.
+            #expect(!SignedInFlag.mayShow(recipientId: nil))
+            #expect(!SignedInFlag.mayShow(recipientId: ""))
+            // Signed in but without a known id (should not happen): nothing shows rather than everything.
+            SignedInFlag.set(handle: "ana", principalId: nil)
+            #expect(!SignedInFlag.mayShow(recipientId: ana))
+        } }
     }
 
-    @Test func aRefreshStillInFlightDuringSignOutDoesNotPublish() {
-        let s = Sessions()
-        s.signIn()
-        let store = s.generation
-        #expect(BoardStore.mayPublish(storeGeneration: store, isCurrent: s.isCurrent))
-        // Sign-out starts (the device unregister is still awaiting) and then the old refresh finishes.
-        s.beginSignOut()
-        #expect(!BoardStore.mayPublish(storeGeneration: store, isCurrent: s.isCurrent))
-    }
+    @Suite @MainActor struct SessionGenerationTests {
+        /// A stand-in for SessionStore's rule: a store publishes only while its session generation is the current one.
+        final class Sessions {
+            var generation = 0
+            var signedIn = false
+            func signIn() { generation += 1; signedIn = true }
+            func beginSignOut() { generation += 1; signedIn = false }
+            func isCurrent(_ g: Int) -> Bool { g == generation && signedIn }
+        }
 
-    @Test func anOldRefreshCantPublishIntoANewSessionWithTheSameHandle() {
-        let s = Sessions()
-        s.signIn()
-        let oldBoard = s.generation
-        s.beginSignOut()
-        s.signIn() // the same handle, on another board
-        #expect(!BoardStore.mayPublish(storeGeneration: oldBoard, isCurrent: s.isCurrent))
-        #expect(BoardStore.mayPublish(storeGeneration: s.generation, isCurrent: s.isCurrent))
-    }
+        @Test func aRefreshStillInFlightDuringSignOutDoesNotPublish() {
+            let s = Sessions()
+            s.signIn()
+            let store = s.generation
+            #expect(BoardStore.mayPublish(storeGeneration: store, isCurrent: s.isCurrent))
+            // Sign-out starts (the device unregister is still awaiting) and then the old refresh finishes.
+            s.beginSignOut()
+            #expect(!BoardStore.mayPublish(storeGeneration: store, isCurrent: s.isCurrent))
+        }
 
-    @Test func signingOutEndsTheSessionBeforeItsFirstAwait() async {
-        let session = SessionStore()
-        let before = session.generation
-        // Start sign-out but don't let it run past its first suspension point.
-        let task = Task { await session.signOut(anchor: nil) }
-        #expect(session.generation == before || session.generation == before + 1)
-        await task.value
-        #expect(session.generation > before)
-        #expect(!session.isCurrent(before))
-        #expect(!SignedInFlag.isSignedIn)
+        @Test func anOldRefreshCantPublishIntoANewSessionWithTheSameHandle() {
+            let s = Sessions()
+            s.signIn()
+            let oldBoard = s.generation
+            s.beginSignOut()
+            s.signIn() // the same handle, on another board
+            #expect(!BoardStore.mayPublish(storeGeneration: oldBoard, isCurrent: s.isCurrent))
+            #expect(BoardStore.mayPublish(storeGeneration: s.generation, isCurrent: s.isCurrent))
+        }
+
+        @Test func signingOutEndsTheSessionBeforeItsFirstAwait() async { await withIsolatedSignedInFlag {
+            let session = SessionStore()
+            let before = session.generation
+            // Start sign-out but don't let it run past its first suspension point.
+            let task = Task { await session.signOut(anchor: nil) }
+            #expect(session.generation == before || session.generation == before + 1)
+            await task.value
+            #expect(session.generation > before)
+            #expect(!session.isCurrent(before))
+            #expect(!SignedInFlag.isSignedIn)
+        } }
     }
 }
-

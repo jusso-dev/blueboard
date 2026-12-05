@@ -130,6 +130,8 @@ public sealed class ApnsTests(TestBoard t) : IClassFixture<TestBoard>
         Assert.Equal("BB_MESSAGE", payload.GetProperty("aps").GetProperty("category").GetString());
         // Each push names the person who owns that device now, so the phone can refuse it if someone else signed in.
         Assert.All(apple.Got, g => Assert.Equal("reader", JsonDocument.Parse(g.Body).RootElement.GetProperty("bb").GetProperty("to").GetString()));
+        // And the board-specific principal id, so the same handle on another board can't read it.
+        Assert.All(apple.Got, g => Assert.Equal(me.Id.ToString(), JsonDocument.Parse(g.Body).RootElement.GetProperty("bb").GetProperty("to_id").GetString()));
         Assert.True(payload.GetProperty("bb").GetProperty("test").GetBoolean());
         Assert.Equal(0, await t.ScalarAsync("select count(*) from push_devices where token = @t", ("t", dead)));
         Assert.Equal(1, await t.ScalarAsync("select count(*) from push_devices where token = @t", ("t", live)));
