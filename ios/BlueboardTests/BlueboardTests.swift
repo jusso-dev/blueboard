@@ -486,8 +486,9 @@ import Testing
         #expect(SignedInFlag.mayShow(recipient: "ANA"))
         // Someone else signed in on this phone after the push was sent.
         #expect(!SignedInFlag.mayShow(recipient: "ben"))
-        // A board too old to say who it's for: shown while someone is signed in, as before.
-        #expect(SignedInFlag.mayShow(recipient: nil))
+        // A push that doesn't say who it's for can't be checked: hidden.
+        #expect(!SignedInFlag.mayShow(recipient: nil))
+        #expect(!SignedInFlag.mayShow(recipient: ""))
     }
 }
 

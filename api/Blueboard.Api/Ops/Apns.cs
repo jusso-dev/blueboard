@@ -442,10 +442,17 @@ public sealed partial class Notifier
             while (await r.ReadAsync(ct)) devices.Add((r.GetString(0), r.GetString(1), r.GetString(2)));
         if (devices.Count == 0) return "no iOS devices registered";
 
-        int failed = 0, dead = 0;
+        int failed = 0, dead = 0, skipped = 0;
         string? error = null;
         foreach (var (token, environment, owner) in devices)
         {
+            // Earlier sends await APNs, and a phone can change hands in the meantime: skip a device that no longer
+            // belongs to the person this notice was looked up for. The phone also checks bb.to before showing it.
+            if (!await StillOwnedAsync(token, owner, ct))
+            {
+                skipped++;
+                continue;
+            }
             // Built per device for the person who owns it now, so the phone can check it against who is signed in.
             var result = await ApnsSender.SendAsync(token, environment, Apns.PayloadJson(n, owner), n, ct);
             if (result.Outcome == ApnsOutcome.DeadToken)
@@ -463,7 +470,18 @@ public sealed partial class Notifier
             }
         }
         // Every device that could still take a push failed: the notice wasn't delivered. Only dead tokens: nothing to do.
-        if (failed > 0 && failed + dead == devices.Count) throw new BoardException($"APNs: {error}");
-        return $"sent to {devices.Count - failed - dead} of {devices.Count} device(s)" + (dead > 0 ? $", removed {dead} expired" : "");
+        if (failed > 0 && failed + dead + skipped == devices.Count) throw new BoardException($"APNs: {error}");
+        return $"sent to {devices.Count - failed - dead - skipped} of {devices.Count} device(s)"
+            + (dead > 0 ? $", removed {dead} expired" : "") + (skipped > 0 ? $", skipped {skipped} that changed hands" : "");
+    }
+
+    /// Whether this token still belongs to an enabled person with this handle.
+    private async Task<bool> StillOwnedAsync(string token, string handle, CancellationToken ct)
+    {
+        await using var cmd = db.Command("""
+            select 1 from push_devices d join principals p on p.id = d.principal_id
+            where d.token = @t and p.handle = @h and p.kind = 'human' and p.enabled
+            """).With("t", token).With("h", handle);
+        return await cmd.ExecuteScalarAsync(ct) is not null;
     }
 }

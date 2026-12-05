@@ -17,11 +17,10 @@ enum SignedInFlag {
     static var isSignedIn: Bool { handle != nil }
     static func set(_ handle: String?) { AppGroup.defaults.set(handle, forKey: key) }
 
-    /// Whether a push may show its content on this phone now: someone is signed in and it was built for them.
-    /// A push with no recipient is from a board older than the check, and is shown only while someone is signed in.
+    /// Whether a push may show its content on this phone now: someone is signed in and it was built for them. A push
+    /// that doesn't say who it is for can't be checked, so its content is hidden too.
     static func mayShow(recipient: String?) -> Bool {
-        guard let me = handle else { return false }
-        guard let recipient, !recipient.isEmpty else { return true }
+        guard let me = handle, let recipient, !recipient.isEmpty else { return false }
         return recipient.caseInsensitiveCompare(me) == .orderedSame
     }
 }

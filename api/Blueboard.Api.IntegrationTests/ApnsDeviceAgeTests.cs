@@ -29,10 +29,13 @@ public sealed class ApnsDeviceAgeTests(TestBoard t) : IClassFixture<TestBoard>
     {
         public readonly ConcurrentQueue<(string Token, string Body)> Got = new();
         public readonly HashSet<string> Dead = [], Broken = [];
+        /// <summary>Runs after each push is received, before answering: lets a test change things mid-loop.</summary>
+        public Func<string, Task>? OnSend;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage r, CancellationToken ct)
         {
             var token = r.RequestUri!.AbsolutePath.Split('/')[^1];
             Got.Enqueue((token, await r.Content!.ReadAsStringAsync(ct)));
+            if (OnSend is { } hook) await hook(token);
             return Dead.Contains(token) ? new(HttpStatusCode.Gone) { Content = new StringContent("""{"reason":"Unregistered"}""") }
                 : Broken.Contains(token) ? new(HttpStatusCode.InternalServerError)
                 : new(HttpStatusCode.OK);
@@ -82,4 +85,27 @@ public sealed class ApnsDeviceAgeTests(TestBoard t) : IClassFixture<TestBoard>
         Assert.False(apns.Ok, apns.Detail);
         Assert.Equal("APNs: HTTP 500", apns.Detail);
     }
+
+    [DbFact]
+    public async Task A_device_that_changes_hands_mid_send_is_skipped()
+    {
+        await t.Db.Command("delete from push_devices").ExecuteNonQueryAsync(Ct);
+        var api = Api();
+        string first = Token('e'), second = Token('f');
+        foreach (var tok in new[] { first, second })
+            Assert.Equal(200, A1.Read(await api.Register(A1.Request("analyst", "POST", new { token = tok, environment = "production" }))).Status);
+        var apple = new Apple();
+        // While the first push is with Apple, someone else signs in on the other phone.
+        apple.OnSend = async tok =>
+        {
+            var other = tok == first ? second : first;
+            if (apple.Got.Count == 1)
+                Assert.Equal(200, A1.Read(await api.Register(A1.Request("analyst2", "POST", new { token = other, environment = "production" }))).Status);
+        };
+        var apns = (await Notifier(apple).SendSampleAsync(await t.As("analyst"), "question", Ct)).Single(r => r.Sink == "apns");
+        Assert.True(apns.Ok, apns.Detail);
+        Assert.Single(apple.Got);
+        Assert.Contains("skipped 1 that changed hands", apns.Detail);
+    }
 }
+
