@@ -254,6 +254,13 @@ struct FeedView: View {
 /// person typed it while the send was in flight (that text was never sent).
 enum ComposerAfterSend {
     static func field(now: String, sent: String) -> String { now == sent ? "" : now }
+
+    /// The composer text a GIF send took with it: the caption it used, or nothing (a /giphy preview sends with no
+    /// caption, and the draft typed meanwhile was not part of it, so it must stay).
+    static func sentByGif(caption: String?, text: String) -> String? {
+        guard let caption, caption == text else { return nil }
+        return text
+    }
 }
 
 /// Where the live feed polls from and how far the reader has got. Pure, so the rules are testable.
@@ -730,7 +737,7 @@ struct Composer: View {
         guard !sending else { return }
         sending = true
         error = nil
-        let sentText = text
+        let sentText = ComposerAfterSend.sentByGif(caption: caption, text: text)
         let sentGeneration = SessionStore.shared.generation
         let trimmedCaption = EmojiCatalog.replaceShortcodes((caption ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
         let bodyText = trimmedCaption.isEmpty ? "GIF: \(gif.displayTitle)" : trimmedCaption
@@ -739,7 +746,7 @@ struct Composer: View {
         Task {
             do {
                 try await send(bodyText, postType, .init(gif: gif))
-                clearSent(text: sentText, generation: sentGeneration)
+                if let sentText { clearSent(text: sentText, generation: sentGeneration) }
                 shuffle = nil
                 type = "chat"
             } catch {

@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import UIKit
 import UserNotifications
 import Testing
@@ -493,6 +494,15 @@ func withIsolatedSignedInFlag<T>(_ body: @MainActor () async throws -> T) async 
         #expect(FeedCursor.readThrough(loaded: [], channelLast: nil, loadSucceeded: true) == nil)
     }
 
+    @Test func aGiphyPreviewSentWithoutACaptionKeepsTheDraft() {
+        // /giphy preview Send passes no caption: the draft typed meanwhile wasn't sent, so nothing is cleared.
+        #expect(ComposerAfterSend.sentByGif(caption: nil, text: "half a thought") == nil)
+        // Sent as the caption from the composer: that text was sent and is cleared.
+        #expect(ComposerAfterSend.sentByGif(caption: "nice catch", text: "nice catch") == "nice catch")
+        // A caption that isn't the composer text doesn't clear what's in the composer.
+        #expect(ComposerAfterSend.sentByGif(caption: "other", text: "mine") == nil)
+    }
+
     @Test func textTypedWhileSendingSurvivesTheSend() {
         #expect(ComposerAfterSend.field(now: "first", sent: "first") == "")
         #expect(ComposerAfterSend.field(now: "first second", sent: "first") == "first second")
@@ -512,6 +522,59 @@ func withIsolatedSignedInFlag<T>(_ body: @MainActor () async throws -> T) async 
         #expect(AnimatedGifData.frameLimit(frameBytes: AnimatedGifData.decodedFrameBytes(width: 200, height: 150, maxPixelSize: 480)) == AnimatedGifData.maxFrames)
         // Even an enormous frame keeps one frame rather than none.
         #expect(AnimatedGifData.frameLimit(frameBytes: Int.max / 8) == 1)
+    }
+
+    /// A byte stream of a given length, with no declared size.
+    struct Bytes: AsyncSequence {
+        typealias Element = UInt8
+        let count: Int
+        struct AsyncIterator: AsyncIteratorProtocol {
+            var left: Int
+            mutating func next() async -> UInt8? { guard left > 0 else { return nil }; left -= 1; return 0x47 }
+        }
+        func makeAsyncIterator() -> AsyncIterator { AsyncIterator(left: count) }
+    }
+
+    @Test func anUndeclaredStreamStopsAtTheLimitToTheByte() async throws {
+        let limit = 200_000 // more than one 64 KB chunk
+        let atLimit = try await GifMediaCache.readCapped(Bytes(count: limit), limit: limit)
+        #expect(atLimit.count == limit)
+        await #expect(throws: GifMediaCache.GifLoadError.self) {
+            _ = try await GifMediaCache.readCapped(Bytes(count: limit + 1), limit: limit)
+        }
+    }
+
+    @Test func theFirstFrameAloneCanNotPassTheBudget() {
+        #expect(AnimatedGifData.fitsBudget(spent: 0, next: AnimatedGifData.decodedByteBudget))
+        #expect(!AnimatedGifData.fitsBudget(spent: 0, next: AnimatedGifData.decodedByteBudget + 1))
+        #expect(!AnimatedGifData.fitsBudget(spent: AnimatedGifData.decodedByteBudget - 10, next: 11))
+    }
+
+    @Test func decodingNeverExceedsTheRequestedSize() throws {
+        // A real 1200 x 800 GIF, decoded for a 240 px thumbnail: every frame must come back at most 240 on its long side.
+        let data = try #require(Self.gif(width: 1200, height: 800, frames: 3))
+        let decoded = try #require(AnimatedGifData.decode(from: data, maxPixelSize: 240))
+        #expect(!decoded.frames.isEmpty)
+        for f in decoded.frames {
+            #expect(max(f.image.size.width * f.image.scale, f.image.size.height * f.image.scale) <= 240)
+        }
+        #expect(decoded.byteCost <= AnimatedGifData.decodedByteBudget)
+    }
+
+    /// Encodes a solid-colour animated GIF in memory with ImageIO.
+    static func gif(width: Int, height: Int, frames: Int) -> Data? {
+        let out = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(out, "com.compuserve.gif" as CFString, frames, nil) else { return nil }
+        let space = CGColorSpaceCreateDeviceRGB()
+        for i in 0..<frames {
+            guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            ctx.setFillColor(CGColor(red: CGFloat(i) / CGFloat(max(frames, 1)), green: 0.4, blue: 0.6, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            guard let img = ctx.makeImage() else { return nil }
+            CGImageDestinationAddImage(dest, img, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.1]] as CFDictionary)
+        }
+        return CGImageDestinationFinalize(dest) ? out as Data : nil
     }
 
     @Test func anOversizedDeclaredLengthIsRefusedBeforeReading() {
@@ -630,5 +693,110 @@ func withIsolatedSignedInFlag<T>(_ body: @MainActor () async throws -> T) async 
             #expect(!session.isCurrent(before))
             #expect(!SignedInFlag.isSignedIn)
         } }
+    }
+
+    /// A real BoardStore.refresh() whose board answers only when the test says so, across sign-out and a new sign-in.
+    @Suite(.serialized) @MainActor struct DelayedRefreshTests {
+        /// Serves the board's JSON, holding every response until `release()`.
+        final class SlowBoard: URLProtocol, @unchecked Sendable {
+            nonisolated(unsafe) static var gate: CheckedContinuation<Void, Never>?
+            nonisolated(unsafe) static var released = false
+            nonisolated(unsafe) static var waiting: [SlowBoard] = []
+            static let lock = NSLock()
+
+            static func reset() { lock.withLock { released = false; waiting = [] } }
+            static func release() {
+                let held: [SlowBoard] = lock.withLock { released = true; let w = waiting; waiting = []; return w }
+                held.forEach { $0.answer() }
+            }
+
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+            override func startLoading() {
+                let now: Bool = Self.lock.withLock { if Self.released { return true }; Self.waiting.append(self); return false }
+                if now { answer() }
+            }
+            override func stopLoading() {}
+
+            func answer() {
+                let path = request.url?.path ?? ""
+                let body: String = switch true {
+                case path.hasSuffix("/incidents"): """
+                    [{"id":"i1","graph_id":"1001","display_name":"Credential theft on ws-042","severity":"high","status":"active",
+                      "web_url":null,"alert_count":1,"verdict":null,"verdict_confidence":null,"verdict_by":null,"open_asks":0,
+                      "human_asks":1,"pending_actions":0,"active_claims":[],"last_activity_at":"2026-12-05T01:00:00Z",
+                      "created_at":"2026-12-05T00:00:00Z","mine":false,"needs_human":true}]
+                    """
+                case path.hasSuffix("/status"): #"{"broker":"live","policy":"file","held":0}"#
+                case path.hasSuffix("/channels"), path.hasSuffix("/actions"), path.hasSuffix("/participants"): "[]"
+                case path.hasSuffix("/search"): #"{"hits":[],"total":0}"#
+                default: #"{"messages":[],"cursor":null}"#
+                }
+                let res = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+                client?.urlProtocol(self, didReceive: res, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: Data(body.utf8))
+                client?.urlProtocolDidFinishLoading(self)
+            }
+        }
+
+        struct NoAuth: CredentialProvider {
+            func authorization(refresh: Bool) async throws -> [String: String] { [:] }
+        }
+
+        /// A session whose generation the test moves, as SessionStore does on sign-in and sign-out.
+        final class TestSession { var generation = 1; var signedIn = true }
+
+        func store(_ session: TestSession) -> BoardStore {
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.protocolClasses = [SlowBoard.self]
+            var client = APIClient(baseURL: URL(string: "https://board.test/api")!, credentials: NoAuth())
+            client.session = URLSession(configuration: cfg)
+            let me = Me(id: "11111111-2222-3333-4444-555555555555", handle: "ana", displayName: "Ana", kind: "human", roles: ["poster"])
+            return BoardStore(api: BoardAPI(client: client), me: me, generation: session.generation,
+                              isCurrent: { $0 == session.generation && session.signedIn })
+        }
+
+        func isolatedSnapshot<T>(_ body: () async throws -> T) async rethrows -> T {
+            let previous = BoardSnapshot.store
+            let suite = "bb-test-snapshot-\(UUID().uuidString)"
+            BoardSnapshot.store = UserDefaults(suiteName: suite)!
+            defer { BoardSnapshot.store.removePersistentDomain(forName: suite); BoardSnapshot.store = previous }
+            return try await body()
+        }
+
+        @Test func aRefreshThatAnswersAfterSignOutWritesNoSnapshot() async {
+            await isolatedSnapshot {
+                SlowBoard.reset()
+                let session = TestSession()
+                let s = store(session)
+                let refresh = Task { await s.refresh() }
+                // Sign-out starts while the refresh waits on the board.
+                session.generation += 1
+                session.signedIn = false
+                SlowBoard.release()
+                await refresh.value
+                #expect(s.loadedOnce, "refresh error: \(s.error ?? "none")") // the refresh did complete
+                #expect(BoardSnapshot.load() == nil)
+            }
+        }
+
+        @Test func anOldRefreshCantWriteIntoANewSessionForTheSameHandle() async {
+            await isolatedSnapshot {
+                SlowBoard.reset()
+                let session = TestSession()
+                let old = store(session)
+                let refresh = Task { await old.refresh() }
+                // Signed out, then signed in again as the same handle (another board): a new generation.
+                session.generation += 2
+                SlowBoard.release()
+                await refresh.value
+                #expect(old.loadedOnce)
+                #expect(BoardSnapshot.load() == nil)
+                // The new session's own refresh does publish.
+                let current = store(session)
+                await current.refresh()
+                #expect(BoardSnapshot.load()?.top.first?.title == "Credential theft on ws-042")
+            }
+        }
     }
 }

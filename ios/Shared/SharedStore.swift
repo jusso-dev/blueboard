@@ -76,17 +76,19 @@ struct BoardSnapshot: Codable, Equatable, Sendable {
         ])
 
     private static let key = "board.snapshot"
+    /// The App Group, or a test's own suite.
+    nonisolated(unsafe) static var store: UserDefaults = AppGroup.defaults
 
     static func load() -> BoardSnapshot? {
-        guard let data = AppGroup.defaults.data(forKey: key) else { return nil }
+        guard let data = store.data(forKey: key) else { return nil }
         return try? JSONDecoder().decode(BoardSnapshot.self, from: data)
     }
 
     func save() {
-        if let data = try? JSONEncoder().encode(self) { AppGroup.defaults.set(data, forKey: Self.key) }
+        if let data = try? JSONEncoder().encode(self) { Self.store.set(data, forKey: Self.key) }
     }
 
-    static func clear() { AppGroup.defaults.removeObject(forKey: key) }
+    static func clear() { store.removeObject(forKey: key) }
 }
 
 /// The `bb` dictionary the board puts in every APNs payload (api/Blueboard.Api/Ops/Apns.cs), plus the categories.

@@ -49,9 +49,8 @@ final class AnimatedGifData: @unchecked Sendable {
         var firstSize: CGSize = .zero
         var totalCost = 0
 
-        let rawOptions: [CFString: Any] = [
-            kCGImageSourceShouldCacheImmediately: true,
-        ]
+        // Every frame goes through the thumbnail API, which caps the long side at maxPixelSize whatever the frame's
+        // header says (or doesn't): there is no full-size decode path, even when a frame has no dimensions.
         let thumbOptions: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -61,20 +60,14 @@ final class AnimatedGifData: @unchecked Sendable {
 
         var i = 0
         while i < totalCount {
-            let props = CGImageSourceCopyPropertiesAtIndex(source, i, nil) as? [CFString: Any]
-            let pw = (props?[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
-            let ph = (props?[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
-            let needsDownsample = max(pw, ph) > maxPixelSize
-
-            // A frame that couldn't be downsampled is skipped, never decoded at full size.
-            let cgImage: CGImage? = needsDownsample
-                ? CGImageSourceCreateThumbnailAtIndex(source, i, thumbOptions as CFDictionary)
-                : CGImageSourceCreateImageAtIndex(source, i, rawOptions as CFDictionary)
+            // A frame that can't be decoded this way is skipped.
+            let cgImage = CGImageSourceCreateThumbnailAtIndex(source, i, thumbOptions as CFDictionary)
 
             if let cgImage {
                 let cost = cgImage.bytesPerRow * cgImage.height
-                // Frames can be larger than the first one said; stop at the budget rather than exceed it.
-                if totalCost + cost > Self.decodedByteBudget, !frames.isEmpty { break }
+                // Frames can be larger than the first one said; never hold more than the budget, the first frame
+                // included.
+                if !Self.fitsBudget(spent: totalCost, next: cost) { break }
                 if firstSize == .zero {
                     firstSize = CGSize(width: cgImage.width, height: cgImage.height)
                 }
@@ -103,6 +96,9 @@ final class AnimatedGifData: @unchecked Sendable {
         let scale = min(1.0, Double(maxPixelSize) / Double(max(w, h)))
         return max(1, Int((Double(w) * scale).rounded(.up))) * max(1, Int((Double(h) * scale).rounded(.up))) * 4
     }
+
+    /// Whether one more decoded frame of `next` bytes still fits the budget.
+    static func fitsBudget(spent: Int, next: Int) -> Bool { spent + next <= decodedByteBudget }
 
     /// How many frames fit the budget at this frame size (at least one, at most maxFrames).
     static func frameLimit(frameBytes: Int) -> Int {
@@ -174,6 +170,25 @@ actor GifMediaCache {
         case decodeFailed
     }
 
+    /// Reads a byte stream, refusing it the moment it passes `limit`: never holds more than `limit` bytes. Appends in
+    /// 64 KB chunks, but counts every byte as it arrives.
+    nonisolated static func readCapped<S: AsyncSequence>(_ bytes: S, limit: Int) async throws -> Data where S.Element == UInt8 {
+        var data = Data()
+        var chunk = [UInt8]()
+        chunk.reserveCapacity(64 * 1024)
+        for try await byte in bytes {
+            // This byte would be number (count + 1): refuse it if that passes the limit.
+            if data.count + chunk.count + 1 > limit { throw GifLoadError.tooLarge }
+            chunk.append(byte)
+            if chunk.count == 64 * 1024 {
+                data.append(contentsOf: chunk)
+                chunk.removeAll(keepingCapacity: true)
+            }
+        }
+        data.append(contentsOf: chunk)
+        return data
+    }
+
     /// A declared length over the limit is refused before any of the body is read. -1 means unknown: read and count.
     nonisolated static func declaredTooLarge(_ expected: Int64) -> Bool {
         expected > Int64(maxDownloadBytes)
@@ -206,20 +221,7 @@ actor GifMediaCache {
                 throw GifLoadError.disallowedURL
             }
             guard !Self.declaredTooLarge(response.expectedContentLength) else { throw GifLoadError.tooLarge }
-            var data = Data()
-            data.reserveCapacity(Int(min(max(response.expectedContentLength, 0), Int64(Self.maxDownloadBytes))))
-            var chunk = [UInt8]()
-            chunk.reserveCapacity(64 * 1024)
-            for try await byte in bytes {
-                chunk.append(byte)
-                if chunk.count == 64 * 1024 {
-                    data.append(contentsOf: chunk)
-                    chunk.removeAll(keepingCapacity: true)
-                    if data.count > Self.maxDownloadBytes { throw GifLoadError.tooLarge }
-                }
-            }
-            data.append(contentsOf: chunk)
-            if data.count > Self.maxDownloadBytes { throw GifLoadError.tooLarge }
+            let data = try await Self.readCapped(bytes, limit: Self.maxDownloadBytes)
             let decoded = try await Task.detached(priority: .userInitiated) {
                 guard let gif = AnimatedGifData.decode(from: data, maxPixelSize: maxPixelSize) else {
                     throw GifLoadError.decodeFailed
