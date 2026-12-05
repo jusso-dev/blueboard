@@ -33,8 +33,15 @@ final class AnimatedGifData: @unchecked Sendable {
         let totalCount = CGImageSourceGetCount(source)
         guard totalCount > 0 else { return nil }
 
-        // Cap decoded frame count for huge GIFs while preserving playback duration via stride.
-        let maxFrames = 240
+        // Bound the decoded bytes before decoding anything: each frame is at most maxPixelSize on its long side, 4 bytes
+        // per pixel. Keep as many frames as fit the budget (and never more than maxFrames), striding through the rest
+        // so playback keeps its duration.
+        let first = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let frameBytes = Self.decodedFrameBytes(
+            width: (first?[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? maxPixelSize,
+            height: (first?[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? maxPixelSize,
+            maxPixelSize: maxPixelSize)
+        let maxFrames = Self.frameLimit(frameBytes: frameBytes)
         let strideStep = max(1, (totalCount + maxFrames - 1) / maxFrames)
 
         var frames: [Frame] = []
@@ -59,15 +66,15 @@ final class AnimatedGifData: @unchecked Sendable {
             let ph = (props?[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
             let needsDownsample = max(pw, ph) > maxPixelSize
 
-            let cgImage: CGImage?
-            if needsDownsample {
-                cgImage = CGImageSourceCreateThumbnailAtIndex(source, i, thumbOptions as CFDictionary)
-                    ?? CGImageSourceCreateImageAtIndex(source, i, rawOptions as CFDictionary)
-            } else {
-                cgImage = CGImageSourceCreateImageAtIndex(source, i, rawOptions as CFDictionary)
-            }
+            // A frame that couldn't be downsampled is skipped, never decoded at full size.
+            let cgImage: CGImage? = needsDownsample
+                ? CGImageSourceCreateThumbnailAtIndex(source, i, thumbOptions as CFDictionary)
+                : CGImageSourceCreateImageAtIndex(source, i, rawOptions as CFDictionary)
 
             if let cgImage {
+                let cost = cgImage.bytesPerRow * cgImage.height
+                // Frames can be larger than the first one said; stop at the budget rather than exceed it.
+                if totalCost + cost > Self.decodedByteBudget, !frames.isEmpty { break }
                 if firstSize == .zero {
                     firstSize = CGSize(width: cgImage.width, height: cgImage.height)
                 }
@@ -77,13 +84,29 @@ final class AnimatedGifData: @unchecked Sendable {
                     delay += frameDelay(source: source, index: j)
                 }
                 frames.append(Frame(image: UIImage(cgImage: cgImage), duration: delay))
-                totalCost += cgImage.bytesPerRow * cgImage.height
+                totalCost += cost
             }
             i += strideStep
         }
 
         guard !frames.isEmpty else { return nil }
         return AnimatedGifData(frames: frames, pixelSize: firstSize, byteCost: max(totalCost, 1))
+    }
+
+    /// Most decoded bytes one animation may hold (all frames together).
+    static let decodedByteBudget = 48 * 1024 * 1024
+    static let maxFrames = 240
+
+    /// Decoded bytes for one frame once scaled so its long side is at most maxPixelSize (RGBA, 4 bytes per pixel).
+    static func decodedFrameBytes(width: Int, height: Int, maxPixelSize: Int) -> Int {
+        let w = max(1, width), h = max(1, height)
+        let scale = min(1.0, Double(maxPixelSize) / Double(max(w, h)))
+        return max(1, Int((Double(w) * scale).rounded(.up))) * max(1, Int((Double(h) * scale).rounded(.up))) * 4
+    }
+
+    /// How many frames fit the budget at this frame size (at least one, at most maxFrames).
+    static func frameLimit(frameBytes: Int) -> Int {
+        min(maxFrames, max(1, decodedByteBudget / max(1, frameBytes)))
     }
 
     private static func frameDelay(source: CGImageSource, index: Int) -> TimeInterval {
@@ -122,7 +145,7 @@ private final class AllowlistedRedirectDelegate: NSObject, URLSessionTaskDelegat
 actor GifMediaCache {
     static let shared = GifMediaCache()
 
-    private static let maxDownloadBytes = 15 * 1024 * 1024
+    static let maxDownloadBytes = 15 * 1024 * 1024
 
     private let decodedCache: NSCache<NSString, AnimatedGifData> = {
         let c = NSCache<NSString, AnimatedGifData>()
@@ -151,6 +174,11 @@ actor GifMediaCache {
         case decodeFailed
     }
 
+    /// A declared length over the limit is refused before any of the body is read. -1 means unknown: read and count.
+    nonisolated static func declaredTooLarge(_ expected: Int64) -> Bool {
+        expected > Int64(maxDownloadBytes)
+    }
+
     func load(url urlString: String, maxPixelSize: Int) async throws -> AnimatedGifData {
         guard Gifs.isAllowedUrl(urlString), let url = URL(string: urlString) else {
             throw GifLoadError.disallowedURL
@@ -169,16 +197,29 @@ actor GifMediaCache {
             req.cachePolicy = .returnCacheDataElseLoad
             req.setValue("image/gif,image/webp,image/*;q=0.8", forHTTPHeaderField: "Accept")
 
-            let (data, response) = try await session.data(for: req)
+            // Streamed, so the size limit applies while the bytes arrive, not after the whole body is in memory.
+            let (bytes, response) = try await session.bytes(for: req)
             if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                 throw GifLoadError.badStatus(http.statusCode)
             }
             if let finalURL = response.url?.absoluteString, !Gifs.isAllowedUrl(finalURL) {
                 throw GifLoadError.disallowedURL
             }
-            guard data.count <= Self.maxDownloadBytes else {
-                throw GifLoadError.tooLarge
+            guard !Self.declaredTooLarge(response.expectedContentLength) else { throw GifLoadError.tooLarge }
+            var data = Data()
+            data.reserveCapacity(Int(min(max(response.expectedContentLength, 0), Int64(Self.maxDownloadBytes))))
+            var chunk = [UInt8]()
+            chunk.reserveCapacity(64 * 1024)
+            for try await byte in bytes {
+                chunk.append(byte)
+                if chunk.count == 64 * 1024 {
+                    data.append(contentsOf: chunk)
+                    chunk.removeAll(keepingCapacity: true)
+                    if data.count > Self.maxDownloadBytes { throw GifLoadError.tooLarge }
+                }
             }
+            data.append(contentsOf: chunk)
+            if data.count > Self.maxDownloadBytes { throw GifLoadError.tooLarge }
             let decoded = try await Task.detached(priority: .userInitiated) {
                 guard let gif = AnimatedGifData.decode(from: data, maxPixelSize: maxPixelSize) else {
                     throw GifLoadError.decodeFailed

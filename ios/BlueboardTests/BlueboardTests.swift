@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import UserNotifications
 import Testing
 @testable import Blueboard
@@ -487,5 +488,72 @@ import Testing
         #expect(!SignedInFlag.mayShow(recipient: "ben"))
         // A board too old to say who it's for: shown while someone is signed in, as before.
         #expect(SignedInFlag.mayShow(recipient: nil))
+    }
+}
+
+@Suite struct FeedCursorTests {
+    @Test func aMessageIPostedDoesNotMoveThePollCursor() {
+        var c = FeedCursor()
+        c.received([98, 100], initial: true)
+        #expect(c.afterSeq == "100")
+        // I post seq 105; another author's root 103 landed just before. The cursor stays at 100, so 103 is fetched.
+        #expect(c.afterSeq == "100")
+        c.received([103, 105], initial: false)
+        #expect(c.afterSeq == "105")
+        // An empty page leaves it where it was.
+        c.received([], initial: false)
+        #expect(c.afterSeq == "105")
+    }
+
+    @Test func aFailedLoadLeavesTheReadMarker() {
+        #expect(FeedCursor.readThrough(loaded: [100], channelLast: 105, loadSucceeded: false) == nil)
+        #expect(FeedCursor.readThrough(loaded: [100], channelLast: 105, loadSucceeded: true) == 105)
+        #expect(FeedCursor.readThrough(loaded: [100], channelLast: nil, loadSucceeded: true) == 100)
+        #expect(FeedCursor.readThrough(loaded: [], channelLast: nil, loadSucceeded: true) == nil)
+    }
+
+    @Test func textTypedWhileSendingSurvivesTheSend() {
+        #expect(ComposerAfterSend.field(now: "first", sent: "first") == "")
+        #expect(ComposerAfterSend.field(now: "first second", sent: "first") == "first second")
+        #expect(ComposerAfterSend.field(now: "", sent: "first") == "")
+    }
+}
+
+@Suite struct GifLimitTests {
+    @Test func decodedFramesFitTheBudgetAtLightboxSize() {
+        // A large square GIF at the lightbox's 960 px: about 3.5 MiB a frame, so far fewer than 240 frames fit.
+        let bytes = AnimatedGifData.decodedFrameBytes(width: 2000, height: 2000, maxPixelSize: 960)
+        #expect(bytes == 960 * 960 * 4)
+        let frames = AnimatedGifData.frameLimit(frameBytes: bytes)
+        #expect(frames * bytes <= AnimatedGifData.decodedByteBudget)
+        #expect(frames < AnimatedGifData.maxFrames)
+        // Small GIFs keep every frame up to the cap.
+        #expect(AnimatedGifData.frameLimit(frameBytes: AnimatedGifData.decodedFrameBytes(width: 200, height: 150, maxPixelSize: 480)) == AnimatedGifData.maxFrames)
+        // Even an enormous frame keeps one frame rather than none.
+        #expect(AnimatedGifData.frameLimit(frameBytes: Int.max / 8) == 1)
+    }
+
+    @Test func anOversizedDeclaredLengthIsRefusedBeforeReading() {
+        #expect(GifMediaCache.declaredTooLarge(Int64(GifMediaCache.maxDownloadBytes) + 1))
+        #expect(!GifMediaCache.declaredTooLarge(Int64(GifMediaCache.maxDownloadBytes)))
+        #expect(!GifMediaCache.declaredTooLarge(-1)) // unknown length: read and count instead
+    }
+}
+
+@Suite(.serialized) @MainActor struct PrivacyCoverTests {
+    @Test func theCoverSitsAboveEveryPresentationAndComesOff() {
+        #expect(PrivacyCoverWindow.level > UIWindow.Level.normal)
+        #expect(PrivacyCoverWindow.level > UIWindow.Level.alert)
+        let cover = PrivacyCoverWindow.shared
+        cover.set(true)
+        // The test host runs with a connected scene; the cover window shows over it and goes again.
+        if UIApplication.shared.connectedScenes.contains(where: { $0 is UIWindowScene }) {
+            #expect(cover.isShowing)
+            let covering = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                .flatMap(\.windows).filter { $0.windowLevel == PrivacyCoverWindow.level && !$0.isHidden }
+            #expect(covering.count == 1)
+        }
+        cover.set(false)
+        #expect(!cover.isShowing)
     }
 }

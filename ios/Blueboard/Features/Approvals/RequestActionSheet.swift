@@ -69,12 +69,22 @@ struct RequestActionSheet: View {
                     }
                 } else if catalog.isEmpty {
                     ProgressView("Loading actions…")
-                } else if choices.isEmpty {
+                } else if choices.isEmpty && targets.count <= 1 {
                     ContentUnavailableView(
                         "No actions available",
                         systemImage: "hand.raised.slash",
                         description: Text("Policy has no enabled actions for this \(currentTarget?.type ?? "target").")
                     )
+                } else if choices.isEmpty {
+                    // Another target may have actions: keep the picker so the requester can switch to it.
+                    Form {
+                        targetSection
+                        Section {
+                            Label("Policy has no enabled actions for this \(currentTarget?.type ?? "target"). Choose another target.",
+                                  systemImage: "hand.raised.slash")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 } else if let entry = currentEntry {
                     formContent(entry: entry)
                 }
@@ -105,23 +115,28 @@ struct RequestActionSheet: View {
     }
 
     @ViewBuilder
-    private func formContent(entry: ActionCatalogEntry) -> some View {
-        Form {
-            if targets.count > 1 {
-                Section("Target") {
-                    Picker("Target", selection: $selectedTargetIndex) {
-                        ForEach(Array(targets.enumerated()), id: \.offset) { idx, t in
-                            Text("\(t.type.capitalized): \(t.label)").tag(idx)
-                        }
-                    }
-                }
-            } else if let t = currentTarget {
-                Section("Target") {
-                    LabeledContent(t.type.capitalized) {
-                        Text(t.label).font(.callout.monospaced()).textSelection(.enabled)
+    private var targetSection: some View {
+        if targets.count > 1 {
+            Section("Target") {
+                Picker("Target", selection: $selectedTargetIndex) {
+                    ForEach(Array(targets.enumerated()), id: \.offset) { idx, t in
+                        Text("\(t.type.capitalized): \(t.label)").tag(idx)
                     }
                 }
             }
+        } else if let t = currentTarget {
+            Section("Target") {
+                LabeledContent(t.type.capitalized) {
+                    Text(t.label).font(.callout.monospaced()).textSelection(.enabled)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func formContent(entry: ActionCatalogEntry) -> some View {
+        Form {
+            targetSection
 
             Section("Action") {
                 Picker("Action", selection: $selectedKind) {

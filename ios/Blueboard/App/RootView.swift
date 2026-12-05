@@ -85,7 +85,8 @@ struct MainView: View {
         .fullScreenCover(isPresented: Binding(get: { lock.isLocked }, set: { _ in })) {
             LockScreen().interactiveDismissDisabled()
         }
-        .overlay { if lock.isObscured && !lock.isLocked { PrivacyCover() } }
+        // The app-switcher cover lives in its own window above every presentation, so an open sheet is covered too.
+        .onChange(of: lock.isObscured && !lock.isLocked, initial: true) { _, cover in PrivacyCoverWindow.shared.set(cover) }
         .task {
             store.startPolling()
             IdleSignOut.shared.touch()
@@ -125,6 +126,35 @@ struct MainView: View {
 }
 
 /// Hides board content in the app switcher snapshot.
+/// Shows the privacy cover in a separate window at alert level on the active scene. A view overlay sits under any
+/// sheet the view presents; a window above the app's own windows covers every presentation.
+@MainActor
+final class PrivacyCoverWindow {
+    static let shared = PrivacyCoverWindow()
+    private var window: UIWindow?
+
+    /// The window level the cover uses: above the app's normal windows and their presentations.
+    static let level = UIWindow.Level.alert + 1
+
+    func set(_ covered: Bool) {
+        if covered {
+            guard window == nil,
+                  let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where: { $0.activationState != .unattached })
+            else { return }
+            let w = UIWindow(windowScene: scene)
+            w.windowLevel = Self.level
+            w.rootViewController = UIHostingController(rootView: PrivacyCover())
+            w.isHidden = false
+            window = w
+        } else {
+            window?.isHidden = true
+            window = nil
+        }
+    }
+
+    var isShowing: Bool { window != nil }
+}
+
 struct PrivacyCover: View {
     var body: some View {
         ZStack {

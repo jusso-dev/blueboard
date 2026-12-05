@@ -30,6 +30,8 @@ struct FeedView: View {
     @State private var typing: [Author] = []
     @State private var hasOlder = false
     @State private var loadingOlder = false
+    @State private var cursor = FeedCursor()
+    @State private var lastLoadOK = false
 
     private static let pageSize = 100
 
@@ -165,10 +167,11 @@ struct FeedView: View {
             let page: FeedPage
             switch scope {
             case .channel(let c):
-                page = try await store.api.feed(channel: c, afterSeq: initial ? nil : messages.last?.seq, rootsOnly: true, limit: Self.pageSize)
+                page = try await store.api.feed(channel: c, afterSeq: initial ? nil : cursor.afterSeq, rootsOnly: true, limit: Self.pageSize)
             case .incident(let id, _):
-                page = try await store.api.feed(incident: id, afterSeq: initial ? nil : messages.last?.seq, limit: Self.pageSize)
+                page = try await store.api.feed(incident: id, afterSeq: initial ? nil : cursor.afterSeq, limit: Self.pageSize)
             }
+            cursor.received(page.messages.map(\.seqNumber), initial: initial)
             if initial {
                 messages = page.messages
                 hasOlder = page.messages.count >= Self.pageSize
@@ -177,10 +180,12 @@ struct FeedView: View {
             }
             error = nil
             loaded = true
+            lastLoadOK = true
         } catch is CancellationError {
         } catch {
             self.error = error.localizedDescription
             loaded = true
+            lastLoadOK = false
         }
     }
 
@@ -224,9 +229,11 @@ struct FeedView: View {
     }
 
     private func markRead() {
-        if case .channel(let c) = scope, let last = store.channels.first(where: { $0.name == c })?.lastSeq.flatMap(Int64.init) ?? messages.last?.seqNumber {
-            ReadState.shared.markRead(c, seq: last)
-        }
+        guard case .channel(let c) = scope,
+              let last = FeedCursor.readThrough(loaded: messages.map(\.seqNumber),
+                                                 channelLast: store.channels.first(where: { $0.name == c })?.lastSeq.flatMap(Int64.init),
+                                                 loadSucceeded: lastLoadOK) else { return }
+        ReadState.shared.markRead(c, seq: last) // never moves backwards
     }
 
     private func send(_ text: String, type: String, payload: BoardAPI.PostPayload?) async throws {
@@ -240,6 +247,38 @@ struct FeedView: View {
         ))
         newLineSeq = nil
         merge([posted])
+    }
+}
+
+/// What a composer field holds after a send succeeds: cleared if it still holds what was sent, otherwise left as the
+/// person typed it while the send was in flight (that text was never sent).
+enum ComposerAfterSend {
+    static func field(now: String, sent: String) -> String { now == sent ? "" : now }
+}
+
+/// Where the live feed polls from and how far the reader has got. Pure, so the rules are testable.
+/// - The poll cursor (`after_seq`) moves only on sequences the server returned in a feed page. A message this person
+///   just posted is shown at once but must not move it: another author's root posted a moment earlier, with a lower
+///   sequence, would otherwise never be requested.
+/// - The read marker moves only after a successful load. The channel summary's sequence counts replies too (the feed
+///   loads roots only), so after a successful load it is the marker; after a failed one nothing moves, because what
+///   the summary counts isn't on screen.
+struct FeedCursor: Equatable {
+    private(set) var polledThrough: Int64?
+
+    /// After a page from the server: the cursor is the highest sequence it returned (or unchanged for an empty page).
+    mutating func received(_ seqs: [Int64], initial: Bool) {
+        let top = seqs.max()
+        if initial { polledThrough = top } else if let top { polledThrough = max(polledThrough ?? top, top) }
+    }
+
+    /// The `after_seq` for the next poll, or nil for an initial load.
+    var afterSeq: String? { polledThrough.map(String.init) }
+
+    /// The sequence to mark read after a load, or nil to leave the marker where it is.
+    static func readThrough(loaded: [Int64], channelLast: Int64?, loadSucceeded: Bool) -> Int64? {
+        guard loadSucceeded else { return nil }
+        return [loaded.max(), channelLast].compactMap { $0 }.max()
     }
 }
 
@@ -676,10 +715,17 @@ struct Composer: View {
         }
     }
 
+    /// After a successful send: clear the text and its draft only if the text is still what was sent.
+    private func clearSent(text sent: String) {
+        text = ComposerAfterSend.field(now: text, sent: sent)
+        Drafts.store[draftKey] = text.isEmpty ? nil : text
+    }
+
     private func sendGif(_ gif: GifPayload, caption: String?) {
         guard !sending else { return }
         sending = true
         error = nil
+        let sentText = text
         let trimmedCaption = EmojiCatalog.replaceShortcodes((caption ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
         let bodyText = trimmedCaption.isEmpty ? "GIF: \(gif.displayTitle)" : trimmedCaption
         // `status` and `ioc` require typed payloads; fall back to `chat` for GIF posts.
@@ -687,8 +733,7 @@ struct Composer: View {
         Task {
             do {
                 try await send(bodyText, postType, .init(gif: gif))
-                text = ""
-                Drafts.store[draftKey] = nil
+                clearSent(text: sentText)
                 shuffle = nil
                 type = "chat"
             } catch {
@@ -700,6 +745,8 @@ struct Composer: View {
 
     private func submit() {
         guard !sending else { return }
+        let sentText = text
+        let sentIoc = iocValue
         let rawBody = text.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if isIoc {
@@ -726,11 +773,11 @@ struct Composer: View {
             Task {
                 do {
                     try await send(bodyText, "ioc", .init(indicators: indicators))
-                    text = ""
-                    Drafts.store[draftKey] = nil
-                    iocValue = ""
-                    iocQueued = []
-                    type = "chat"
+                    clearSent(text: sentText)
+                    iocValue = ComposerAfterSend.field(now: iocValue, sent: sentIoc)
+                    // Indicators queued while sending weren't part of this post: keep them.
+                    iocQueued.removeAll { q in indicators.contains { $0.id.lowercased() == q.id.lowercased() } }
+                    if iocQueued.isEmpty && iocValue.isEmpty { type = "chat" }
                 } catch {
                     self.error = error.localizedDescription
                 }
@@ -752,9 +799,8 @@ struct Composer: View {
         Task {
             do {
                 try await send(finalBody, type, nil)
-                text = ""
-                Drafts.store[draftKey] = nil
-                type = "chat"
+                clearSent(text: sentText)
+                if text.isEmpty { type = "chat" }
             } catch {
                 self.error = error.localizedDescription
             }
