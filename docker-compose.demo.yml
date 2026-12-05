@@ -8,11 +8,12 @@ name: blueboard-demo
 
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:19-alpine
     environment:
       POSTGRES_PASSWORD: demo-only-password
       POSTGRES_DB: blueboard
-    volumes: [pgdata:/var/lib/postgresql/data]
+    # Postgres 18+ stores versioned data subdirectories under /var/lib/postgresql (docker-library/postgres#1259).
+    volumes: [pgdata:/var/lib/postgresql]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d blueboard"]
       interval: 2s
