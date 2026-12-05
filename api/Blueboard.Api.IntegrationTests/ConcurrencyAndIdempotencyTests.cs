@@ -370,5 +370,13 @@ public sealed class ConcurrencyAndIdempotencyTests(TestBoard t) : IClassFixture<
         Assert.Equal(1, await t.ScalarAsync("select count(*) from push_devices where token = @t", ("t", tok)));
         Assert.Equal(204, A1.Read(await api.Unregister(A1.Request("analyst2", "POST", new { token = tok }))).Status);
         Assert.Equal(0, await t.ScalarAsync("select count(*) from push_devices where token = @t", ("t", tok)));
+
+        // Concurrent registration of the same brand-new token by two people serializes cleanly and always emits push.device_reassigned.
+        var raceTok = new string('8', 64);
+        await Task.WhenAll(
+            devices.RegisterAsync(reader, new PushDeviceInput(raceTok, "production", Bundle), Ct),
+            devices.RegisterAsync(analyst2, new PushDeviceInput(raceTok, "production", Bundle), Ct));
+        Assert.Equal(1, await t.ScalarAsync("select count(*) from push_devices where token = @t", ("t", raceTok)));
+        Assert.Equal(1, await t.ScalarAsync("select count(*) from audit_log where event = 'push.device_reassigned' and detail->>'token_suffix' = '888888'"));
     }
 }

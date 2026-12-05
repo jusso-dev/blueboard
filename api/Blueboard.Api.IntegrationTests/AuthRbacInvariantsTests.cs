@@ -169,6 +169,31 @@ public sealed class AuthRbacInvariantsTests(TestBoard t) : IClassFixture<TestBoa
         Assert.Equal(0, await t.ScalarAsync("select count(*) from audit_log where event = 'principal.roles_changed' and actor_id = @id", ("id", p.Id)));
     }
 
+    [DbFact]
+    public async Task Stored_kind_reconciles_on_validated_sign_in_for_enabled_principals_only()
+    {
+        var oid = Guid.NewGuid().ToString();
+        var auth = Auth();
+        // Simulate an existing row previously misclassified as agent (e.g. from mapped scope claim).
+        var initial = await auth.UpsertAsync(new CallerIdentity(oid, "web-client", "agent", "Mapped Scope User", null, [Roles.Poster]), Ct);
+        Assert.Equal("agent", initial.Kind);
+
+        // Re-signing in as a validated human updates stored kind to human.
+        var healed = await auth.UpsertAsync(new CallerIdentity(oid, "web-client", "human", "Mapped Scope User", "mapped@contoso.com", [Roles.Poster]), Ct);
+        Assert.Equal("human", healed.Kind);
+        await using (var chk = t.Db.Command("select kind from principals where id = @id").With("id", initial.Id))
+            Assert.Equal("human", (string)(await chk.ExecuteScalarAsync(Ct))!);
+
+        // Disabled principal's stored kind is never modified.
+        await using (var dis = t.Db.Command("update principals set enabled = false, kind = 'agent' where id = @id").With("id", initial.Id))
+            await dis.ExecuteNonQueryAsync(Ct);
+        var ex = await Assert.ThrowsAsync<BoardException>(() =>
+            auth.UpsertAsync(new CallerIdentity(oid, "web-client", "human", "Mapped Scope User", "mapped@contoso.com", [Roles.Poster]), Ct));
+        Assert.Equal(403, ex.Status);
+        await using (var chk2 = t.Db.Command("select kind from principals where id = @id").With("id", initial.Id))
+            Assert.Equal("agent", (string)(await chk2.ExecuteScalarAsync(Ct))!);
+    }
+
     // ── Service-level RBAC boundary matrix ───────────────────────────────────────────────────────
 
     [DbFact]
