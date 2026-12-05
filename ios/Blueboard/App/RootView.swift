@@ -15,7 +15,7 @@ struct RootView: View {
             case .signedIn:
                 if let api = session.api, let me = session.me {
                     SignedInView(api: api, me: me)
-                        .id(me.handle)
+                        .id(session.generation)
                 }
             }
         }
@@ -88,6 +88,7 @@ struct MainView: View {
         // The app-switcher cover lives in its own window above every presentation, so an open sheet is covered too.
         .onChange(of: lock.isObscured && !lock.isLocked, initial: true) { _, cover in PrivacyCoverWindow.shared.set(cover) }
         .task {
+            if IdleSignOut.shared.check() { return }
             store.startPolling()
             IdleSignOut.shared.touch()
             IdleSignOut.shared.start()
@@ -121,7 +122,7 @@ struct MainView: View {
         }
         .onChange(of: router.changeToken) { store.changed() }
         .onChange(of: router.tab) { _, tab in if tab == .activity { ReadState.shared.markActivitySeen() } }
-        .onChange(of: store.status?.sessionIdleMinutes) { _, m in IdleSignOut.shared.minutes = m ?? 0 }
+        .onChange(of: store.status?.sessionIdleMinutes) { _, m in IdleSignOut.shared.setMinutes(m ?? 0) }
     }
 }
 
@@ -159,7 +160,7 @@ struct PrivacyCover: View {
     var body: some View {
         ZStack {
             Rectangle().fill(.background).ignoresSafeArea()
-            Image(systemName: "square.grid.3x3.square.fill").font(.system(size: 56)).foregroundStyle(.tint)
+            Image(systemName: "square.grid.3x3.fill").font(.system(size: 56)).foregroundStyle(.tint)
         }
         .accessibilityHidden(true)
     }

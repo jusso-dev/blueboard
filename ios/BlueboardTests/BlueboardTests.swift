@@ -809,4 +809,503 @@ func withIsolatedSignedInFlag<T>(_ body: @MainActor () async throws -> T) async 
             }
         }
     }
+
+    /// Push-session invariants: body-based unregister (with legacy fallback), offline upload retry, sign-out mid-upload
+    /// race, foreground/tap recipient guard, and router state reset on sign-out.
+    @Suite(.serialized) @MainActor struct PushSessionAndUnregisterTests {
+        final class MockPushProtocol: URLProtocol, @unchecked Sendable {
+            nonisolated(unsafe) static var handler: ((URLRequest) throws -> (Int, Data))?
+            nonisolated(unsafe) static var held: [MockPushProtocol] = []
+            nonisolated(unsafe) static var holdRegister = false
+            static let lock = NSLock()
+            nonisolated(unsafe) static var requests: [(method: String, path: String, body: String)] = []
+
+            static func reset() {
+                lock.withLock {
+                    handler = nil
+                    holdRegister = false
+                    requests = []
+                    held = []
+                }
+            }
+
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+            override func startLoading() {
+                let req = request
+                let bodyData: Data = {
+                    if let d = req.httpBody { return d }
+                    guard let stream = req.httpBodyStream else { return Data() }
+                    stream.open()
+                    defer { stream.close() }
+                    var out = Data()
+                    var buf = [UInt8](repeating: 0, count: 4096)
+                    while stream.hasBytesAvailable {
+                        let n = stream.read(&buf, maxLength: buf.count)
+                        if n > 0 { out.append(buf, count: n) } else { break }
+                    }
+                    return out
+                }()
+                let path = req.url?.path ?? ""
+                let method = req.httpMethod ?? "GET"
+                let bodyText = String(data: bodyData, encoding: .utf8) ?? ""
+                let shouldHold = Self.lock.withLock { () -> Bool in
+                    Self.requests.append((method, path, bodyText))
+                    if Self.holdRegister && method == "POST" && path.hasSuffix("/devices") {
+                        Self.held.append(self)
+                        return true
+                    }
+                    return false
+                }
+                if !shouldHold { finish() }
+            }
+
+            private func finish() {
+                let h = Self.lock.withLock { Self.handler }
+                do {
+                    let (status, data) = try h?(request) ?? (200, Data())
+                    let res = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+                    client?.urlProtocol(self, didReceive: res, cacheStoragePolicy: .notAllowed)
+                    client?.urlProtocol(self, didLoad: data)
+                    client?.urlProtocolDidFinishLoading(self)
+                } catch {
+                    client?.urlProtocol(self, didFailWithError: error)
+                }
+            }
+
+            override func stopLoading() {}
+
+            static func releaseHeldRegister() {
+                let waiting = lock.withLock { let w = held; held = []; holdRegister = false; return w }
+                waiting.forEach { $0.finish() }
+            }
+        }
+
+        struct StubAuth: CredentialProvider {
+            func authorization(refresh: Bool) async throws -> [String: String] { ["authorization": "Bearer dev:ana"] }
+        }
+
+        func makeAPI() -> BoardAPI {
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.protocolClasses = [MockPushProtocol.self]
+            var client = APIClient(baseURL: URL(string: "https://board.test/api")!, credentials: StubAuth())
+            client.session = URLSession(configuration: cfg)
+            return BoardAPI(client: client)
+        }
+
+        private let deviceJson = Data("""
+            {"token_suffix":"aaaaaa","environment":"development","app_version":"1.0","device_name":"iPhone",
+             "created_at":"2026-12-05T00:00:00Z","last_seen_at":"2026-12-05T00:00:00Z"}
+            """.utf8)
+
+        @Test func unregisterSendsTokenInBodyAndFallsBackToLegacyDeleteOnOlderBoards() async throws {
+            MockPushProtocol.reset()
+            let token = String(repeating: "a", count: 64)
+            MockPushProtocol.handler = { _ in (204, Data()) }
+            try await makeAPI().unregisterDevice(token: token)
+            #expect(MockPushProtocol.requests.count == 1)
+            #expect(MockPushProtocol.requests[0].method == "POST")
+            #expect(MockPushProtocol.requests[0].path == "/api/devices/unregister")
+            #expect(!MockPushProtocol.requests[0].path.contains(token))
+            #expect(MockPushProtocol.requests[0].body.contains(token))
+
+            // Older board returning 404 on POST /api/devices/unregister falls back to DELETE /api/devices/{token}.
+            MockPushProtocol.reset()
+            MockPushProtocol.handler = { req in
+                if req.httpMethod == "POST" { return (404, Data(#"{"error":"not found"}"#.utf8)) }
+                return (204, Data())
+            }
+            try await makeAPI().unregisterDevice(token: token)
+            #expect(MockPushProtocol.requests.count == 2)
+            #expect(MockPushProtocol.requests[0].method == "POST")
+            #expect(MockPushProtocol.requests[1].method == "DELETE")
+            #expect(MockPushProtocol.requests[1].path == "/api/devices/\(token)")
+        }
+
+        @Test func pushUploadFailsOfflineThenRecoversOnRetryAndIgnoresStaleSignOutUpload() async { await withIsolatedSignedInFlag {
+            MockPushProtocol.reset()
+            var storedToken: String?
+            var remoteRegistered = 0
+            var remoteUnregistered = 0
+            let registrar = PushRegistrar(
+                readToken: { storedToken },
+                writeToken: { storedToken = $0 },
+                registerRemote: { remoteRegistered += 1 },
+                unregisterRemote: { remoteUnregistered += 1 }
+            )
+            let api = makeAPI()
+            let me = Me(id: "11111111-2222-3333-4444-555555555555", handle: "ana", displayName: "Ana", kind: "human", roles: ["poster"])
+
+            // 1. Offline during initial token delivery -> fails cleanly and keeps token for retry.
+            MockPushProtocol.handler = { _ in throw URLError(.notConnectedToInternet) }
+            await registrar.activate(api: api, me: me)
+            #expect(remoteRegistered == 1)
+            registrar.didRegister(token: Data(repeating: 0xAA, count: 32))
+            for _ in 0..<40 where registrar.lastError == nil { try? await Task.sleep(for: .milliseconds(10)) }
+            #expect(!registrar.registered)
+            #expect(registrar.lastError != nil)
+            #expect(storedToken == String(repeating: "aa", count: 32))
+
+            // 2. Connectivity returns -> retryUploadIfNeeded uploads and marks registered = true.
+            MockPushProtocol.handler = { _ in (200, self.deviceJson) }
+            registrar.retryUploadIfNeeded(api: api)
+            for _ in 0..<40 where !registrar.registered { try? await Task.sleep(for: .milliseconds(10)) }
+            #expect(registrar.registered)
+            #expect(registrar.lastError == nil)
+
+            // 3. Sign-out races an in-flight token upload: unregister cancels/invalidates it so late 200 never flips registered.
+            MockPushProtocol.holdRegister = true
+            registrar.didRegister(token: Data(repeating: 0xBB, count: 32))
+            for _ in 0..<40 where MockPushProtocol.lock.withLock({ MockPushProtocol.held.isEmpty }) {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            MockPushProtocol.handler = { req in
+                if req.url?.path.hasSuffix("/unregister") == true { return (204, Data()) }
+                return (200, self.deviceJson)
+            }
+            await registrar.unregister(api: api)
+            MockPushProtocol.releaseHeldRegister()
+            try? await Task.sleep(for: .milliseconds(30))
+            #expect(!registrar.registered)
+            #expect(storedToken == nil)
+            #expect(remoteUnregistered == 1)
+            #expect(!SignedInFlag.isSignedIn)
+        } }
+
+        @Test func foregroundAndTapDeliveryGuardEnforcesSignedInRecipient() async { await withIsolatedSignedInFlag {
+            let ana = "11111111-2222-3333-4444-555555555555"
+            let bob = "22222222-3333-4444-5555-666666666666"
+            let anaPush: [AnyHashable: Any] = ["bb": ["event": "mention", "to": "ana", "to_id": ana]]
+            let missingRecipientPush: [AnyHashable: Any] = ["bb": ["event": "mention"]]
+            let localAlert: [AnyHashable: Any] = ["aps": ["alert": "Reply not sent"]]
+
+            SignedInFlag.clear()
+            #expect(!NotificationCenterDelegate.shouldDeliver(userInfo: anaPush))
+            #expect(NotificationCenterDelegate.shouldDeliver(userInfo: localAlert))
+
+            SignedInFlag.set(handle: "ana", principalId: ana)
+            #expect(NotificationCenterDelegate.shouldDeliver(userInfo: anaPush))
+            #expect(!NotificationCenterDelegate.shouldDeliver(userInfo: missingRecipientPush))
+
+            SignedInFlag.set(handle: "bob", principalId: bob)
+            #expect(!NotificationCenterDelegate.shouldDeliver(userInfo: anaPush))
+        } }
+
+        @Test func routerResetClearsPendingRoutesAndSheetsAcrossSignOut() {
+            let r = AppRouter()
+            r.pendingURL = URL(string: "blueboard://incident/1001")
+            r.pendingRoute = .action("a1")
+            r.reviewingAction = "a1"
+            r.inspectingIntelKey = "CVE-2026-1234"
+            r.pendingReply = (PushLink(event: "mention", threadRootId: UUID().uuidString, channel: "triage"), "hi")
+            r.reset()
+            #expect(r.pendingURL == nil)
+            #expect(r.pendingRoute == nil)
+            #expect(r.reviewingAction == nil)
+            #expect(r.inspectingIntelKey == nil)
+            #expect(r.pendingReply == nil)
+        }
+    }
+
+    /// Offline/reconnect recovery, 401 token refresh, and TokenBox concurrency invariants.
+    @Suite(.serialized) @MainActor struct OfflineReconnectRecoveryTests {
+        final class RecoveryBoard: URLProtocol, @unchecked Sendable {
+            enum Mode { case ok, offline, serverError, rateLimited, unauthorized }
+            nonisolated(unsafe) static var mode: Mode = .ok
+            nonisolated(unsafe) static var paths: [String] = []
+            nonisolated(unsafe) static var authHeaders: [String] = []
+            static let lock = NSLock()
+
+            static func reset(_ m: Mode = .ok) { lock.withLock { mode = m; paths = []; authHeaders = [] } }
+
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+            override func startLoading() {
+                let path = request.url?.path ?? ""
+                let auth = request.value(forHTTPHeaderField: "authorization") ?? ""
+                let m = Self.lock.withLock { () -> Mode in
+                    Self.paths.append(path)
+                    Self.authHeaders.append(auth)
+                    return Self.mode
+                }
+                switch m {
+                case .offline:
+                    client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+                case .serverError:
+                    respond(503, #"{"error":"temporarily unavailable"}"#)
+                case .rateLimited:
+                    respond(429, #"{"error":"slow down"}"#)
+                case .unauthorized:
+                    respond(401, #"{"error":"expired"}"#)
+                case .ok:
+                    let body: String = switch true {
+                    case path.hasSuffix("/incidents"): """
+                        [{"id":"i1","graph_id":"1001","display_name":"Credential theft on ws-042","severity":"high","status":"active",
+                          "web_url":null,"alert_count":1,"verdict":null,"verdict_confidence":null,"verdict_by":null,"open_asks":0,
+                          "human_asks":1,"pending_actions":0,"active_claims":[],"last_activity_at":"2026-12-05T01:00:00Z",
+                          "created_at":"2026-12-05T00:00:00Z","mine":false,"needs_human":true}]
+                        """
+                    case path.hasSuffix("/status"): #"{"broker":"live","policy":"file","held":0,"session_idle_minutes":30}"#
+                    case path.hasSuffix("/channels"): #"[{"name":"incidents","topic":"Incidents","last_seq":"12"}]"#
+                    case path.hasSuffix("/participants"): #"[{"handle":"ana","display_name":"Ana","kind":"human","roles":["poster"]}]"#
+                    case path.hasSuffix("/actions"): "[]"
+                    case path.hasSuffix("/search"): #"{"hits":[],"total":0}"#
+                    default: #"{"messages":[],"cursor":null}"#
+                    }
+                    respond(200, body)
+                }
+            }
+
+            private func respond(_ status: Int, _ body: String) {
+                let res = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+                client?.urlProtocol(self, didReceive: res, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: Data(body.utf8))
+                client?.urlProtocolDidFinishLoading(self)
+            }
+
+            override func stopLoading() {}
+        }
+
+        struct StaticAuth: CredentialProvider {
+            func authorization(refresh: Bool) async throws -> [String: String] { ["authorization": "Bearer dev:ana"] }
+        }
+
+        func makeClient(credentials: CredentialProvider = StaticAuth()) -> APIClient {
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.protocolClasses = [RecoveryBoard.self]
+            var client = APIClient(baseURL: URL(string: "https://board.test/api")!, credentials: credentials)
+            client.session = URLSession(configuration: cfg)
+            return client
+        }
+
+        @Test func boardStorePreservesDataAcrossOffline5xx429AndTriggersPushRetryOnReconnect() async {
+            let previousSnap = BoardSnapshot.store
+            let snapSuite = "bb-test-rec-\(UUID().uuidString)"
+            BoardSnapshot.store = UserDefaults(suiteName: snapSuite)!
+            defer { BoardSnapshot.store.removePersistentDomain(forName: snapSuite); BoardSnapshot.store = previousSnap }
+
+            RecoveryBoard.reset(.ok)
+            var reconnectCalls = 0
+            let me = Me(id: "11111111-2222-3333-4444-555555555555", handle: "ana", displayName: "Ana", kind: "human", roles: ["poster"])
+            let store = BoardStore(
+                api: BoardAPI(client: makeClient()),
+                me: me,
+                generation: 1,
+                isCurrent: { $0 == 1 },
+                onSessionExpired: { _ in },
+                onReconnect: { _ in reconnectCalls += 1 }
+            )
+
+            // Initial healthy load.
+            await store.refresh()
+            #expect(store.loadedOnce)
+            #expect(!store.offline)
+            #expect(store.queue.count == 1)
+            #expect(store.participants.count == 1)
+            #expect(reconnectCalls == 1)
+
+            // Network drops: offline becomes true, last good queue and channels stay intact.
+            RecoveryBoard.reset(.offline)
+            await store.refresh()
+            #expect(store.offline)
+            #expect(store.error != nil)
+            #expect(store.queue.count == 1)
+            #expect(store.channels.count == 1)
+
+            // 503 outage also keeps last good data and offline = true.
+            RecoveryBoard.reset(.serverError)
+            await store.refresh()
+            #expect(store.offline)
+            #expect(store.queue.count == 1)
+
+            // 429 rate limit keeps data, sets error, and leaves offline = false.
+            RecoveryBoard.reset(.rateLimited)
+            await store.refresh()
+            #expect(!store.offline)
+            #expect(store.error == "slow down")
+            #expect(store.queue.count == 1)
+
+            // Connectivity recovers: offline clears, error clears, and push retry hook runs again.
+            RecoveryBoard.reset(.ok)
+            await store.refresh()
+            #expect(!store.offline)
+            #expect(store.error == nil)
+            #expect(reconnectCalls == 2)
+        }
+
+        @Test func boardStore401ExpiresSessionWithoutCallingParticipants() async {
+            RecoveryBoard.reset(.unauthorized)
+            var expiredGeneration: Int?
+            let me = Me(id: "11111111-2222-3333-4444-555555555555", handle: "ana", displayName: "Ana", kind: "human", roles: ["poster"])
+            let store = BoardStore(
+                api: BoardAPI(client: makeClient()),
+                me: me,
+                generation: 7,
+                isCurrent: { $0 == 7 },
+                onSessionExpired: { expiredGeneration = $0 },
+                onReconnect: { _ in }
+            )
+            await store.refresh()
+            #expect(expiredGeneration == 7)
+            let calledParticipants = RecoveryBoard.lock.withLock { RecoveryBoard.paths.contains { $0.hasSuffix("/participants") } }
+            #expect(!calledParticipants)
+        }
+
+        actor RotatingCreds: CredentialProvider {
+            var refreshCalls = 0
+            func authorization(refresh: Bool) async throws -> [String: String] {
+                if refresh { refreshCalls += 1; return ["authorization": "Bearer fresh-token"] }
+                return ["authorization": "Bearer stale-token"]
+            }
+        }
+
+        struct FailingCreds: CredentialProvider {
+            let err: Error
+            func authorization(refresh: Bool) async throws -> [String: String] { throw err }
+        }
+
+        @Test func apiClientRetriesOnceWithRefreshedTokenOn401() async throws {
+            final class RefreshOn401Protocol: URLProtocol, @unchecked Sendable {
+                override class func canInit(with request: URLRequest) -> Bool { true }
+                override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+                override func startLoading() {
+                    let auth = request.value(forHTTPHeaderField: "authorization") ?? ""
+                    let (status, body) = auth == "Bearer fresh-token"
+                        ? (200, #"{"broker":"live","policy":"file","held":0}"#)
+                        : (401, #"{"error":"token expired"}"#)
+                    let res = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+                    client?.urlProtocol(self, didReceive: res, cacheStoragePolicy: .notAllowed)
+                    client?.urlProtocol(self, didLoad: Data(body.utf8))
+                    client?.urlProtocolDidFinishLoading(self)
+                }
+                override func stopLoading() {}
+            }
+            let creds = RotatingCreds()
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.protocolClasses = [RefreshOn401Protocol.self]
+            var client = APIClient(baseURL: URL(string: "https://board.test/api")!, credentials: creds)
+            client.session = URLSession(configuration: cfg)
+            let status: BoardStatus = try await client.get("status")
+            #expect(status.broker == "live")
+            #expect(await creds.refreshCalls == 1)
+        }
+
+        @Test func apiClientMapsCredentialURLErrorToOfflineAndCancellationError() async {
+            let offlineClient = makeClient(credentials: FailingCreds(err: URLError(.notConnectedToInternet)))
+            do {
+                let _: BoardStatus = try await offlineClient.get("status")
+                Issue.record("expected offline APIError")
+            } catch let e as APIError {
+                #expect(e.isOffline)
+            } catch {
+                Issue.record("expected APIError.offline, got \(error)")
+            }
+
+            let cancelledClient = makeClient(credentials: FailingCreds(err: URLError(.cancelled)))
+            await #expect(throws: CancellationError.self) {
+                let _: BoardStatus = try await cancelledClient.get("status")
+            }
+        }
+
+        @Test func tokenBoxCoalescesConcurrentRefreshesAndDiscardsStaleRefreshAfterClear() async throws {
+            let cfg = BoardConfig(
+                mode: "entra",
+                tenantId: "t1",
+                clientId: "c1",
+                authority: "https://login.microsoftonline.com/t1",
+                apiBaseUrl: "https://board.test/api",
+                scope: "api://c1/Board.Access"
+            )
+            let expired = EntraAuth.Tokens(accessToken: "old", refreshToken: "rt-1", expiresAt: .distantPast)
+            actor Counter { var n = 0; func inc() -> Int { n += 1; return n } }
+            let counter = Counter()
+            let box = TokenBox(
+                refresher: { _, _ in
+                    let call = await counter.inc()
+                    try await Task.sleep(for: .milliseconds(30))
+                    return EntraAuth.Tokens(accessToken: "fresh-\(call)", refreshToken: "rt-2", expiresAt: .now.addingTimeInterval(3600))
+                },
+                persist: { _ in }
+            )
+            await box.setEntra(expired, config: cfg)
+
+            // 5 concurrent callers share 1 refresh.
+            let headers = try await withThrowingTaskGroup(of: String.self) { group in
+                for _ in 0..<5 {
+                    group.addTask { try await box.authorization(refresh: false)["authorization"] ?? "" }
+                }
+                var out: [String] = []
+                for try await h in group { out.append(h) }
+                return out
+            }
+            #expect(await counter.n == 1)
+            #expect(headers.allSatisfy { $0 == "Bearer fresh-1" })
+
+            // Clearing credentials while a refresh is in flight causes that refresh to fail 401 instead of restoring tokens.
+            let slowBox = TokenBox(
+                refresher: { _, _ in
+                    try await Task.sleep(for: .milliseconds(40))
+                    return EntraAuth.Tokens(accessToken: "late", refreshToken: "rt-late", expiresAt: .now.addingTimeInterval(3600))
+                },
+                persist: { _ in }
+            )
+            await slowBox.setEntra(expired, config: cfg)
+            let inflight = Task { try await slowBox.authorization(refresh: true) }
+            try await Task.sleep(for: .milliseconds(5))
+            await slowBox.clear()
+            do {
+                _ = try await inflight.value
+                Issue.record("expected 401 or CancellationError after clear")
+            } catch let e as APIError {
+                #expect(e.isUnauthorized)
+            } catch is CancellationError {
+                // Also acceptable: clear() cancelled the refresh task.
+            }
+
+            // signInRequired maps to APIError(401).
+            let revokedBox = TokenBox(refresher: { _, _ in throw EntraAuth.Failure.signInRequired }, persist: { _ in })
+            await revokedBox.setEntra(expired, config: cfg)
+            do {
+                _ = try await revokedBox.authorization(refresh: false)
+                Issue.record("expected 401 on signInRequired")
+            } catch let e as APIError {
+                #expect(e.isUnauthorized)
+            }
+        }
+    }
+
+    /// IdleSignOut persistence across app restarts (Strix Rec 6).
+    @Suite(.serialized) @MainActor struct IdleSignOutPersistenceTests {
+        @Test func idleExpiryPersistsAcrossAppRestartAndResetsOnSignOut() async throws {
+            let suite = "bb-test-idle-\(UUID().uuidString)"
+            let defaults = try #require(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+
+            var now = Date(timeIntervalSince1970: 1_700_000_000)
+            var expiredCalls = 0
+            let firstLaunch = IdleSignOut(store: defaults, clock: { now }, onExpire: { expiredCalls += 1 })
+            firstLaunch.setMinutes(15)
+            firstLaunch.touch(force: true)
+            #expect(!firstLaunch.isExpired())
+
+            // App is killed and reopened 16 minutes later: a fresh IdleSignOut reads persisted state and sees expiry.
+            now = now.addingTimeInterval(16 * 60)
+            let relaunched = IdleSignOut(store: defaults, clock: { now }, onExpire: { expiredCalls += 1 })
+            #expect(relaunched.isExpired())
+            #expect(relaunched.check(isSignedIn: true))
+            try? await Task.sleep(for: .milliseconds(20))
+            #expect(expiredCalls == 1)
+            // After firing once, persisted timestamp is cleared so it doesn't loop.
+            #expect(!relaunched.isExpired())
+
+            // Disabling idle sign-out (minutes = 0) persists cleanly.
+            relaunched.touch(force: true)
+            relaunched.setMinutes(0)
+            now = now.addingTimeInterval(120 * 60)
+            let reopenedDisabled = IdleSignOut(store: defaults, clock: { now }, onExpire: { expiredCalls += 1 })
+            #expect(!reopenedDisabled.isExpired())
+        }
+    }
 }

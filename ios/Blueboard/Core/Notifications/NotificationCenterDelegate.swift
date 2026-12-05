@@ -30,7 +30,15 @@ final class NotificationCenterDelegate: NSObject, UNUserNotificationCenterDelega
         UNUserNotificationCenter.current().setNotificationCategories(categories)
     }
 
+    /// Whether a notification payload belongs to the person currently signed in. Non-board local notifications pass;
+    /// board pushes carrying `bb` must match `SignedInFlag.mayShow` (guards against NSE timeout or mid-flight sign-out).
+    static func shouldDeliver(userInfo: [AnyHashable: Any]) -> Bool {
+        guard let bb = userInfo[PushKeys.root] as? [String: Any] else { return true }
+        return SignedInFlag.mayShow(recipientId: bb[PushKeys.recipientId] as? String)
+    }
+
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        guard Self.shouldDeliver(userInfo: notification.request.content.userInfo) else { return [] }
         // Banner while the app is open too: an approval shouldn't wait for the next poll.
         Task { @MainActor in AppRouter.shared.boardChanged() }
         return [.banner, .list, .sound, .badge]
@@ -39,6 +47,7 @@ final class NotificationCenterDelegate: NSObject, UNUserNotificationCenterDelega
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let info = response.notification.request.content.userInfo
         guard let link = PushLink(userInfo: info) else { return }
+        if !Self.shouldDeliver(userInfo: info) { return }
         switch response.actionIdentifier {
         case PushAction.reply:
             guard let text = (response as? UNTextInputNotificationResponse)?.userText else { return }
@@ -60,6 +69,7 @@ struct PushLink: Equatable, Sendable {
     var threadRootId: String?
     var channel: String?
     var incidentGraphId: String?
+    var recipientId: String?
 
     init?(userInfo: [AnyHashable: Any]) {
         guard let bb = userInfo[PushKeys.root] as? [String: Any], let event = bb[PushKeys.event] as? String else { return nil }
@@ -69,11 +79,12 @@ struct PushLink: Equatable, Sendable {
         threadRootId = bb[PushKeys.threadRootId] as? String
         channel = bb[PushKeys.channel] as? String
         incidentGraphId = bb[PushKeys.incidentGraphId] as? String
+        recipientId = bb[PushKeys.recipientId] as? String
     }
 
-    init(event: String, actionId: String? = nil, messageId: String? = nil, threadRootId: String? = nil, channel: String? = nil, incidentGraphId: String? = nil) {
+    init(event: String, actionId: String? = nil, messageId: String? = nil, threadRootId: String? = nil, channel: String? = nil, incidentGraphId: String? = nil, recipientId: String? = nil) {
         self.event = event; self.actionId = actionId; self.messageId = messageId
-        self.threadRootId = threadRootId; self.channel = channel; self.incidentGraphId = incidentGraphId
+        self.threadRootId = threadRootId; self.channel = channel; self.incidentGraphId = incidentGraphId; self.recipientId = recipientId
     }
 
     /// The destination this push opens, most specific first.

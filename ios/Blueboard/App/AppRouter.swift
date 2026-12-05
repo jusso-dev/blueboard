@@ -122,6 +122,9 @@ final class AppRouter {
         await session.ensureRestored()
         guard let api = session.api, session.phase == .signedIn else { return }
         pendingReply = nil
+        if let recipientId = link.recipientId, !SignedInFlag.mayShow(recipientId: recipientId) {
+            return
+        }
         guard let channel = link.channel, let root = link.threadRootId ?? link.messageId, PushLink.isRealId(root) else {
             await Self.notifyReplyFailed(String(localized: "This notification can't take a reply. Open Blueboard to answer."))
             return
@@ -143,6 +146,8 @@ final class AppRouter {
 
     func reset() {
         pendingReply = nil
+        pendingRoute = nil
+        pendingURL = nil
         tab = .home
         homePath = NavigationPath(); approvalsPath = NavigationPath(); activityPath = NavigationPath()
         reviewingAction = nil

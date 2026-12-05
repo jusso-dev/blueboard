@@ -82,6 +82,12 @@ final class SessionStore {
         }
         self.config = config
         self.webURL = web
+        if IdleSignOut.shared.isExpired() {
+            await PushRegistrar.shared.unregister(api: nil)
+            await reset(keepBoard: true)
+            error = "Signed out after inactivity."
+            return
+        }
         if config.isDev {
             guard let handle = Keychain.get(Key.devHandle).flatMap({ String(data: $0, encoding: .utf8) }) else { phase = .needsSignIn; return }
             await tokens.setDev(handle)
@@ -153,11 +159,20 @@ final class SessionStore {
             Keychain.setCodable(CachedMe(me: me), for: "board.me")
             generation += 1
             SignedInFlag.set(handle: me.handle, principalId: me.id)
+            if !offlineOK { IdleSignOut.shared.touch(force: true) }
             phase = .signedIn
         } catch let e as APIError where offlineOK && (e.isOffline || e.status >= 500 || e.status == 429 || e.status <= 0) {
             // Open with the last known identity; the views show the offline state and retry.
-            if let cached = Keychain.codable(CachedMe.self, for: "board.me") { me = cached.me; phase = .signedIn; BackgroundRefresh.schedule() }
-            else { error = e.message; phase = .needsSignIn }
+            if let cached = Keychain.codable(CachedMe.self, for: "board.me") {
+                me = cached.me
+                generation += 1
+                SignedInFlag.set(handle: cached.me.handle, principalId: cached.me.id)
+                phase = .signedIn
+                BackgroundRefresh.schedule()
+            } else {
+                error = e.message
+                phase = .needsSignIn
+            }
         } catch let e as APIError where e.isUnauthorized || e.status == 403 {
             // The board refused this session: stop pushes to this phone too, not only the local credentials.
             await PushRegistrar.shared.unregister(api: nil)
@@ -166,8 +181,14 @@ final class SessionStore {
         } catch {
             // Anything else (bad config, unexpected response) keeps the tokens: retry is possible.
             self.error = error.localizedDescription
-            phase = Keychain.codable(CachedMe.self, for: "board.me") != nil && offlineOK ? .signedIn : .needsSignIn
-            if phase == .signedIn { me = Keychain.codable(CachedMe.self, for: "board.me")?.me }
+            if offlineOK, let cached = Keychain.codable(CachedMe.self, for: "board.me") {
+                me = cached.me
+                generation += 1
+                SignedInFlag.set(handle: cached.me.handle, principalId: cached.me.id)
+                phase = .signedIn
+            } else {
+                phase = .needsSignIn
+            }
         }
     }
 
@@ -212,9 +233,10 @@ final class SessionStore {
         Keychain.set(nil, for: "board.me")
         BoardSnapshot.clear()
         Drafts.store.removeAll()
+        IdleSignOut.shared.reset()
         // The widget would otherwise show the last incidents until its next scheduled refresh.
         WidgetCenter.shared.reloadAllTimelines()
-        AppRouter.shared.pendingReply = nil
+        AppRouter.shared.reset()
         me = nil
         api = nil
         if !keepBoard {
@@ -241,13 +263,24 @@ final class SessionStore {
 actor TokenBox: CredentialProvider {
     private enum Mode { case none, dev(String), entra(EntraAuth.Tokens, BoardConfig) }
     private var mode: Mode = .none
-    private var refreshing: Task<EntraAuth.Tokens, Error>?
+    private var refreshing: (id: Int, task: Task<EntraAuth.Tokens, Error>)?
+    private var nextRefreshId = 0
     /// Bumped on every change of credential, so a refresh that finishes after sign-out can't write tokens back.
     private var generation = 0
+    private let refresher: @Sendable (BoardConfig, String) async throws -> EntraAuth.Tokens
+    private let persist: @Sendable (EntraAuth.Tokens) -> Void
+
+    init(
+        refresher: @escaping @Sendable (BoardConfig, String) async throws -> EntraAuth.Tokens = { try await EntraAuth.refresh(config: $0, refreshToken: $1) },
+        persist: @escaping @Sendable (EntraAuth.Tokens) -> Void = { Keychain.setCodable($0, for: "entra.tokens") }
+    ) {
+        self.refresher = refresher
+        self.persist = persist
+    }
 
     func setDev(_ handle: String) { generation += 1; mode = .dev(handle) }
     func setEntra(_ t: EntraAuth.Tokens, config: BoardConfig) { generation += 1; mode = .entra(t, config) }
-    func clear() { generation += 1; mode = .none; refreshing?.cancel(); refreshing = nil }
+    func clear() { generation += 1; mode = .none; refreshing?.task.cancel(); refreshing = nil }
 
     func authorization(refresh: Bool) async throws -> [String: String] {
         switch mode {
@@ -259,14 +292,23 @@ actor TokenBox: CredentialProvider {
             if t.isFresh && !refresh { return ["authorization": "Bearer \(t.accessToken)"] }
             guard let rt = t.refreshToken else { throw APIError(status: 401, message: "Sign in required.") }
             let started = generation
-            let task = refreshing ?? Task { try await EntraAuth.refresh(config: config, refreshToken: rt) }
-            refreshing = task
-            defer { if generation == started { refreshing = nil } }
+            let active: (id: Int, task: Task<EntraAuth.Tokens, Error>)
+            if let existing = refreshing {
+                active = existing
+            } else {
+                nextRefreshId += 1
+                let id = nextRefreshId
+                let run = refresher
+                let task = Task { try await run(config, rt) }
+                active = (id, task)
+                refreshing = active
+            }
+            defer { if refreshing?.id == active.id { refreshing = nil } }
             do {
-                let fresh = try await task.value
+                let fresh = try await active.task.value
                 guard generation == started else { throw APIError(status: 401, message: "Sign in required.") }
                 mode = .entra(fresh, config)
-                Keychain.setCodable(fresh, for: "entra.tokens")
+                persist(fresh)
                 return ["authorization": "Bearer \(fresh.accessToken)"]
             } catch EntraAuth.Failure.signInRequired {
                 throw APIError(status: 401, message: "Your session ended. Sign in again.")
