@@ -81,7 +81,7 @@ export type Path = string;
 export function getAt(obj: unknown, path: Path): unknown {
   let cur: unknown = obj;
   for (const k of path.split(".")) {
-    if (!isObj(cur)) return undefined;
+    if (!isObj(cur) || !Object.hasOwn(cur, k)) return undefined;
     cur = cur[k];
   }
   return cur;
@@ -139,7 +139,7 @@ export function clearOverride<T>(mine: DeepPartial<T> | null | undefined, path: 
   const keys = path.split(".");
   const drop = (o: Record<string, unknown>, i: number): Record<string, unknown> => {
     const k = keys[i]!;
-    if (!(k in o)) return o;
+    if (!Object.hasOwn(o, k)) return o;
     const { [k]: child, ...rest } = o;
     if (i === keys.length - 1) return rest;
     if (!isObj(child)) return o;
@@ -155,22 +155,20 @@ export function clearOverride<T>(mine: DeepPartial<T> | null | undefined, path: 
  * Arrays are leaves. Empty result = nothing to send.
  */
 export function diffPatch(base: unknown, next: unknown): Patch {
-  const b = isObj(base) ? base : {};
-  const n = isObj(next) ? next : {};
+  const b = normalizeMine(base as Record<string, unknown>) as Record<string, unknown>;
+  const n = normalizeMine(next as Record<string, unknown>) as Record<string, unknown>;
   const out: Patch = {};
   for (const k of new Set([...Object.keys(b), ...Object.keys(n)])) {
-    const bv = b[k] ?? undefined;
-    const nv = n[k] ?? undefined;
-    if (isObj(bv) || isObj(nv)) {
-      if (isObj(nv) && !isObj(bv) && bv !== undefined) {
-        out[k] = nv as Patch; // a leaf became an object: send it whole
-        continue;
-      }
+    const bv = b[k];
+    const nv = n[k];
+    if (nv === undefined) {
+      out[k] = isObj(bv) ? diffPatch(bv, {}) : null;
+    } else if (isObj(bv) && isObj(nv)) {
       const inner = diffPatch(bv, nv);
       if (Object.keys(inner).length) out[k] = inner;
-    } else if (nv === undefined) {
-      if (bv !== undefined) out[k] = null;
-    } else if (!same(bv, nv)) out[k] = nv as Patch[string];
+    } else if (!same(bv, nv)) {
+      out[k] = nv as Patch[string];
+    }
   }
   return out;
 }

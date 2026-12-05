@@ -10,17 +10,27 @@
  */
 export type Snapshot<T> = { data: T | undefined; error: unknown; loading: boolean };
 
+type Subscriber = { fn: () => void };
+
 type Entry = {
   snap: Snapshot<unknown>;
   lastJson: string | undefined;
-  subscribers: Set<() => void>;
+  subscribers: Set<Subscriber>;
   inflight: Promise<void> | null;
   stale: boolean;
 };
 
 function stableJson(value: unknown): string | undefined {
   try {
-    return JSON.stringify(value);
+    return JSON.stringify(value, (_k, v: unknown) => {
+      if (v !== null && typeof v === "object" && !Array.isArray(v)) {
+        const rec = v as Record<string, unknown>;
+        const sorted: Record<string, unknown> = {};
+        for (const key of Object.keys(rec).sort()) sorted[key] = rec[key];
+        return sorted;
+      }
+      return v;
+    });
   } catch {
     return undefined;
   }
@@ -54,15 +64,17 @@ export class LiveCache {
       e = { snap: EMPTY, lastJson: undefined, subscribers: new Set(), inflight: null, stale: false };
       this.entries.set(path, e);
     }
-    e.subscribers.add(onChange);
+    const sub: Subscriber = { fn: onChange };
+    e.subscribers.add(sub);
     if (first) void this.load(path);
+    let active = true;
     return () => {
-      const cur = this.entries.get(path);
-      if (!cur) return;
-      cur.subscribers.delete(onChange);
-      if (cur.subscribers.size === 0) {
+      if (!active) return;
+      active = false;
+      e.subscribers.delete(sub);
+      if (e.subscribers.size === 0 && this.entries.get(path) === e) {
         this.entries.delete(path);
-        if (cur.stale) this.report();
+        if (e.stale) this.report();
       }
     };
   }
@@ -75,8 +87,15 @@ export class LiveCache {
     // Only flip loading:true on initial load (when no data is cached yet); avoids 2x re-renders on every background poll.
     if (e.snap.data === undefined && !e.snap.loading) {
       this.set(e, { ...e.snap, loading: true });
+      if (this.entries.get(path) !== e) return Promise.resolve();
     }
-    e.inflight = this.fetcher(path).then(
+    let req: Promise<unknown>;
+    try {
+      req = Promise.resolve(this.fetcher(path));
+    } catch (err) {
+      req = Promise.reject(err);
+    }
+    e.inflight = req.then(
       (data) => {
         this.mark(e, false);
         const json = stableJson(data);
@@ -124,7 +143,7 @@ export class LiveCache {
 
   private set(e: Entry, snap: Snapshot<unknown>) {
     e.snap = snap;
-    e.subscribers.forEach((s) => s());
+    e.subscribers.forEach((s) => s.fn());
   }
 }
 
