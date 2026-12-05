@@ -6,7 +6,7 @@ using System.Text.Json.Serialization;
 namespace Blueboard.Contracts;
 
 // Notification settings: WHAT the board sends outside itself and to whom. WHERE (webhook URL, Teams URL, ntfy URL,
-// mailbox, secrets) stays in app settings and never appears here.
+// mailbox, APNs key, secrets) stays in app settings and never appears here.
 
 /// <summary>Which events notify. Approvals are the approver notices (requested, reminder, second approval, expired, interrupted, failed).</summary>
 public sealed record NotificationEventToggles(
@@ -15,8 +15,8 @@ public sealed record NotificationEventToggles(
 /// <summary>Quiet hours: events are held (not dropped) and sent when the window ends. HH:mm in the IANA time zone.</summary>
 public sealed record QuietHours(bool Enabled, string Start, string End, string TimeZone, bool ExceptHighSeverity);
 
-/// <summary>Delivery paths a person has on. Ntfy defaults to on, so documents stored before it existed still read.</summary>
-public sealed record NotificationSinkToggles(bool Webhook, bool Teams, bool Mail, bool Ntfy = true);
+/// <summary>Delivery paths a person has on. Ntfy and Apns default to on, so documents stored before them still read.</summary>
+public sealed record NotificationSinkToggles(bool Webhook, bool Teams, bool Mail, bool Ntfy = true, bool Apns = true);
 
 /// <summary>A full settings document: the board defaults, or one person's effective settings.</summary>
 public sealed record NotificationSettings(
@@ -44,7 +44,7 @@ public sealed record QuietHoursPatch(
     [Description("IANA time zone, e.g. Australia/Sydney")] string? TimeZone = null,
     bool? ExceptHighSeverity = null);
 
-public sealed record NotificationSinkTogglesPatch(bool? Webhook = null, bool? Teams = null, bool? Mail = null, bool? Ntfy = null);
+public sealed record NotificationSinkTogglesPatch(bool? Webhook = null, bool? Teams = null, bool? Mail = null, bool? Ntfy = null, bool? Apns = null);
 
 public sealed record NotificationSettingsPatch(
     bool? Enabled = null,
@@ -82,3 +82,21 @@ public sealed record NotificationRecentQuery([Description("1-200, default 50")][
 /// <summary>One delivery row (admin: recent deliveries).</summary>
 public sealed record NotificationDelivery(
     string Event, string Sink, string Status, string? Error, string? Recipient, DateTimeOffset CreatedAt, Guid? MessageId, Guid? ActionId);
+
+// iOS push devices (POST/GET/DELETE /api/devices): people register the APNs device token of each phone the app is
+// signed in on. Responses never carry the full token, only its last 6 characters.
+
+public sealed record PushDeviceInput(
+    [Description("APNs device token, hex (32 to 200 bytes)")]
+    [StringLength(400, MinimumLength = 64), RegularExpression("^[0-9A-Fa-f]+$")] string Token,
+    [Description("production | development (the app build's aps-environment)")]
+    [AllowedValues("production", "development")] string Environment,
+    [Description("The app's bundle identifier; must be the board's APNS_BUNDLE_ID when that is set")]
+    [StringLength(155)] string? BundleId = null,
+    [Description("App version, for the device list")][StringLength(64)] string? AppVersion = null,
+    [Description("Device name or model, for the device list")][StringLength(100)] string? DeviceName = null);
+
+/// <summary>One of the caller's push devices.</summary>
+public sealed record PushDevice(
+    [property: Description("Last 6 characters of the device token")] string TokenSuffix,
+    string Environment, string? AppVersion, string? DeviceName, DateTimeOffset CreatedAt, DateTimeOffset LastSeenAt);

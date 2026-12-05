@@ -25,7 +25,7 @@ const defaults: NotificationSettings = {
   mentions_from_people: true,
   include_summary: false,
   quiet_hours: { enabled: false, start: "22:00", end: "07:00", time_zone: "UTC", except_high_severity: true },
-  sinks: { webhook: true, teams: true, mail: false, ntfy: true },
+  sinks: { webhook: true, teams: true, mail: false, ntfy: true, apns: true },
 };
 
 describe("merge and inherited state", () => {
@@ -175,7 +175,7 @@ describe("timeZones", () => {
 
 describe("ntfy sink", () => {
   it("is listed with its label in delivery order", () => {
-    expect(SINK_KEYS).toEqual(["webhook", "teams", "mail", "ntfy"]);
+    expect(SINK_KEYS).toEqual(["webhook", "teams", "mail", "ntfy", "apns"]);
     expect(SINK_LABELS.ntfy).toBe("ntfy (phone push)");
     expect(SINK_KEYS.every((k) => SINK_LABELS[k])).toBe(true);
   });
@@ -199,6 +199,26 @@ describe("ntfy sink", () => {
 
   it("fills ntfy from the defaults for a person whose stored sinks predate it", () => {
     const mine = { sinks: { webhook: false, teams: true, mail: true } } as DeepPartial<NotificationSettings>;
-    expect(mergeSettings(defaults, mine).sinks).toEqual({ webhook: false, teams: true, mail: true, ntfy: true });
+    expect(mergeSettings(defaults, mine).sinks).toEqual({ webhook: false, teams: true, mail: true, ntfy: true, apns: true });
+  });
+});
+
+describe("apns sink", () => {
+  it("is listed last with its label", () => {
+    expect(SINK_KEYS.at(-1)).toBe("apns");
+    expect(SINK_LABELS.apns).toBe("iOS app (push)");
+  });
+
+  it("reads a settings response with apns off for you", () => {
+    const resp: SettingsResponse = {
+      defaults,
+      mine: { sinks: { apns: false } },
+      effective: { ...defaults, sinks: { ...defaults.sinks, apns: false } },
+      sinks: [{ sink: "apns", configured: true, ready: false, problem: "APNS_KEY_ID must be the 10-character key ID of the APNs auth key (A-Z, 0-9)" }],
+      can_edit_defaults: false,
+    };
+    expect(mergeSettings(resp.defaults, resp.mine)).toEqual(resp.effective);
+    expect(fieldState(resp.defaults, resp.mine, "sinks.apns")).toEqual({ value: false, overridden: true, defaultValue: true });
+    expect(diffPatch(resp.mine, clearOverride(resp.mine, "sinks.apns"))).toEqual({ sinks: { apns: null } });
   });
 });

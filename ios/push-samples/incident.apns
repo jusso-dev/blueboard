@@ -1,0 +1,12 @@
+{
+  "Simulator Target Bundle": "dev.jusso.blueboard",
+  "aps": {
+    "alert": { "title": "New high severity incident 1001", "body": "Incident: 1001 (high): Credential theft on ws-042" },
+    "sound": "default",
+    "thread-id": "incident-1001",
+    "category": "BB_INCIDENT",
+    "interruption-level": "time-sensitive",
+    "mutable-content": 1
+  },
+  "bb": { "event": "incident", "action_id": null, "message_id": null, "thread_root_id": null, "channel": "incidents", "incident_graph_id": "1001", "test": false }
+}

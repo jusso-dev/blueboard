@@ -62,9 +62,14 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
 
     public async Task<ActionRow?> GetAsync(Guid id, CancellationToken ct = default)
     {
-        await using var cmd = db.Command($"{Select} where a.id = @id").With("id", id);
-        await using var r = await cmd.ExecuteReaderAsync(ct);
-        return await r.ReadAsync(ct) ? Read(r) : null;
+        ActionRow a;
+        await using (var cmd = db.Command($"{Select} where a.id = @id").With("id", id))
+        await using (var r = await cmd.ExecuteReaderAsync(ct))
+        {
+            if (!await r.ReadAsync(ct)) return null;
+            a = Read(r);
+        }
+        return await WithConfirmPromptAsync(a, await PolicyAsync(ct), new Dictionary<Guid, IncidentContext?>(), ct);
     }
 
     /// <summary>Actions, newest first. status: one status, or "open" for everything waiting on a human (pending or 1 of 2).</summary>
@@ -93,18 +98,22 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
         // Approvers of confirm_target kinds are asked to type the target back: tell the UI which name to ask for.
         var policy = await PolicyAsync(ct);
         var incidents = new Dictionary<Guid, IncidentContext?>();
-        for (var i = 0; i < list.Count; i++)
-        {
-            var a = list[i];
-            var needsConfirm = ActionStatus.Open.Contains(a.Status) || (a.Status == "approved" && a.HeldAt is not null);
-            if (!needsConfirm || !policy.ConfirmsTarget(a.Kind)) continue;
-            IncidentContext? inc = null;
-            if (a.IncidentId is { } iid && !incidents.TryGetValue(iid, out inc)) incidents[iid] = inc = await LoadIncidentAsync(iid, a.RequestedBy, ct);
-            // No resolver here: this list is polled every few seconds and must not call Microsoft. The prompt is the
-            // evidence name or the id; approval still accepts every resolved alias.
-            list[i] = a with { ConfirmPrompt = ConfirmNames(a, inc, null).FirstOrDefault() };
-        }
+        for (var i = 0; i < list.Count; i++) list[i] = await WithConfirmPromptAsync(list[i], policy, incidents, ct);
         return list;
+    }
+
+    /// <summary>
+    /// Approvers of confirm_target kinds are asked to type the target back: tell the UI which name to ask for (open
+    /// or held actions only). No resolver here: lists are polled every few seconds and must not call Microsoft. The
+    /// prompt is the evidence name or the id; approval still accepts every resolved alias.
+    /// </summary>
+    private async Task<ActionRow> WithConfirmPromptAsync(ActionRow a, Policy policy, Dictionary<Guid, IncidentContext?> incidents, CancellationToken ct)
+    {
+        var needsConfirm = ActionStatus.Open.Contains(a.Status) || (a.Status == "approved" && a.HeldAt is not null);
+        if (!needsConfirm || !policy.ConfirmsTarget(a.Kind)) return a;
+        IncidentContext? inc = null;
+        if (a.IncidentId is { } iid && !incidents.TryGetValue(iid, out inc)) incidents[iid] = inc = await LoadIncidentAsync(iid, a.RequestedBy, ct);
+        return a with { ConfirmPrompt = ConfirmNames(a, inc, null).FirstOrDefault() };
     }
 
     private static IReadOnlyList<string> ConfirmNames(ActionRow a, IncidentContext? incident, ActionFacts? facts)

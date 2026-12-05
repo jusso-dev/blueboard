@@ -5,9 +5,9 @@
 
 export type Severity = "informational" | "low" | "medium" | "high";
 export type EventKey = "approvals" | "mention" | "question" | "reply" | "verdict" | "finding" | "incident" | "action_result";
-export type SinkKey = "webhook" | "teams" | "mail" | "ntfy";
+export type SinkKey = "webhook" | "teams" | "mail" | "ntfy" | "apns";
 /** Delivery list order on the settings page. */
-export const SINK_KEYS: SinkKey[] = ["webhook", "teams", "mail", "ntfy"];
+export const SINK_KEYS: SinkKey[] = ["webhook", "teams", "mail", "ntfy", "apns"];
 
 export type NotificationSettings = {
   enabled: boolean;
@@ -70,7 +70,7 @@ export const EVENT_LABELS: Record<EventKey, string> = {
   action_result: "Results of actions I asked for",
 };
 
-export const SINK_LABELS: Record<SinkKey, string> = { webhook: "Webhook", teams: "Microsoft Teams", mail: "Email", ntfy: "ntfy (phone push)" };
+export const SINK_LABELS: Record<SinkKey, string> = { webhook: "Webhook", teams: "Microsoft Teams", mail: "Email", ntfy: "ntfy (phone push)", apns: "iOS app (push)" };
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);

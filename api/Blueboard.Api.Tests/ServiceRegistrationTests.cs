@@ -66,6 +66,8 @@ public class ServiceRegistrationTests
         var timers = ActivatorUtilities.CreateInstance<Blueboard.Api.Jobs.Timers>(sp);
         foreach (var t in new[] { typeof(PolicyStore), typeof(AgentBudgets), typeof(AgentRisk), typeof(AgentTrace), typeof(ObservabilitySettingsStore) })
             Assert.NotNull(Field(timers, t));
+        // The notifier pushes to iOS through the registered (HTTP/2, guarded) APNs client, not a fallback.
+        Assert.NotNull(Field(sp.GetRequiredService<Blueboard.Api.Ops.Notifier>(), typeof(Blueboard.Api.Ops.ApnsClient)));
         var api = ActivatorUtilities.CreateInstance<Blueboard.Api.Http.BoardApi>(sp);
         foreach (var t in new[] { typeof(PolicyStore), typeof(DetectionService), typeof(ExposureService) })
             Assert.NotNull(Field(api, t));

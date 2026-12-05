@@ -26,6 +26,9 @@
 #   parameters, never written to state or printed:
 #   NOTIFY_TEAMS_WEBHOOK_URL, NOTIFY_WEBHOOK_URL, NOTIFY_WEBHOOK_SECRET, NOTIFY_ALLOWED_HOSTS,
 #   NOTIFY_MAIL_FROM, NOTIFY_MAIL_TO, NOTIFY_REMIND_MINUTES (default 15), BOARD_WEB_URL (custom domain)
+#   iOS push (docs/OPERATIONS.md § iOS push), off unless all four are set: APNS_TEAM_ID, APNS_KEY_ID, APNS_BUNDLE_ID,
+#   APNS_AUTH_KEY (the .p8 contents; a secure parameter, never written to state or printed) or APNS_AUTH_KEY_FILE
+#   (a path to the .p8, read here and passed the same way)
 #   Connectors (docs/INTEGRATIONS.md), all optional and off unless the URL is set. Secrets are secure parameters
 #   (Key Vault secrets in production), never written to state or printed:
 #   OKTA_ORG_URL, OKTA_CUSTOM_DOMAIN, OKTA_AUTH_MODE (private_key_jwt | ssws), OKTA_CLIENT_ID, OKTA_SIGNING_KEY_URL,
@@ -187,12 +190,19 @@ secure_label() {
     NOTIFY_TEAMS_WEBHOOK_URL) echo teams ;; NOTIFY_WEBHOOK_URL) echo webhook ;; NOTIFY_WEBHOOK_SECRET) echo hmac ;;
     NVD_API_KEY) echo nvd ;; WEBHOOK_SIGNING_KEY) echo signing ;;
     OKTA_API_TOKEN) echo okta ;; SERVICENOW_CLIENT_SECRET) echo snow ;; SERVICENOW_WEBHOOK_SECRET) echo snowhook ;;
-    JIRA_API_TOKEN) echo jira ;; JIRA_WEBHOOK_SECRET) echo jirahook ;;
+    JIRA_API_TOKEN) echo jira ;; JIRA_WEBHOOK_SECRET) echo jirahook ;; APNS_AUTH_KEY) echo apns ;;
   esac
 }
+# The APNs key may come from a file; it is read into the environment of this process only, never echoed.
+if [[ -z "${APNS_AUTH_KEY:-}" && -n "${APNS_AUTH_KEY_FILE:-}" ]]; then
+  [[ -r "$APNS_AUTH_KEY_FILE" ]] || die "APNS_AUTH_KEY_FILE is not readable"
+  APNS_AUTH_KEY="$(cat "$APNS_AUTH_KEY_FILE")" || die "APNS_AUTH_KEY_FILE could not be read"
+  # An empty key would deploy with push silently turned off.
+  [[ -n "$APNS_AUTH_KEY" ]] || die "APNS_AUTH_KEY_FILE is empty"
+fi
 passed=""
 for v in NOTIFY_TEAMS_WEBHOOK_URL NOTIFY_WEBHOOK_URL NOTIFY_WEBHOOK_SECRET NVD_API_KEY WEBHOOK_SIGNING_KEY \
-  OKTA_API_TOKEN SERVICENOW_CLIENT_SECRET SERVICENOW_WEBHOOK_SECRET JIRA_API_TOKEN JIRA_WEBHOOK_SECRET; do
+  OKTA_API_TOKEN SERVICENOW_CLIENT_SECRET SERVICENOW_WEBHOOK_SECRET JIRA_API_TOKEN JIRA_WEBHOOK_SECRET APNS_AUTH_KEY; do
   if [[ -n "${!v:-}" ]]; then
     passed="$passed $(secure_label "$v")"
   elif [[ " ${SECURE_SETTINGS_PASSED:-} " == *" $(secure_label "$v") "* ]]; then
@@ -225,19 +235,21 @@ az group create -n "$RESOURCE_GROUP" -l "$LOCATION" --tags app=blueboard env="$B
 # 3. infrastructure -----------------------------------------------------------------------------
 log "infrastructure ($BB_PROFILE profile: Web App, Function App, PostgreSQL, storage, monitoring) in $LOCATION"
 # Secure values go in a private parameters file (mode 600, deleted on exit) so they never appear in the process list.
+# jq reads them from its environment (`env`), never from its arguments: `--arg` values are visible in `ps` output.
 params="$(mktemp)"
 trap 'rm -f "$params"' EXIT
 chmod 600 "$params"
+BB_S_TEAMS="${NOTIFY_TEAMS_WEBHOOK_URL:-}" BB_S_HOOK="${NOTIFY_WEBHOOK_URL:-}" BB_S_HMAC="${NOTIFY_WEBHOOK_SECRET:-}" \
+BB_S_NVD="${NVD_API_KEY:-}" BB_S_SIGNING="${WEBHOOK_SIGNING_KEY:-}" \
+BB_S_OKTA="${OKTA_API_TOKEN:-}" BB_S_SNOW="${SERVICENOW_CLIENT_SECRET:-}" BB_S_SNOWHOOK="${SERVICENOW_WEBHOOK_SECRET:-}" \
+BB_S_JIRA="${JIRA_API_TOKEN:-}" BB_S_JIRAHOOK="${JIRA_WEBHOOK_SECRET:-}" BB_S_APNS="${APNS_AUTH_KEY:-}" \
 jq -n --rawfile policy "$POLICY_FILE" \
-  --arg teams "${NOTIFY_TEAMS_WEBHOOK_URL:-}" --arg hook "${NOTIFY_WEBHOOK_URL:-}" --arg hmac "${NOTIFY_WEBHOOK_SECRET:-}" \
-  --arg nvd "${NVD_API_KEY:-}" --arg signing "${WEBHOOK_SIGNING_KEY:-}" \
-  --arg okta "${OKTA_API_TOKEN:-}" --arg snow "${SERVICENOW_CLIENT_SECRET:-}" --arg snowhook "${SERVICENOW_WEBHOOK_SECRET:-}" \
-  --arg jira "${JIRA_API_TOKEN:-}" --arg jirahook "${JIRA_WEBHOOK_SECRET:-}" --argjson cors "$CORS_JSON" --argjson alerts "$ALERT_JSON" --argjson countries "$COUNTRIES_JSON" --argjson deployers "$DEPLOYER_JSON" \
+  --argjson cors "$CORS_JSON" --argjson alerts "$ALERT_JSON" --argjson countries "$COUNTRIES_JSON" --argjson deployers "$DEPLOYER_JSON" \
   '{"$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#", contentVersion: "1.0.0.0",
-    parameters: {policyJson: {value: $policy}, notifyTeamsWebhookUrl: {value: $teams}, notifyWebhookUrl: {value: $hook},
-                 notifyWebhookSecret: {value: $hmac}, nvdApiKey: {value: $nvd}, webhookSigningKey: {value: $signing},
-                 oktaApiToken: {value: $okta}, serviceNowClientSecret: {value: $snow}, serviceNowWebhookSecret: {value: $snowhook},
-                 jiraApiToken: {value: $jira}, jiraWebhookSecret: {value: $jirahook},
+    parameters: {policyJson: {value: $policy}, notifyTeamsWebhookUrl: {value: env.BB_S_TEAMS}, notifyWebhookUrl: {value: env.BB_S_HOOK},
+                 notifyWebhookSecret: {value: env.BB_S_HMAC}, nvdApiKey: {value: env.BB_S_NVD}, webhookSigningKey: {value: env.BB_S_SIGNING},
+                 oktaApiToken: {value: env.BB_S_OKTA}, serviceNowClientSecret: {value: env.BB_S_SNOW}, serviceNowWebhookSecret: {value: env.BB_S_SNOWHOOK},
+                 jiraApiToken: {value: env.BB_S_JIRA}, jiraWebhookSecret: {value: env.BB_S_JIRAHOOK}, apnsAuthKey: {value: env.BB_S_APNS},
                  extraCorsOrigins: {value: $cors}, alertEmails: {value: $alerts}, allowedCountries: {value: $countries}, deployerIpRanges: {value: $deployers}}}' >"$params"
 out="$(az deployment group create -g "$RESOURCE_GROUP" -n "blueboard-main" -f infra/main.bicep \
   -p @"$params" \
@@ -249,6 +261,7 @@ out="$(az deployment group create -g "$RESOURCE_GROUP" -n "blueboard-main" -f in
   tlsMinVersion="$TLS_MIN_VERSION" pgAuditLog="$PG_AUDIT_LOG" \
   notifyAllowedHosts="${NOTIFY_ALLOWED_HOSTS:-}" notifyMailFrom="${NOTIFY_MAIL_FROM:-}" notifyMailTo="${NOTIFY_MAIL_TO:-}" \
   notifyRemindMinutes="${NOTIFY_REMIND_MINUTES:-15}" webBaseUrl="${BOARD_WEB_URL:-}" \
+  apnsTeamId="${APNS_TEAM_ID:-}" apnsKeyId="${APNS_KEY_ID:-}" apnsBundleId="${APNS_BUNDLE_ID:-}" \
   webhookAllowedHosts="${WEBHOOK_ALLOWED_HOSTS:-}" \
   oktaOrgUrl="${OKTA_ORG_URL:-}" oktaCustomDomain="${OKTA_CUSTOM_DOMAIN:-}" oktaAuthMode="${OKTA_AUTH_MODE:-private_key_jwt}" \
   oktaClientId="${OKTA_CLIENT_ID:-}" oktaSigningKeyUrl="${OKTA_SIGNING_KEY_URL:-}" oktaJwkKid="${OKTA_JWK_KID:-}" \

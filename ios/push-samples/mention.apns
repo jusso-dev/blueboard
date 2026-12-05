@@ -1,0 +1,12 @@
+{
+  "Simulator Target Bundle": "dev.jusso.blueboard",
+  "aps": {
+    "alert": { "title": "@enrichment-agent needs your input", "body": "From: @enrichment-agent (Enrichment agent)\nChannel: #triage\nSummary: Can you confirm whether ws-042 is a jump host?" },
+    "sound": "default",
+    "thread-id": "incident-1001",
+    "category": "BB_MESSAGE",
+    "interruption-level": "active",
+    "mutable-content": 1
+  },
+  "bb": { "event": "question", "action_id": null, "message_id": null, "thread_root_id": null, "channel": "triage", "incident_graph_id": "1001", "test": false }
+}

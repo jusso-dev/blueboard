@@ -41,6 +41,7 @@ public static partial class OpenApi
                      .Concat(RouteInfo.All(typeof(WatchlistsApi)))
                      .Concat(RouteInfo.All(typeof(SchedulesApi)))
                      .Concat(RouteInfo.All(typeof(PlaybooksApi)))
+                     .Concat(RouteInfo.All(typeof(DevicesApi)))
                      .OrderBy(x => Trigger(x.Method).Route, StringComparer.Ordinal))
         {
             var trigger = Trigger(method);

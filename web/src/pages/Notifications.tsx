@@ -118,7 +118,7 @@ function useAutosave(resp: SettingsResponse | null, select: (r: SettingsResponse
   return { draft, update, save };
 }
 
-/** Settings → Notifications: when blueboard pings you outside the board (webhook, Teams, email, ntfy). */
+/** Settings → Notifications: when blueboard pings you outside the board (webhook, Teams, email, ntfy, iOS push). */
 export default function NotificationsPage() {
   const me = useMe();
   const isAdmin = !!me?.roles.includes("admin");
@@ -362,7 +362,7 @@ function SettingsForm({ mode, values, field, set, reset, sinks }: FormProps) {
           </Row>
         </Fieldset>
 
-        <Fieldset legend="Delivery" help="Webhook URLs, Teams settings, the ntfy server and mail credentials are set by the board admin in the deployment's environment variables, never on this page.">
+        <Fieldset legend="Delivery" help="Webhook URLs, Teams settings, the ntfy server, the APNs key and mail credentials are set by the board admin in the deployment's environment variables, never on this page.">
           {SINK_KEYS.map((k) => (
             <SinkRow key={k} {...p} k={k} checked={values.sinks[k]} status={sinks.find((s) => s.sink === k)} />
           ))}

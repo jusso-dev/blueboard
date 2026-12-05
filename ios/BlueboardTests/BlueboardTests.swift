@@ -1,0 +1,812 @@
+import Foundation
+import ImageIO
+import UIKit
+import UserNotifications
+import Testing
+@testable import Blueboard
+
+@Suite struct DecodingTests {
+    @Test func decodesQueueRowsWithFractionalDates() throws {
+        let json = """
+        [{"id":"7f0c5f1e-9d7a-4a49-9a8c-1a2b3c4d5e6f","graph_id":"1001","display_name":"Credential theft on ws-042","severity":"high",
+          "status":"active","web_url":null,"alert_count":3,"verdict":"truePositive","verdict_confidence":0.9,"verdict_by":"enrichment-agent",
+          "open_asks":1,"human_asks":1,"pending_actions":1,"active_claims":["analyst"],"last_activity_at":"2026-11-28T03:04:05.1234567+00:00",
+          "created_at":"2026-11-28T01:00:00Z","mine":false,"needs_human":true}]
+        """
+        let rows = try APIClient.decoder.decode([QueueRow].self, from: Data(json.utf8))
+        #expect(rows.count == 1)
+        #expect(rows[0].graphId == "1001")
+        #expect(rows[0].needsHuman)
+        #expect(rows[0].activeClaims == ["analyst"])
+    }
+
+    @Test func decodesActionAndReadsSnakeCaseParamsAfterKeyConversion() throws {
+        let json = """
+        {"id":"a1","kind":"isolate_device","params":{"machine_id":"abc123","isolation_type":"Full"},"incident_id":null,"incident_graph_id":"1001",
+         "request_message_id":null,"requested_by":"enrichment-agent","justification":"Credential theft confirmed on ws-042 by the agent.",
+         "status":"pending_approval","requires_approval":true,"policy_notes":["destructive"],"decided_by":null,"decided_at":null,
+         "decision_note":null,"result":null,"error":null,"created_at":"2026-11-28T01:00:00.5Z","expires_at":"2026-11-29T01:00:00Z",
+         "approvals_required":2,"approvals":[],"held_at":null,"on_behalf_of":null,"auto_rule":null,"revert_after_minutes":null,
+         "revert_at":null,"revert_state":null,"revert_action_id":null,"revert_of":null,"confirm_prompt":"ws-042"}
+        """
+        let a = try APIClient.decoder.decode(BoardAction.self, from: Data(json.utf8))
+        #expect(a.isOpen)
+        #expect(a.required == 2)
+        #expect(a.confirmPrompt == "ws-042")
+        #expect(a.title == "Isolate device")
+        #expect(ActionParams.target(a) == "abc123")
+        #expect(a.params?["machine_id"]?.string == "abc123")
+    }
+
+    @Test func hugeNumbersInPayloadsDoNotCrash() throws {
+        let json = """
+        {"id":"m2","seq":"7","channel":"triage","author":{"handle":"x","display_name":"X","kind":"agent"},"parent_id":null,
+         "incident_id":null,"incident_graph_id":null,"type":"chat","body":"hi","payload":{"action_id":1e300,"n":12345678901234567890},
+         "mentions":[],"claim_state":"open","claimed_by":null,"created_at":"2026-11-28T01:00:00Z"}
+        """
+        let m = try APIClient.decoder.decode(Message.self, from: Data(json.utf8))
+        #expect(m.actionId == nil)
+        #expect(m.payload?["n"]?.string != nil)
+        #expect(m.payload?["action_id"]?.display != nil)
+    }
+
+    @Test func decodesMessageActionIdFromPayload() throws {
+        let json = """
+        {"id":"m1","seq":"42","channel":"containment","author":{"handle":"board","display_name":"Blueboard","kind":"system"},
+         "parent_id":null,"incident_id":null,"incident_graph_id":null,"type":"action_request","body":"Isolate ws-042",
+         "payload":{"action_id":"7f0c5f1e-9d7a-4a49-9a8c-1a2b3c4d5e6f","status":"pending_approval"},"mentions":[],"claim_state":"open","claimed_by":null,
+         "created_at":"2026-11-28T01:00:00Z","reply_count":0}
+        """
+        let m = try APIClient.decoder.decode(Message.self, from: Data(json.utf8))
+        #expect(m.actionId == "7f0c5f1e-9d7a-4a49-9a8c-1a2b3c4d5e6f")
+        #expect(m.seqNumber == 42)
+        #expect(m.author.isSystem)
+    }
+}
+
+@Suite struct PushLinkTests {
+    @Test func approvalPushOpensTheAction() {
+        let info: [AnyHashable: Any] = ["bb": ["event": "action.pending_approval", "action_id": "a1", "incident_graph_id": "1001"]]
+        #expect(PushLink(userInfo: info)?.route == .action("a1"))
+    }
+
+    @Test func mentionPushOpensTheThreadRoot() {
+        let root = UUID().uuidString
+        let info: [AnyHashable: Any] = ["bb": ["event": "mention", "message_id": UUID().uuidString, "thread_root_id": root, "channel": "triage"]]
+        #expect(PushLink(userInfo: info)?.route == .thread(root))
+    }
+
+    @Test func samplePushWithEmptyIdsFallsBackToChannel() {
+        let info: [AnyHashable: Any] = ["bb": ["event": "question", "message_id": "00000000-0000-0000-0000-000000000000", "channel": "triage", "incident_graph_id": "0", "test": true]]
+        #expect(PushLink(userInfo: info)?.route == .channel("triage"))
+    }
+
+    @Test func nonBoardPushIsIgnored() {
+        #expect(PushLink(userInfo: ["aps": ["alert": "hi"]]) == nil)
+    }
+}
+
+@Suite struct HelperTests {
+    @Test func boardDateTrimsLongFractions() {
+        #expect(BoardDate.parse("2026-11-28T03:04:05.1234567+00:00") != nil)
+        #expect(BoardDate.parse("2026-11-28T03:04:05Z") != nil)
+        #expect(BoardDate.parse("not a date") == nil)
+    }
+
+    @Test func normalisesBoardAddress() throws {
+        #expect(try BoardConfig.normalise("blueboard.contoso.com").absoluteString == "https://blueboard.contoso.com")
+        #expect(try BoardConfig.normalise("https://blueboard.contoso.com/approvals#x").absoluteString == "https://blueboard.contoso.com")
+        #expect(try BoardConfig.normalise("localhost:3417").absoluteString == "http://localhost:3417")
+        #expect(throws: APIError.self) { try BoardConfig.normalise("ftp://x") }
+    }
+
+    @Test func statusWordsSplitsCamelCase() {
+        #expect(statusWords("inProgress") == "In progress")
+        #expect(statusWords("active") == "Active")
+    }
+
+    @Test func jsonKeyHelpers() {
+        #expect(JSONValue.camel("machine_id") == "machineId")
+        #expect(JSONValue.label("machineId") == "Machine id")
+        #expect(JSONValue.label("indicator_type") == "Indicator type")
+    }
+
+    @Test func hhmmRoundTrips() {
+        #expect(HHmm.string(HHmm.date("22:05")) == "22:05")
+    }
+
+    @Test @MainActor func routerHandlesWebAndSchemeLinks() {
+        let r = AppRouter()
+        r.handle(url: URL(string: "https://board.example.com/approvals#a1")!)
+        #expect(r.reviewingAction == "a1")
+        r.handle(url: URL(string: "blueboard://incident/1001")!)
+        #expect(r.tab == .home && r.homePath.count == 1)
+        let root = UUID().uuidString
+        r.handle(url: URL(string: "https://board.example.com/channels/triage#m-\(root)")!)
+        #expect(r.tab == .home && r.homePath.count == 1)
+    }
+
+    @Test func searchSnippetMarkersAreStripped() {
+        #expect(ActivityView.plain("found <<ws-042>> here") == "found ws-042 here")
+    }
+
+    @Test func untrustedLinksShowTheirRealHost() {
+        let a = MarkdownText.attributed("see [https://security.microsoft.com](https://evil.example/x)", untrusted: true)
+        #expect(String(a.characters).contains("(evil.example)"))
+        let b = MarkdownText.attributed("[docs](javascript:alert(1))", untrusted: true)
+        #expect(b.runs.allSatisfy { $0.link == nil })
+    }
+
+    @Test func jumboEmoji() {
+        #expect(MarkdownText.isJumbo("👍"))
+        #expect(MarkdownText.isJumbo("🔥 🎉"))
+        #expect(!MarkdownText.isJumbo("ok 👍"))
+    }
+
+    @Test func severityRank() {
+        #expect(Severity("HIGH").rank > Severity("medium").rank)
+        #expect(Severity("bogus") == .unknown)
+    }
+}
+
+@Suite struct GifTests {
+    @Test func allowlistAcceptsOnlyTrustedHttpsGifHosts() {
+        #expect(Gifs.isAllowedUrl("https://media.giphy.com/media/QMHoU66sBXqqLqYvGO/giphy.gif"))
+        #expect(Gifs.isAllowedUrl("https://media3.giphy.com/media/abc/200w.gif"))
+        #expect(Gifs.isAllowedUrl("https://i.giphy.com/abc.gif"))
+        #expect(Gifs.isAllowedUrl("https://media.tenor.com/abc/tenor.gif"))
+        #expect(Gifs.isAllowedUrl("https://c.tenor.com/abc/tenor.gif"))
+        #expect(Gifs.isAllowedUrl("https://media.giphy.com./media/abc/giphy.gif"))
+
+        #expect(!Gifs.isAllowedUrl(nil))
+        #expect(!Gifs.isAllowedUrl(""))
+        #expect(!Gifs.isAllowedUrl("http://media.giphy.com/media/abc/giphy.gif"))
+        #expect(!Gifs.isAllowedUrl("https://evil.example/pixel.gif"))
+        #expect(!Gifs.isAllowedUrl("https://media.giphy.com.evil.example/a.gif"))
+        #expect(!Gifs.isAllowedUrl("https://user@media.giphy.com/media/abc/giphy.gif"))
+        #expect(!Gifs.isAllowedUrl("https://media.giphy.com:443/media/abc/giphy.gif"))
+        #expect(!Gifs.isAllowedUrl("https://media.giphy.com/media/abc/giphy.gif#frag"))
+        #expect(!Gifs.isAllowedUrl("https://media.giphy.com/media/abc/giphy.gif) "))
+    }
+
+    @Test func parsesSlackStyleGifCommands() {
+        #expect(Gifs.parseCommand("/giphy this is fine") == GifCommand(command: "giphy", query: "this is fine"))
+        #expect(Gifs.parseCommand("  /GIPHY   ") == GifCommand(command: "giphy", query: ""))
+        #expect(Gifs.parseCommand("/gif party") == GifCommand(command: "gif", query: "party"))
+        #expect(Gifs.parseCommand("/gif") == GifCommand(command: "gif", query: ""))
+        #expect(Gifs.parseCommand("/giphybot hello") == nil)
+        #expect(Gifs.parseCommand("hello /giphy party") == nil)
+    }
+
+    @Test func decodesGifAttachmentFromMessagePayload() throws {
+        let json = """
+        {"id":"m-gif","seq":"99","channel":"general","author":{"handle":"analyst","display_name":"Analyst","kind":"human"},
+         "parent_id":null,"incident_id":null,"incident_graph_id":null,"type":"chat","body":"GIF: This is fine",
+         "payload":{"gif":{"url":"https://media.giphy.com/media/QMHoU66sBXqqLqYvGO/giphy.gif",
+                           "preview_url":"https://media.giphy.com/media/QMHoU66sBXqqLqYvGO/200w.gif",
+                           "title":"This is fine","width":480,"height":270,"provider":"giphy"}},
+         "mentions":[],"claim_state":"open","claimed_by":null,"created_at":"2026-11-28T01:00:00Z"}
+        """
+        let m = try APIClient.decoder.decode(Message.self, from: Data(json.utf8))
+        let gif = try #require(m.gif)
+        #expect(gif.url == "https://media.giphy.com/media/QMHoU66sBXqqLqYvGO/giphy.gif")
+        #expect(gif.previewUrl == "https://media.giphy.com/media/QMHoU66sBXqqLqYvGO/200w.gif")
+        #expect(gif.displayTitle == "This is fine")
+        #expect(gif.width == 480)
+        #expect(gif.height == 270)
+        #expect(gif.providerDisplayName == "GIPHY")
+        #expect(Gifs.isAutoBody(m.body, for: gif))
+        #expect(!Gifs.isAutoBody("All contained!", for: gif))
+    }
+
+    @Test func rejectsDisallowedGifInMessagePayload() throws {
+        let json = """
+        {"id":"m-bad","seq":"100","channel":"general","author":{"handle":"x","display_name":"X","kind":"agent"},
+         "parent_id":null,"incident_id":null,"incident_graph_id":null,"type":"chat","body":"hi",
+         "payload":{"gif":{"url":"https://tracker.evil.example/pixel.gif","title":"Sneaky"}},
+         "mentions":[],"claim_state":"open","claimed_by":null,"created_at":"2026-11-28T01:00:00Z"}
+        """
+        let m = try APIClient.decoder.decode(Message.self, from: Data(json.utf8))
+        #expect(m.gif == nil)
+    }
+
+    @Test func decodesGifSearchResponseAndEncodesPostPayload() throws {
+        let responseJson = """
+        {"enabled":true,"provider":"tenor","items":[
+          {"id":"t1","title":"Ship it","url":"https://media.tenor.com/abc/ship.gif",
+           "preview_url":"https://media.tenor.com/abc/tiny.gif","width":320,"height":180,"provider":"tenor","tags":["ship"]}
+        ]}
+        """
+        let res = try APIClient.decoder.decode(GifSearchResponse.self, from: Data(responseJson.utf8))
+        #expect(res.enabled)
+        #expect(res.provider == "tenor")
+        #expect(res.items.count == 1)
+        #expect(res.items[0].previewUrl == "https://media.tenor.com/abc/tiny.gif")
+
+        let input = BoardAPI.PostInput(
+            channel: "general",
+            body: "GIF: Ship it",
+            type: "chat",
+            payload: .init(gif: res.items[0].toPayload)
+        )
+        let encoded = try APIClient.encoder.encode(input)
+        let raw = try #require(String(data: encoded, encoding: .utf8))
+        #expect(raw.contains("\"preview_url\""))
+        #expect(raw.contains("\"provider\":\"tenor\""))
+    }
+
+    @Test func searchesCuratedLibrary() {
+        let fine = Gifs.searchCurated("this is fine", limit: 5)
+        #expect(fine.first?.id == "QMHoU66sBXqqLqYvGO")
+        let fallback = Gifs.searchCurated("zzzznotamatch", limit: 10)
+        #expect(fallback.count == 6)
+    }
+
+    @Test func markdownParsesAllowlistedGifAndBlocksArbitraryImage() {
+        let text = """
+        Before text
+        ![This is fine](https://media.giphy.com/media/QMHoU66sBXqqLqYvGO/giphy.gif)
+        ![Tracker](https://evil.example/pixel.png)
+        ```
+        ![Code](https://media.giphy.com/media/QMHoU66sBXqqLqYvGO/giphy.gif)
+        ```
+        """
+        let blocks = MarkdownText.parseBlocks(text)
+        #expect(blocks.count == 4)
+        #expect(blocks[0] == .text("Before text"))
+        #expect(blocks[1] == .gif(alt: "This is fine", url: "https://media.giphy.com/media/QMHoU66sBXqqLqYvGO/giphy.gif"))
+        #expect(blocks[2] == .text("[Tracker](https://evil.example/pixel.png)"))
+        #expect(blocks[3] == .code("![Code](https://media.giphy.com/media/QMHoU66sBXqqLqYvGO/giphy.gif)"))
+    }
+
+    @Test func decodesAnimatedGifFrames() throws {
+        // Minimal valid 2-frame 1x1 GIF89a with 50ms and 0ms (clamped to 100ms) delays.
+        let bytes: [UInt8] = [
+            0x47, 0x49, 0x46, 0x38, 0x39, 0x61, // GIF89a
+            0x01, 0x00, 0x01, 0x00,             // 1x1
+            0x80, 0x00, 0x00,                   // GCT flag, 2 colors
+            0xFF, 0x00, 0x00, 0x00, 0x00, 0xFF, // Red, Blue
+            0x21, 0xFF, 0x0B,                   // NETSCAPE2.0 loop extension
+            0x4E, 0x45, 0x54, 0x53, 0x43, 0x41, 0x50, 0x45, 0x32, 0x2E, 0x30,
+            0x03, 0x01, 0x00, 0x00, 0x00,
+            // Frame 1: delay = 5 (50ms)
+            0x21, 0xF9, 0x04, 0x00, 0x05, 0x00, 0x00, 0x00,
+            0x2C, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+            0x02, 0x02, 0x44, 0x01, 0x00,
+            // Frame 2: delay = 0 (clamped to 100ms)
+            0x21, 0xF9, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x2C, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+            0x02, 0x02, 0x4C, 0x01, 0x00,
+            0x3B,                               // Trailer
+        ]
+        let decoded = try #require(AnimatedGifData.decode(from: Data(bytes), maxPixelSize: 320))
+        #expect(decoded.frames.count == 2)
+        #expect(decoded.pixelSize == CGSize(width: 1, height: 1))
+        #expect(abs(decoded.frames[0].duration - 0.05) < 0.005)
+        #expect(abs(decoded.frames[1].duration - 0.1) < 0.005)
+    }
+}
+
+@Suite struct IOCTests {
+    @Test func refangsAndDetectsSingleIndicatorKinds() {
+        #expect(IOCParser.detectKind("203.0.113.50") == .ip)
+        #expect(IOCParser.detectKind("203[.]0[.]113[.]50") == .ip)
+        #expect(IOCParser.detectKind("2001:db8::1") == .ip)
+        #expect(IOCParser.detectKind("hxxps://evil[.]example/drop.exe") == .url)
+        #expect(IOCParser.refang("hxxps://evil[.]example/drop.exe") == "https://evil.example/drop.exe")
+        #expect(IOCParser.detectKind("bad[.]example") == .domain)
+        #expect(IOCParser.detectKind("phish[@]evil[.]example") == .email)
+        #expect(IOCParser.detectKind("cve-2026-12345") == .cve)
+        #expect(IOCParser.detectKind(String(repeating: "a", count: 64)) == .sha256)
+        #expect(IOCParser.detectKind(String(repeating: "b", count: 40)) == .sha1)
+        #expect(IOCParser.detectKind(String(repeating: "c", count: 32)) == .md5)
+    }
+
+    @Test func parsesAndDeduplicatesMultiIOCBatch() {
+        let paste = """
+        203[.]0[.]113[.]50, hxxps://bad[.]example/a
+        cve-2026-9999
+        203.0.113.50
+        \(String(repeating: "f", count: 64))
+        """
+        let batch = IOCParser.parseBatch(paste, defaultVerdict: .malicious)
+        #expect(batch.count == 4)
+        #expect(batch[0].kind == "ip" && batch[0].value == "203.0.113.50" && batch[0].verdict == "malicious")
+        #expect(batch[1].kind == "url" && batch[1].value == "https://bad.example/a")
+        #expect(batch[2].kind == "cve" && batch[2].value == "CVE-2026-9999")
+        #expect(batch[3].kind == "sha256")
+    }
+
+    @Test func decodesIOCAndVerdictPayloadsFromMessages() throws {
+        let iocJson = """
+        {"id":"m-ioc","seq":"101","channel":"triage","author":{"handle":"analyst","display_name":"Analyst","kind":"human"},
+         "parent_id":null,"incident_id":"inc-1","incident_graph_id":"1001","type":"ioc","body":"Indicator: ip 203.0.113.50 (malicious)",
+         "payload":{"indicators":[{"kind":"ip","value":"203.0.113.50","verdict":"malicious"}]},
+         "mentions":[],"claim_state":"open","claimed_by":null,"created_at":"2026-11-28T01:00:00Z"}
+        """
+        let iocMsg = try APIClient.decoder.decode(Message.self, from: Data(iocJson.utf8))
+        #expect(iocMsg.indicators.count == 1)
+        #expect(iocMsg.indicators[0].value == "203.0.113.50")
+        #expect(IOCParser.actionTarget(for: "ip", value: "203.0.113.50")?.type == "indicator")
+        #expect(IOCParser.actionTarget(for: "cve", value: "CVE-2026-1234") == nil)
+
+        let verdictJson = """
+        {"id":"m-v","seq":"102","channel":"incidents","author":{"handle":"bot","display_name":"Bot","kind":"agent"},
+         "parent_id":null,"incident_id":"inc-1","incident_graph_id":"1001","type":"verdict","body":"True positive",
+         "payload":{"classification":"truePositive","confidence":0.92,"determination":"malware"},
+         "mentions":[],"claim_state":"open","claimed_by":null,"created_at":"2026-11-28T01:00:00Z"}
+        """
+        let vMsg = try APIClient.decoder.decode(Message.self, from: Data(verdictJson.utf8))
+        let info = try #require(vMsg.verdictInfo)
+        #expect(info.classification == "truePositive")
+        #expect(abs(info.confidence - 0.92) < 0.001)
+        #expect(info.determination == "malware")
+    }
+
+    @Test func encodesIOCPostPayloadAndConvertsSchemaKeys() throws {
+        let ind = IOCIndicator(kind: "ip", value: "203.0.113.50", verdict: "malicious")
+        let input = BoardAPI.PostInput(channel: "triage", body: IOCParser.defaultBody(for: [ind]), type: "ioc", payload: .init(indicators: [ind]))
+        let data = try APIClient.encoder.encode(input)
+        let raw = try #require(String(data: data, encoding: .utf8))
+        #expect(raw.contains("\"indicators\""))
+        #expect(raw.contains("\"203.0.113.50\""))
+        #expect(ActionParamSchema.snakeKey("indicatorType") == "indicator_type")
+        #expect(ActionParamSchema.snakeKey("machine_id") == "machine_id")
+    }
+}
+
+@Suite struct EmojiAndIntelTests {
+    @Test func replacesShortcodesOnlyInProse() {
+        #expect(EmojiCatalog.replaceShortcodes("Ship it :rocket: :fire:") == "Ship it 🚀 🔥")
+        #expect(EmojiCatalog.replaceShortcodes("Keep `:fire:` in code") == "Keep `:fire:` in code")
+        #expect(EmojiCatalog.replaceShortcodes("Time 12:30:45 stays") == "Time 12:30:45 stays")
+        #expect(EmojiCatalog.replaceShortcodes("https://example.com/:fire:/x") == "https://example.com/:fire:/x")
+        #expect(EmojiCatalog.trailingShortcodeQuery(in: "looks :thu") == "thu")
+        #expect(EmojiCatalog.trailingShortcodeQuery(in: "12:30") == nil)
+        #expect(EmojiCatalog.search("rocket").first?.char == "🚀")
+    }
+
+    @Test func linksCveIdsInMarkdown() {
+        let a = MarkdownText.attributed("Investigating CVE-2026-1234 and `CVE-2026-9999`", me: "analyst")
+        let links = a.runs.compactMap(\.link)
+        #expect(links.contains(URL(string: "blueboard://intel/CVE-2026-1234")!))
+        #expect(!links.contains(URL(string: "blueboard://intel/CVE-2026-9999")!))
+    }
+
+    @Test @MainActor func routerOpensIntelLookupFromDeepLink() {
+        let r = AppRouter()
+        r.handle(url: URL(string: "blueboard://intel/CVE-2026-1234")!)
+        #expect(r.inspectingIntelKey == "CVE-2026-1234")
+    }
+
+    @Test func decodesIntelLookupPayload() throws {
+        let json = """
+        {"key":"CVE-2026-1234","kind":"cve","cards":[
+          {"source":"kev","name":"CISA KEV","status":"found","attribution":"CISA","url":"https://www.cisa.gov/kev",
+           "retrieved_at":"2026-11-28T01:00:00Z","title":"Known exploited","severity":"critical","data":{"due_date":"2026-12-01"},"reason":null}
+        ],"agree":["Listed in KEV"],"differ":[],"incidents":[],"messages":[],"checked_at":"2026-11-28T02:00:00Z"}
+        """
+        let lookup = try APIClient.decoder.decode(IntelLookup.self, from: Data(json.utf8))
+        #expect(lookup.key == "CVE-2026-1234")
+        #expect(lookup.cards.count == 1)
+        #expect(lookup.cards[0].status == "found")
+        #expect(lookup.agree == ["Listed in KEV"])
+    }
+
+    @Test func decodesPlaybooksSchedulesAndWatchlists() throws {
+        let pbJson = """
+        {"playbooks":[{"id":"scheduled-threat-brief","title":"Scheduled Threat Brief","file":"scheduled-threat-brief.md","scope":"scheduled",
+          "priority":50,"content_hash":"abc123def456","full_hash":"abc123def456","notes":"Daily brief","stages":["triage"],
+          "steps":[{"index":1,"id":"s1","stage":"triage","title":"Check KEV","detail":"Check KEV","after":[],"suggested_action":null,"suggested_action_mode":null}],
+          "trigger_count":0,"schedule_count":1,"schedules":[{"id":"s1","name":"Morning brief","cron_expr":"0 22 * * 0-4","cron_description":"Sun–Thu at 22:00 UTC","enabled":true,"next_run_at":"2026-11-30T22:00:00Z","channel":"intel"}],
+          "total_runs":2,"active_runs":0,"avg_cost_usd":null}],"problems":[],"can_edit_triggers":true,"can_schedule":true}
+        """
+        let cat = try APIClient.decoder.decode(PlaybookCatalogResponse.self, from: Data(pbJson.utf8))
+        #expect(cat.canSchedule == true)
+        #expect(cat.playbooks.count == 1)
+        #expect(cat.playbooks[0].title == "Scheduled Threat Brief")
+        #expect(cat.playbooks[0].steps[0].stage == "triage")
+
+        let schedJson = """
+        {"can_edit":true,"can_approve":true,"schedules":[{"id":"s1","name":"Morning brief","description":null,"kind":"agent_prompt",
+          "cron_expr":"0 22 * * 0-4","cron_description":"Sun–Thu UTC at 22:00","timezone":"Australia/Sydney","channel":"intel",
+          "config":{"prompt":"Check news","mentions":["enrichment-agent"]},"enabled":true,"next_run_at":"2026-11-30T22:00:00Z",
+          "last_run_at":null,"last_status":null,"last_error":null,"last_message_id":null,"created_by":"justin",
+          "created_at":"2026-11-29T01:00:00Z","updated_at":"2026-11-29T01:00:00Z"}],
+          "followups":[],"reverts":[{"action_id":"a1","kind":"isolate_device","target_summary":"ws-01","incident_graph_id":"1001",
+          "incident_id":null,"requested_by":"enrichment-agent","revert_at":"2026-11-30T03:00:00Z","reverse_kind":"unisolate_device"}],
+          "system_jobs":[{"id":"run-schedules","name":"Schedules runner","cadence":"Every 1 min",
+          "description":"Runs due schedules","enabled":true,"flag":null,"last_run_at":null,"last_status":"ok","last_duration_ms":12,"last_summary":null,"last_error":null}]}
+        """
+        let ov = try APIClient.decoder.decode(SchedulesOverview.self, from: Data(schedJson.utf8))
+        #expect(ov.schedules.count == 1)
+        #expect(ov.schedules[0].configSummary == "Check news")
+        #expect(ov.reverts.count == 1)
+        #expect(ov.systemJobs.count == 1)
+
+        let wlJson = """
+        {"configured":true,"method":"sentinel_arm","note":null,
+         "watchlists":[{"sentinel_alias":"VIPUsers","display_name":"VIP Users","description":"Executives","search_key":"UserPrincipalName",
+         "provider":"Microsoft","source_type":"Local file","method":"sentinel_arm","already_imported":false,"local_alias":null}]}
+        """
+        let disc = try APIClient.decoder.decode(WatchlistDiscoveryResponse.self, from: Data(wlJson.utf8))
+        #expect(disc.configured)
+        #expect(disc.watchlists.count == 1)
+        #expect(disc.watchlists[0].sentinelAlias == "VIPUsers")
+    }
+
+    @Test @MainActor func routerOpensOperationsDeepLinks() {
+        let r = AppRouter()
+        r.handle(url: URL(string: "blueboard://playbooks")!)
+        #expect(r.tab == .home && r.homePath.count == 1)
+        r.handle(url: URL(string: "blueboard://schedules")!)
+        #expect(r.tab == .home && r.homePath.count == 1)
+        r.handle(url: URL(string: "blueboard://watchlists")!)
+        #expect(r.tab == .home && r.homePath.count == 1)
+    }
+}
+
+
+/// Points SignedInFlag at a private suite for the duration of a test, so tests never touch the real App Group flag
+/// or each other's.
+@MainActor @discardableResult
+func withIsolatedSignedInFlag<T>(_ body: @MainActor () async throws -> T) async rethrows -> T {
+    let previous = SignedInFlag.store
+    let suite = "bb-test-flag-\(UUID().uuidString)"
+    SignedInFlag.store = UserDefaults(suiteName: suite)!
+    defer {
+        SignedInFlag.store.removePersistentDomain(forName: suite)
+        SignedInFlag.store = previous
+    }
+    return try await body()
+}
+
+/// Every test that changes SignedInFlag runs in here, one at a time (`.serialized` covers nested suites).
+@Suite struct FeedCursorTests {
+    @Test func aMessageIPostedDoesNotMoveThePollCursor() {
+        var c = FeedCursor()
+        c.received([98, 100], initial: true)
+        #expect(c.afterSeq == "100")
+        // I post seq 105; another author's root 103 landed just before. The cursor stays at 100, so 103 is fetched.
+        #expect(c.afterSeq == "100")
+        c.received([103, 105], initial: false)
+        #expect(c.afterSeq == "105")
+        // An empty page leaves it where it was.
+        c.received([], initial: false)
+        #expect(c.afterSeq == "105")
+    }
+
+    @Test func anEmptyFirstPageStillPagesForwardFromTheStart() {
+        var c = FeedCursor()
+        c.received([], initial: true)
+        // after_seq=0 makes the server page oldest-first, so a burst bigger than one page isn't skipped.
+        #expect(c.afterSeq == "0")
+        c.received(Array(1...100), initial: false)
+        #expect(c.afterSeq == "100")
+        c.received(Array(101...150), initial: false)
+        #expect(c.afterSeq == "150")
+    }
+
+    @Test func theNewDividerIsPlacedAfterTheFirstSuccessfulLoad() {
+        // A failed first load moves nothing; when a later poll succeeds, the divider lands on the first unread
+        // message from someone else, because the marker is still where it was.
+        #expect(FeedCursor.readThrough(loaded: [], channelLast: 105, loadSucceeded: false) == nil)
+        let loaded: [(seq: Int64, author: String)] = [(99, "ben"), (100, "ana"), (101, "ana"), (102, "ben"), (105, "ben")]
+        #expect(FeedCursor.newLine(loaded, lastRead: 100, me: "ana") == 102)
+        // Nothing new from anyone else: no divider.
+        #expect(FeedCursor.newLine(loaded, lastRead: 105, me: "ana") == nil)
+    }
+
+    @Test func aFailedLoadLeavesTheReadMarker() {
+        #expect(FeedCursor.readThrough(loaded: [100], channelLast: 105, loadSucceeded: false) == nil)
+        #expect(FeedCursor.readThrough(loaded: [100], channelLast: 105, loadSucceeded: true) == 105)
+        #expect(FeedCursor.readThrough(loaded: [100], channelLast: nil, loadSucceeded: true) == 100)
+        #expect(FeedCursor.readThrough(loaded: [], channelLast: nil, loadSucceeded: true) == nil)
+    }
+
+    @Test func aGiphyPreviewSentWithoutACaptionKeepsTheDraft() {
+        // /giphy preview Send passes no caption: the draft typed meanwhile wasn't sent, so nothing is cleared.
+        #expect(ComposerAfterSend.sentByGif(caption: nil, text: "half a thought") == nil)
+        // Sent as the caption from the composer: that text was sent and is cleared.
+        #expect(ComposerAfterSend.sentByGif(caption: "nice catch", text: "nice catch") == "nice catch")
+        // A caption that isn't the composer text doesn't clear what's in the composer.
+        #expect(ComposerAfterSend.sentByGif(caption: "other", text: "mine") == nil)
+    }
+
+    @Test func textTypedWhileSendingSurvivesTheSend() {
+        #expect(ComposerAfterSend.field(now: "first", sent: "first") == "")
+        #expect(ComposerAfterSend.field(now: "first second", sent: "first") == "first second")
+        #expect(ComposerAfterSend.field(now: "", sent: "first") == "")
+    }
+}
+
+@Suite struct GifLimitTests {
+    @Test func decodedFramesFitTheBudgetAtLightboxSize() {
+        // A large square GIF at the lightbox's 960 px: about 3.5 MiB a frame, so far fewer than 240 frames fit.
+        let bytes = AnimatedGifData.decodedFrameBytes(width: 2000, height: 2000, maxPixelSize: 960)
+        #expect(bytes == 960 * 960 * 4)
+        let frames = AnimatedGifData.frameLimit(frameBytes: bytes)
+        #expect(frames * bytes <= AnimatedGifData.decodedByteBudget)
+        #expect(frames < AnimatedGifData.maxFrames)
+        // Small GIFs keep every frame up to the cap.
+        #expect(AnimatedGifData.frameLimit(frameBytes: AnimatedGifData.decodedFrameBytes(width: 200, height: 150, maxPixelSize: 480)) == AnimatedGifData.maxFrames)
+        // Even an enormous frame keeps one frame rather than none.
+        #expect(AnimatedGifData.frameLimit(frameBytes: Int.max / 8) == 1)
+    }
+
+    /// A byte stream of a given length, with no declared size.
+    struct Bytes: AsyncSequence {
+        typealias Element = UInt8
+        let count: Int
+        struct AsyncIterator: AsyncIteratorProtocol {
+            var left: Int
+            mutating func next() async -> UInt8? { guard left > 0 else { return nil }; left -= 1; return 0x47 }
+        }
+        func makeAsyncIterator() -> AsyncIterator { AsyncIterator(left: count) }
+    }
+
+    @Test func anUndeclaredStreamStopsAtTheLimitToTheByte() async throws {
+        let limit = 200_000 // more than one 64 KB chunk
+        let atLimit = try await GifMediaCache.readCapped(Bytes(count: limit), limit: limit)
+        #expect(atLimit.count == limit)
+        await #expect(throws: GifMediaCache.GifLoadError.self) {
+            _ = try await GifMediaCache.readCapped(Bytes(count: limit + 1), limit: limit)
+        }
+    }
+
+    @Test func theFirstFrameAloneCanNotPassTheBudget() {
+        #expect(AnimatedGifData.fitsBudget(spent: 0, next: AnimatedGifData.decodedByteBudget))
+        #expect(!AnimatedGifData.fitsBudget(spent: 0, next: AnimatedGifData.decodedByteBudget + 1))
+        #expect(!AnimatedGifData.fitsBudget(spent: AnimatedGifData.decodedByteBudget - 10, next: 11))
+    }
+
+    @Test func decodingNeverExceedsTheRequestedSize() throws {
+        // A real 1200 x 800 GIF, decoded for a 240 px thumbnail: every frame must come back at most 240 on its long side.
+        let data = try #require(Self.gif(width: 1200, height: 800, frames: 3))
+        let decoded = try #require(AnimatedGifData.decode(from: data, maxPixelSize: 240))
+        #expect(!decoded.frames.isEmpty)
+        for f in decoded.frames {
+            #expect(max(f.image.size.width * f.image.scale, f.image.size.height * f.image.scale) <= 240)
+        }
+        #expect(decoded.byteCost <= AnimatedGifData.decodedByteBudget)
+    }
+
+    /// Encodes a solid-colour animated GIF in memory with ImageIO.
+    static func gif(width: Int, height: Int, frames: Int) -> Data? {
+        let out = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(out, "com.compuserve.gif" as CFString, frames, nil) else { return nil }
+        let space = CGColorSpaceCreateDeviceRGB()
+        for i in 0..<frames {
+            guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            ctx.setFillColor(CGColor(red: CGFloat(i) / CGFloat(max(frames, 1)), green: 0.4, blue: 0.6, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            guard let img = ctx.makeImage() else { return nil }
+            CGImageDestinationAddImage(dest, img, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.1]] as CFDictionary)
+        }
+        return CGImageDestinationFinalize(dest) ? out as Data : nil
+    }
+
+    @Test func anOversizedDeclaredLengthIsRefusedBeforeReading() {
+        #expect(GifMediaCache.declaredTooLarge(Int64(GifMediaCache.maxDownloadBytes) + 1))
+        #expect(!GifMediaCache.declaredTooLarge(Int64(GifMediaCache.maxDownloadBytes)))
+        #expect(!GifMediaCache.declaredTooLarge(-1)) // unknown length: read and count instead
+    }
+}
+
+@Suite(.serialized) @MainActor struct PrivacyCoverTests {
+    @Test func theCoverSitsAboveEveryPresentationAndComesOff() {
+        #expect(PrivacyCoverWindow.level > UIWindow.Level.normal)
+        #expect(PrivacyCoverWindow.level > UIWindow.Level.alert)
+        let cover = PrivacyCoverWindow.shared
+        cover.set(true)
+        // The test host runs with a connected scene; the cover window shows over it and goes again.
+        if UIApplication.shared.connectedScenes.contains(where: { $0 is UIWindowScene }) {
+            #expect(cover.isShowing)
+            let covering = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                .flatMap(\.windows).filter { $0.windowLevel == PrivacyCoverWindow.level && !$0.isHidden }
+            #expect(covering.count == 1)
+        }
+        cover.set(false)
+        #expect(!cover.isShowing)
+    }
+}
+
+@Suite(.serialized) struct SignedInFlagTests {
+    @Suite(.serialized) struct SignedOutPushTests {
+        @Test func signedOutRedactionHidesBoardContent() {
+            let c = UNMutableNotificationContent()
+            c.title = "Credential theft on ws-042"
+            c.subtitle = "Needs your approval · INC 1001"
+            c.body = "Action: Isolate device (MDE)\nTarget: ws-042"
+            c.categoryIdentifier = "BB_ACTION"
+            c.userInfo = ["bb": ["incident_graph_id": "1001", "action_id": "a1"]]
+            SignedOutRedaction.apply(to: c)
+            let shown = [c.title, c.subtitle, c.body].joined(separator: " ")
+            #expect(!shown.contains("ws-042"))
+            #expect(!shown.contains("1001"))
+            #expect(c.userInfo.isEmpty)
+            #expect(c.categoryIdentifier == "BB_ACTION")
+        }
+
+        @Test @MainActor func aReinstallForgetsTheOldSignIn() throws {
+            // The App Group container goes with the app; the Keychain doesn't. Stand-ins for both.
+            let defaults = try #require(UserDefaults(suiteName: "bb-test-\(UUID().uuidString)"))
+            var cleared: [String] = []
+            SessionStore.forgetPreviousInstall(defaults: defaults) { cleared.append($0) }
+            #expect(Set(cleared) == Set(SessionStore.sessionKeys))
+            #expect(cleared.contains("entra.tokens"))
+            #expect(cleared.contains(PushRegistrar.tokenKey))
+            // Later launches of the same install keep their sign-in.
+            cleared = []
+            SessionStore.forgetPreviousInstall(defaults: defaults) { cleared.append($0) }
+            #expect(cleared.isEmpty)
+        }
+
+        @Test @MainActor func aPushShowsOnlyForThePrincipalItWasBuiltFor() async { await withIsolatedSignedInFlag {
+            let ana = "11111111-2222-3333-4444-555555555555"
+            let anaOnAnotherBoard = "99999999-8888-7777-6666-555555555555"
+            SignedInFlag.clear()
+            #expect(!SignedInFlag.mayShow(recipientId: ana))
+            SignedInFlag.set(handle: "ana", principalId: ana)
+            #expect(SignedInFlag.mayShow(recipientId: ana))
+            #expect(SignedInFlag.mayShow(recipientId: ana.uppercased()))
+            // Same handle, another board: a different principal.
+            #expect(!SignedInFlag.mayShow(recipientId: anaOnAnotherBoard))
+            // A push that doesn't say who it's for can't be checked: hidden.
+            #expect(!SignedInFlag.mayShow(recipientId: nil))
+            #expect(!SignedInFlag.mayShow(recipientId: ""))
+            // Signed in but without a known id (should not happen): nothing shows rather than everything.
+            SignedInFlag.set(handle: "ana", principalId: nil)
+            #expect(!SignedInFlag.mayShow(recipientId: ana))
+        } }
+    }
+
+    @Suite @MainActor struct SessionGenerationTests {
+        /// A stand-in for SessionStore's rule: a store publishes only while its session generation is the current one.
+        final class Sessions {
+            var generation = 0
+            var signedIn = false
+            func signIn() { generation += 1; signedIn = true }
+            func beginSignOut() { generation += 1; signedIn = false }
+            func isCurrent(_ g: Int) -> Bool { g == generation && signedIn }
+        }
+
+        @Test func aRefreshStillInFlightDuringSignOutDoesNotPublish() {
+            let s = Sessions()
+            s.signIn()
+            let store = s.generation
+            #expect(BoardStore.mayPublish(storeGeneration: store, isCurrent: s.isCurrent))
+            // Sign-out starts (the device unregister is still awaiting) and then the old refresh finishes.
+            s.beginSignOut()
+            #expect(!BoardStore.mayPublish(storeGeneration: store, isCurrent: s.isCurrent))
+        }
+
+        @Test func anOldRefreshCantPublishIntoANewSessionWithTheSameHandle() {
+            let s = Sessions()
+            s.signIn()
+            let oldBoard = s.generation
+            s.beginSignOut()
+            s.signIn() // the same handle, on another board
+            #expect(!BoardStore.mayPublish(storeGeneration: oldBoard, isCurrent: s.isCurrent))
+            #expect(BoardStore.mayPublish(storeGeneration: s.generation, isCurrent: s.isCurrent))
+        }
+
+        @Test func signingOutEndsTheSessionBeforeItsFirstAwait() async { await withIsolatedSignedInFlag {
+            let session = SessionStore()
+            let before = session.generation
+            // Start sign-out but don't let it run past its first suspension point.
+            let task = Task { await session.signOut(anchor: nil) }
+            #expect(session.generation == before || session.generation == before + 1)
+            await task.value
+            #expect(session.generation > before)
+            #expect(!session.isCurrent(before))
+            #expect(!SignedInFlag.isSignedIn)
+        } }
+    }
+
+    /// A real BoardStore.refresh() whose board answers only when the test says so, across sign-out and a new sign-in.
+    @Suite(.serialized) @MainActor struct DelayedRefreshTests {
+        /// Serves the board's JSON, holding every response until `release()`.
+        final class SlowBoard: URLProtocol, @unchecked Sendable {
+            nonisolated(unsafe) static var gate: CheckedContinuation<Void, Never>?
+            nonisolated(unsafe) static var released = false
+            nonisolated(unsafe) static var waiting: [SlowBoard] = []
+            static let lock = NSLock()
+
+            static func reset() { lock.withLock { released = false; waiting = [] } }
+            static func release() {
+                let held: [SlowBoard] = lock.withLock { released = true; let w = waiting; waiting = []; return w }
+                held.forEach { $0.answer() }
+            }
+
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+            override func startLoading() {
+                let now: Bool = Self.lock.withLock { if Self.released { return true }; Self.waiting.append(self); return false }
+                if now { answer() }
+            }
+            override func stopLoading() {}
+
+            func answer() {
+                let path = request.url?.path ?? ""
+                let body: String = switch true {
+                case path.hasSuffix("/incidents"): """
+                    [{"id":"i1","graph_id":"1001","display_name":"Credential theft on ws-042","severity":"high","status":"active",
+                      "web_url":null,"alert_count":1,"verdict":null,"verdict_confidence":null,"verdict_by":null,"open_asks":0,
+                      "human_asks":1,"pending_actions":0,"active_claims":[],"last_activity_at":"2026-12-05T01:00:00Z",
+                      "created_at":"2026-12-05T00:00:00Z","mine":false,"needs_human":true}]
+                    """
+                case path.hasSuffix("/status"): #"{"broker":"live","policy":"file","held":0}"#
+                case path.hasSuffix("/channels"), path.hasSuffix("/actions"), path.hasSuffix("/participants"): "[]"
+                case path.hasSuffix("/search"): #"{"hits":[],"total":0}"#
+                default: #"{"messages":[],"cursor":null}"#
+                }
+                let res = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+                client?.urlProtocol(self, didReceive: res, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: Data(body.utf8))
+                client?.urlProtocolDidFinishLoading(self)
+            }
+        }
+
+        struct NoAuth: CredentialProvider {
+            func authorization(refresh: Bool) async throws -> [String: String] { [:] }
+        }
+
+        /// A session whose generation the test moves, as SessionStore does on sign-in and sign-out.
+        final class TestSession { var generation = 1; var signedIn = true }
+
+        func store(_ session: TestSession) -> BoardStore {
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.protocolClasses = [SlowBoard.self]
+            var client = APIClient(baseURL: URL(string: "https://board.test/api")!, credentials: NoAuth())
+            client.session = URLSession(configuration: cfg)
+            let me = Me(id: "11111111-2222-3333-4444-555555555555", handle: "ana", displayName: "Ana", kind: "human", roles: ["poster"])
+            return BoardStore(api: BoardAPI(client: client), me: me, generation: session.generation,
+                              isCurrent: { $0 == session.generation && session.signedIn })
+        }
+
+        func isolatedSnapshot<T>(_ body: () async throws -> T) async rethrows -> T {
+            let previous = BoardSnapshot.store
+            let suite = "bb-test-snapshot-\(UUID().uuidString)"
+            BoardSnapshot.store = UserDefaults(suiteName: suite)!
+            defer { BoardSnapshot.store.removePersistentDomain(forName: suite); BoardSnapshot.store = previous }
+            return try await body()
+        }
+
+        @Test func aRefreshThatAnswersAfterSignOutWritesNoSnapshot() async {
+            await isolatedSnapshot {
+                SlowBoard.reset()
+                let session = TestSession()
+                let s = store(session)
+                let refresh = Task { await s.refresh() }
+                // Sign-out starts while the refresh waits on the board.
+                session.generation += 1
+                session.signedIn = false
+                SlowBoard.release()
+                await refresh.value
+                #expect(s.loadedOnce, "refresh error: \(s.error ?? "none")") // the refresh did complete
+                #expect(BoardSnapshot.load() == nil)
+            }
+        }
+
+        @Test func anOldRefreshCantWriteIntoANewSessionForTheSameHandle() async {
+            await isolatedSnapshot {
+                SlowBoard.reset()
+                let session = TestSession()
+                let old = store(session)
+                let refresh = Task { await old.refresh() }
+                // Signed out, then signed in again as the same handle (another board): a new generation.
+                session.generation += 2
+                SlowBoard.release()
+                await refresh.value
+                #expect(old.loadedOnce)
+                #expect(BoardSnapshot.load() == nil)
+                // The new session's own refresh does publish.
+                let current = store(session)
+                await current.refresh()
+                #expect(BoardSnapshot.load()?.top.first?.title == "Credential theft on ws-042")
+            }
+        }
+    }
+}

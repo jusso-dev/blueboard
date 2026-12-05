@@ -74,6 +74,18 @@ param notifyMailFrom string = ''
 param notifyMailTo string = ''
 param notifyRemindMinutes int = 15
 
+// iOS push through Apple (docs/OPERATIONS.md § iOS push). Off unless all four are set. The .p8 key is a secret: a secure
+// parameter, and a Key Vault reference in production.
+@description('Apple Developer Team ID (10 characters). Empty: no iOS push.')
+param apnsTeamId string = ''
+@description('The APNs auth key\'s Key ID (10 characters).')
+param apnsKeyId string = ''
+@description('The iOS app\'s bundle identifier, sent as apns-topic.')
+param apnsBundleId string = ''
+@secure()
+@description('The APNs .p8 auth key contents (PEM). Never logged or returned.')
+param apnsAuthKey string = ''
+
 // Agent webhooks (docs/AGENTS.md): off unless both are set. The signing key is a Key Vault reference in production.
 @description('Exact host names agents may subscribe webhooks on, comma separated. Empty: webhooks off.')
 param webhookAllowedHosts string = ''
@@ -486,6 +498,10 @@ var notifySettings = union(notifySecretSettings, {
   BOARD_WEB_URL: empty(webBaseUrl) ? 'https://${publicWebHost}' : webBaseUrl
   WEBHOOK_ALLOWED_HOSTS: webhookAllowedHosts
   WEBHOOK_SIGNING_KEY: isProd && !empty(webhookSigningKey) ? '@Microsoft.KeyVault(VaultName=${vaultName};SecretName=webhook-signing-key)' : webhookSigningKey
+  APNS_TEAM_ID: apnsTeamId
+  APNS_KEY_ID: apnsKeyId
+  APNS_BUNDLE_ID: apnsBundleId
+  APNS_AUTH_KEY: isProd && !empty(apnsAuthKey) ? '@Microsoft.KeyVault(VaultName=${vaultName};SecretName=apns-auth-key)' : apnsAuthKey
 })
 // Requests run as id-db (a member of blueboard_app); migrations run as id-api, the Entra admin, which creates the
 // id-db role from its object id on first start (db/migrations/009, Data/Migrator.cs).
@@ -671,6 +687,12 @@ resource kvWebhookHmac 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if (isPr
   parent: kv
   name: 'notify-webhook-secret'
   properties: { value: notifyWebhookSecret }
+}
+
+resource kvApnsAuthKey 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if (isProd && !empty(apnsAuthKey)) {
+  parent: kv
+  name: 'apns-auth-key'
+  properties: { value: apnsAuthKey }
 }
 
 resource kvNvdSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if (isProd && !empty(nvdApiKey)) {
