@@ -16,10 +16,28 @@ final class PushRegistrar {
     /// cold start, before APNs calls back. Not a source of truth for anything else.
     static let tokenKey = "push.token"
     private var currentToken: String? {
-        get { Keychain.get(Self.tokenKey).flatMap { String(data: $0, encoding: .utf8) } }
-        set { Keychain.set(newValue.map { Data($0.utf8) }, for: Self.tokenKey) }
+        get { readToken() }
+        set { writeToken(newValue) }
     }
     private var api: BoardAPI?
+    private var sessionGeneration = 0
+    private var uploadTask: Task<Void, Never>?
+    private let readToken: () -> String?
+    private let writeToken: (String?) -> Void
+    private let registerRemote: () -> Void
+    private let unregisterRemote: () -> Void
+
+    init(
+        readToken: @escaping () -> String? = { Keychain.get(PushRegistrar.tokenKey).flatMap { String(data: $0, encoding: .utf8) } },
+        writeToken: @escaping (String?) -> Void = { Keychain.set($0.map { Data($0.utf8) }, for: PushRegistrar.tokenKey) },
+        registerRemote: @escaping () -> Void = { UIApplication.shared.registerForRemoteNotifications() },
+        unregisterRemote: @escaping () -> Void = { UIApplication.shared.unregisterForRemoteNotifications() }
+    ) {
+        self.readToken = readToken
+        self.writeToken = writeToken
+        self.registerRemote = registerRemote
+        self.unregisterRemote = unregisterRemote
+    }
 
     func refreshAuthorization() async {
         authorization = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
@@ -27,25 +45,36 @@ final class PushRegistrar {
 
     /// Called once signed in: remember the API and ask APNs for a token (no prompt).
     func activate(api: BoardAPI, me: Me) async {
+        sessionGeneration += 1
+        uploadTask?.cancel()
+        uploadTask = nil
         self.api = api
+        registered = false
+        lastError = nil
         SignedInFlag.set(handle: me.handle, principalId: me.id)
         await refreshAuthorization()
-        UIApplication.shared.registerForRemoteNotifications()
+        registerRemote()
     }
 
-    /// Asks for alert permission (the system prompt appears once). Time-sensitive comes with the entitlement.
-    @discardableResult
     /// Called when the app becomes active while signed in: asks APNs for the token again, so the board sees the device
     /// even if iOS kept this process suspended for weeks (the board drops devices not seen for 30 days).
     func refreshRegistration() {
         guard api != nil else { return }
-        UIApplication.shared.registerForRemoteNotifications()
+        registerRemote()
     }
 
+    /// Retries uploading a known APNs device token when connectivity returns while the app stayed in the foreground.
+    func retryUploadIfNeeded(api: BoardAPI? = nil) {
+        guard !registered, uploadTask == nil, let token = currentToken, let activeApi = api ?? self.api else { return }
+        let gen = sessionGeneration
+        uploadTask = Task { await upload(token, api: activeApi, generation: gen) }
+    }
+
+    @discardableResult
     func requestPermission() async -> Bool {
         let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
         await refreshAuthorization()
-        if granted { UIApplication.shared.registerForRemoteNotifications() }
+        if granted { registerRemote() }
         return granted
     }
 
@@ -53,7 +82,9 @@ final class PushRegistrar {
         let token = data.map { String(format: "%02x", $0) }.joined()
         currentToken = token
         guard let api = self.api else { return }
-        Task { await upload(token, api: api) }
+        let gen = sessionGeneration
+        uploadTask?.cancel()
+        uploadTask = Task { await upload(token, api: api, generation: gen) }
     }
 
     func didFail(_ error: Error) {
@@ -62,32 +93,45 @@ final class PushRegistrar {
         registered = false
     }
 
-    private func upload(_ token: String, api: BoardAPI) async {
+    private func upload(_ token: String, api: BoardAPI, generation: Int) async {
+        defer { if generation == sessionGeneration { uploadTask = nil } }
         let input = BoardAPI.DeviceInput(
             token: token, environment: Self.environment, bundleId: Bundle.main.bundleIdentifier ?? "",
             appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
             deviceName: UIDevice.current.model)
         do {
             _ = try await api.registerDevice(input)
+            guard generation == sessionGeneration, !Task.isCancelled else { return }
             registered = true
             lastError = nil
+        } catch is CancellationError {
+            return
         } catch let e as APIError where e.status == 404 {
+            guard generation == sessionGeneration, !Task.isCancelled else { return }
+            registered = false
             lastError = "This board doesn't support iOS push yet. Ask an admin to update Blueboard."
         } catch {
+            guard generation == sessionGeneration, !Task.isCancelled else { return }
+            registered = false
             lastError = error.localizedDescription
         }
     }
 
-    /// Stops this phone receiving board pushes: removes the device from the board while the credential still works,
-    /// then unregisters from APNs so the token dies anyway (the board deletes a dead token on its next push), and tells
-    /// the notification extension nobody is signed in. Safe to call with no API (an expired session).
+    /// Stops this phone receiving board pushes: cancels any in-flight registration upload, removes the device from the
+    /// board while the credential still works, then unregisters from APNs so the token dies anyway (the board deletes a
+    /// dead token on its next push), and tells the notification extension nobody is signed in. Safe with no API.
     func unregister(api: BoardAPI?) async {
-        if let token = currentToken, let api { try? await api.unregisterDevice(token: token) }
+        sessionGeneration += 1
+        uploadTask?.cancel()
+        uploadTask = nil
+        let token = currentToken
         currentToken = nil
         SignedInFlag.clear()
-        UIApplication.shared.unregisterForRemoteNotifications()
         self.api = nil
         registered = false
+        lastError = nil
+        if let token, let api { try? await api.unregisterDevice(token: token) }
+        unregisterRemote()
         try? await UNUserNotificationCenter.current().setBadgeCount(0)
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
     }

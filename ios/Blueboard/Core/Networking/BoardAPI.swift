@@ -206,7 +206,15 @@ struct BoardAPI: Sendable {
 
     func registerDevice(_ input: DeviceInput) async throws -> PushDevice { try await client.post("devices", body: input) }
     func devices() async throws -> [PushDevice] { try await client.get("devices") }
-    func unregisterDevice(token: String) async throws { try await client.delete("devices/\(token)") }
+    func unregisterDevice(token: String) async throws {
+        struct Body: Encodable { var token: String }
+        do {
+            let _: Empty = try await client.post("devices/unregister", body: Body(token: token))
+        } catch let e as APIError where e.status == 404 || e.status == 405 {
+            // Older board without POST /api/devices/unregister: fall back to the legacy DELETE route.
+            try await client.delete("devices/\(token)")
+        }
+    }
 
     // MARK: Playbooks Hub
     func playbookCatalog() async throws -> PlaybookCatalogResponse { try await client.get("playbooks/catalog") }

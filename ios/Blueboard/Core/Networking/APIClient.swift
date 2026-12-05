@@ -91,8 +91,8 @@ struct APIClient: Sendable {
 
     private func perform(_ base: URLRequest, refresh: Bool) async throws -> (Data, HTTPURLResponse) {
         var req = base
-        for (k, v) in try await credentials.authorization(refresh: refresh) { req.setValue(v, forHTTPHeaderField: k) }
         do {
+            for (k, v) in try await credentials.authorization(refresh: refresh) { req.setValue(v, forHTTPHeaderField: k) }
             let (data, res) = try await session.data(for: req)
             guard let http = res as? HTTPURLResponse else { throw APIError.offline("No response from the board.") }
             return (data, http)

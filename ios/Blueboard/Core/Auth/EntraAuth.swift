@@ -119,7 +119,9 @@ enum EntraAuth {
             throw APIError(status: (res as? HTTPURLResponse)?.statusCode ?? 0, message: "Microsoft sign-in is unavailable. Try again shortly.")
         }
         guard (res as? HTTPURLResponse)?.statusCode == 200, let at = body.access_token else {
-            if body.error == "invalid_grant" || body.error == "interaction_required" { throw Failure.signInRequired }
+            if body.error == "invalid_grant" || body.error == "interaction_required" || body.error == "login_required" || body.error == "consent_required" {
+                throw Failure.signInRequired
+            }
             throw Failure.server(body.error_description?.components(separatedBy: "\r\n").first ?? body.error ?? "Sign-in failed.")
         }
         return Tokens(accessToken: at, refreshToken: body.refresh_token ?? params["refresh_token"],

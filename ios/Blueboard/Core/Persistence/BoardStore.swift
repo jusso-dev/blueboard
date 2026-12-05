@@ -36,12 +36,23 @@ final class BoardStore {
     let generation: Int
     /// Whether that session is still the current one; injectable for tests.
     private let isCurrent: @MainActor (Int) -> Bool
+    private let onSessionExpired: @MainActor (Int) async -> Void
+    private let onReconnect: @MainActor (BoardAPI) -> Void
 
-    init(api: BoardAPI, me: Me, generation: Int? = nil, isCurrent: (@MainActor (Int) -> Bool)? = nil) {
+    init(
+        api: BoardAPI,
+        me: Me,
+        generation: Int? = nil,
+        isCurrent: (@MainActor (Int) -> Bool)? = nil,
+        onSessionExpired: (@MainActor (Int) async -> Void)? = nil,
+        onReconnect: (@MainActor (BoardAPI) -> Void)? = nil
+    ) {
         self.api = api
         self.me = me
         self.generation = generation ?? SessionStore.shared.generation
         self.isCurrent = isCurrent ?? { SessionStore.shared.isCurrent($0) }
+        self.onSessionExpired = onSessionExpired ?? { await SessionStore.shared.sessionExpired(generation: $0) }
+        self.onReconnect = onReconnect ?? { PushRegistrar.shared.retryUploadIfNeeded(api: $0) }
         ReadState.shared.configure(scope: "\(api.client.baseURL.host() ?? "board").\(me.handle)")
     }
 
@@ -125,6 +136,10 @@ final class BoardStore {
             error = nil
             loadedOnce = true
             publish()
+            if Self.mayPublish(storeGeneration: generation, isCurrent: isCurrent) {
+                onReconnect(api)
+                if participants.isEmpty, let p = try? await api.participants() { participants = p }
+            }
         } catch is CancellationError {
         } catch let e as APIError {
             offline = e.isOffline || e.status >= 500
@@ -132,12 +147,12 @@ final class BoardStore {
             // The board rejected this session, whether a foreground poll or background refresh asked.
             if e.isUnauthorized {
                 if poller != nil { stopPolling() }
-                await SessionStore.shared.sessionExpired(generation: generation)
+                await onSessionExpired(generation)
+                return
             }
         } catch {
             self.error = error.localizedDescription
         }
-        if participants.isEmpty, let p = try? await api.participants() { participants = p }
     }
 
     /// Badge = approvals waiting on me + incidents needing a person; widget gets the same numbers.
