@@ -132,7 +132,7 @@ final class BoardStore {
             // The board rejected this session, whether a foreground poll or background refresh asked.
             if e.isUnauthorized {
                 if poller != nil { stopPolling() }
-                await SessionStore.shared.sessionExpired()
+                await SessionStore.shared.sessionExpired(generation: generation)
             }
         } catch {
             self.error = error.localizedDescription

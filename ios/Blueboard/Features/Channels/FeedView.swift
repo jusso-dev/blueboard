@@ -266,13 +266,15 @@ enum ComposerAfterSend {
 struct FeedCursor: Equatable {
     private(set) var polledThrough: Int64?
 
-    /// After a page from the server: the cursor is the highest sequence it returned (or unchanged for an empty page).
+    /// After a page from the server: the cursor is the highest sequence it returned. An empty first page starts it at
+    /// 0, so the next poll pages forward from the beginning (oldest first) instead of asking for the newest page: a
+    /// burst of more than one page arriving before that poll would otherwise skip its oldest messages.
     mutating func received(_ seqs: [Int64], initial: Bool) {
         let top = seqs.max()
-        if initial { polledThrough = top } else if let top { polledThrough = max(polledThrough ?? top, top) }
+        if initial { polledThrough = top ?? 0 } else if let top { polledThrough = max(polledThrough ?? top, top) }
     }
 
-    /// The `after_seq` for the next poll, or nil for an initial load.
+    /// The `after_seq` for the next poll (always set once the first page has loaded).
     var afterSeq: String? { polledThrough.map(String.init) }
 
     /// The sequence to mark read after a load, or nil to leave the marker where it is.
@@ -715,8 +717,11 @@ struct Composer: View {
         }
     }
 
-    /// After a successful send: clear the text and its draft only if the text is still what was sent.
-    private func clearSent(text sent: String) {
+    /// After a successful send: clear the text and its draft only if the text is still what was sent. A send that
+    /// finishes after its session ended (sign-out, expiry) writes nothing back: the draft store was cleared for a
+    /// reason, and another person may be signed in now.
+    private func clearSent(text sent: String, generation: Int) {
+        guard SessionStore.shared.isCurrent(generation) else { return }
         text = ComposerAfterSend.field(now: text, sent: sent)
         Drafts.store[draftKey] = text.isEmpty ? nil : text
     }
@@ -726,6 +731,7 @@ struct Composer: View {
         sending = true
         error = nil
         let sentText = text
+        let sentGeneration = SessionStore.shared.generation
         let trimmedCaption = EmojiCatalog.replaceShortcodes((caption ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
         let bodyText = trimmedCaption.isEmpty ? "GIF: \(gif.displayTitle)" : trimmedCaption
         // `status` and `ioc` require typed payloads; fall back to `chat` for GIF posts.
@@ -733,7 +739,7 @@ struct Composer: View {
         Task {
             do {
                 try await send(bodyText, postType, .init(gif: gif))
-                clearSent(text: sentText)
+                clearSent(text: sentText, generation: sentGeneration)
                 shuffle = nil
                 type = "chat"
             } catch {
@@ -747,6 +753,7 @@ struct Composer: View {
         guard !sending else { return }
         let sentText = text
         let sentIoc = iocValue
+        let sentGeneration = SessionStore.shared.generation
         let rawBody = text.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if isIoc {
@@ -773,7 +780,8 @@ struct Composer: View {
             Task {
                 do {
                     try await send(bodyText, "ioc", .init(indicators: indicators))
-                    clearSent(text: sentText)
+                    clearSent(text: sentText, generation: sentGeneration)
+                    guard SessionStore.shared.isCurrent(sentGeneration) else { sending = false; return }
                     iocValue = ComposerAfterSend.field(now: iocValue, sent: sentIoc)
                     // Indicators queued while sending weren't part of this post: keep them.
                     iocQueued.removeAll { q in indicators.contains { $0.id.lowercased() == q.id.lowercased() } }
@@ -799,7 +807,7 @@ struct Composer: View {
         Task {
             do {
                 try await send(finalBody, type, nil)
-                clearSent(text: sentText)
+                clearSent(text: sentText, generation: sentGeneration)
                 if text.isEmpty { type = "chat" }
             } catch {
                 self.error = error.localizedDescription
