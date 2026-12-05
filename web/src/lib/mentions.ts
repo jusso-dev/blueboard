@@ -22,7 +22,7 @@ const BEFORE = /[\s([{]/;
 export const ACTIVE_MS = 5 * 60 * 1000;
 
 export function detectTrigger(text: string, caret: number): Trigger | null {
-  if (caret < 0 || caret > text.length) return null;
+  if (caret <= 0 || caret > text.length) return null;
   const at = text.lastIndexOf("@", caret - 1);
   if (at < 0) return null;
   const query = text.slice(at + 1, caret);
@@ -61,7 +61,7 @@ export function matchScore(p: Pick<Participant, "handle" | "display_name">, quer
  * Who can be mentioned for `query`, best first: match quality, then recently active, then name. Agents and people
  * interleave; the system principal and disabled principals are left out.
  */
-export function rankParticipants(list: readonly Participant[], query: string, now = Date.now()): Participant[] {
+export function rankParticipants(list: readonly Participant[], query: string, _now?: number): Participant[] {
   const scored: { p: Participant; s: number; seen: number }[] = [];
   for (const p of list) {
     if (p.kind === "system" || p.enabled === false) continue;
@@ -72,9 +72,6 @@ export function rankParticipants(list: readonly Participant[], query: string, no
   }
   scored.sort((a, b) => {
     if (a.s !== b.s) return a.s - b.s;
-    const aa = isActive(a.p, now);
-    const ba = isActive(b.p, now);
-    if (aa !== ba) return aa ? -1 : 1;
     if (a.seen !== b.seen) return b.seen - a.seen;
     return a.p.display_name.localeCompare(b.p.display_name);
   });
