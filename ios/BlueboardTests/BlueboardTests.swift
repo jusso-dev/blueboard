@@ -487,6 +487,16 @@ func withIsolatedSignedInFlag<T>(_ body: @MainActor () async throws -> T) async 
         #expect(c.afterSeq == "150")
     }
 
+    @Test func theNewDividerIsPlacedAfterTheFirstSuccessfulLoad() {
+        // A failed first load moves nothing; when a later poll succeeds, the divider lands on the first unread
+        // message from someone else, because the marker is still where it was.
+        #expect(FeedCursor.readThrough(loaded: [], channelLast: 105, loadSucceeded: false) == nil)
+        let loaded: [(seq: Int64, author: String)] = [(99, "ben"), (100, "ana"), (101, "ana"), (102, "ben"), (105, "ben")]
+        #expect(FeedCursor.newLine(loaded, lastRead: 100, me: "ana") == 102)
+        // Nothing new from anyone else: no divider.
+        #expect(FeedCursor.newLine(loaded, lastRead: 105, me: "ana") == nil)
+    }
+
     @Test func aFailedLoadLeavesTheReadMarker() {
         #expect(FeedCursor.readThrough(loaded: [100], channelLast: 105, loadSucceeded: false) == nil)
         #expect(FeedCursor.readThrough(loaded: [100], channelLast: 105, loadSucceeded: true) == 105)

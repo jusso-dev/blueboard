@@ -114,16 +114,25 @@ struct FeedView: View {
             }
             .task(id: scope) {
                 await load(initial: true)
-                if let last = messages.last?.seqNumber, case .channel(let c) = scope {
-                    let read = ReadState.shared.lastRead(c)
-                    newLineSeq = messages.first { $0.seqNumber > read && $0.author.handle != store.me.handle }?.seqNumber
-                    if newLineSeq == nil || last <= read { newLineSeq = nil }
+                // The New divider is worked out once, after the first successful load: if that first load failed, a
+                // later successful poll does it (before markRead moves the marker past those messages).
+                var dividerPlaced = false
+                @MainActor func placeDividerOnce() {
+                    guard !dividerPlaced, lastLoadOK else { return }
+                    dividerPlaced = true
+                    if case .channel(let c) = scope {
+                        newLineSeq = FeedCursor.newLine(messages.map { ($0.seqNumber, $0.author.handle) },
+                                                        lastRead: ReadState.shared.lastRead(c), me: store.me.handle)
+                    }
                 }
+                placeDividerOnce()
                 markRead()
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(3))
                     let before = messages.count
-                    await load(initial: false)
+                    // A first load that failed retries as a full load, not a poll from a cursor it never set.
+                    await load(initial: !dividerPlaced)
+                    if !dividerPlaced { placeDividerOnce(); markRead() }
                     let added = messages.count - before
                     if added > 0 {
                         if atBottom { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } } else { unseen += added }
@@ -283,6 +292,11 @@ struct FeedCursor: Equatable {
 
     /// The `after_seq` for the next poll (always set once the first page has loaded).
     var afterSeq: String? { polledThrough.map(String.init) }
+
+    /// Where the New divider goes: the first message after the read marker that someone else wrote, or nil.
+    static func newLine(_ messages: [(seq: Int64, author: String)], lastRead: Int64, me: String) -> Int64? {
+        messages.first { $0.seq > lastRead && $0.author != me }?.seq
+    }
 
     /// The sequence to mark read after a load, or nil to leave the marker where it is.
     static func readThrough(loaded: [Int64], channelLast: Int64?, loadSucceeded: Bool) -> Int64? {
