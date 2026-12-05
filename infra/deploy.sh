@@ -196,7 +196,9 @@ secure_label() {
 # The APNs key may come from a file; it is read into the environment of this process only, never echoed.
 if [[ -z "${APNS_AUTH_KEY:-}" && -n "${APNS_AUTH_KEY_FILE:-}" ]]; then
   [[ -r "$APNS_AUTH_KEY_FILE" ]] || die "APNS_AUTH_KEY_FILE is not readable"
-  APNS_AUTH_KEY="$(cat "$APNS_AUTH_KEY_FILE")"
+  APNS_AUTH_KEY="$(cat "$APNS_AUTH_KEY_FILE")" || die "APNS_AUTH_KEY_FILE could not be read"
+  # An empty key would deploy with push silently turned off.
+  [[ -n "$APNS_AUTH_KEY" ]] || die "APNS_AUTH_KEY_FILE is empty"
 fi
 passed=""
 for v in NOTIFY_TEAMS_WEBHOOK_URL NOTIFY_WEBHOOK_URL NOTIFY_WEBHOOK_SECRET NVD_API_KEY WEBHOOK_SIGNING_KEY \
