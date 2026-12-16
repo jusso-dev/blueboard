@@ -8,8 +8,8 @@
     <AssemblyName>blueboard-enrichment-agent</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Anthropic" Version="13.14.0" />
-    <PackageReference Include="Anthropic.Foundry" Version="1.0.0" />
+    <PackageReference Include="Anthropic" Version="13.20.0" />
+    <PackageReference Include="Anthropic.Foundry" Version="1.0.2" />
   </ItemGroup>
   <ItemGroup>
     <!-- Board connection, typed tools, cursor/claim loop. Brings Azure.Identity and the MCP client with it. -->
