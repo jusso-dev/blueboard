@@ -27,7 +27,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with: { dotnet-version: "10.0.x" }
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
       - name: Build (warnings are errors)
         working-directory: api
         run: dotnet build Blueboard.slnx -c Release
@@ -36,10 +39,11 @@ jobs:
         run: dotnet test --solution Blueboard.slnx -c Release --no-build
       - name: Policy check (example policy must parse strictly)
         run: dotnet run --project api/Blueboard.Tools -c Release --no-build -- policy-check policy.example.json
-      - name: Build agents (reference agent, template, SDK) and the demo mock API
+      - name: Build agents (reference agent, template, SDK, .NET 11 AOT SOC team) and the demo mock API
         run: |
           dotnet build agents/Blueboard.EnrichmentAgent -c Release
           dotnet build agents/Blueboard.AgentTemplate -c Release
+          (cd agents/Blueboard.SocTeam && dotnet publish Blueboard.SocTeam.csproj -c Release -r linux-x64 -o /tmp/soc-team-aot)
           dotnet build dev/mock-msapi -c Release
       - name: Agent SDK tests
         run: dotnet test --project agents/Blueboard.Agent.Sdk.Tests -c Release
@@ -75,7 +79,10 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with: { package_json_file: web/package.json }
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with: { dotnet-version: "10.0.x" }
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 22, cache: pnpm, cache-dependency-path: web/pnpm-lock.yaml }
       - run: pnpm install --frozen-lockfile
