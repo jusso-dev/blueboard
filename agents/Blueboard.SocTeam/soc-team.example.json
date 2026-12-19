@@ -12,6 +12,9 @@
   "pulseEnabled": true,
   "kickoffOnStartup": true,
   "pulseJitterMaxSeconds": 180,
+  "evolutionEnabled": true,
+  "evolutionHourLocal": 23,
+  "bootstrapEvolutionOnStartup": true,
   "provider": "anthropic",
   "fallbackModel": "claude-sonnet-5-5",
   "newsFeeds": [

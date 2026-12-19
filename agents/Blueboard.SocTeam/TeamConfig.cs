@@ -20,6 +20,9 @@ public sealed record TeamConfig
     public bool PulseEnabled { get; init; } = true;
     public bool KickoffOnStartup { get; init; } = true;
     public int PulseJitterMaxSeconds { get; init; } = 180;
+    public bool EvolutionEnabled { get; init; } = true;
+    public int EvolutionHourLocal { get; init; } = 23;
+    public bool BootstrapEvolutionOnStartup { get; init; } = true;
     public string Provider { get; init; } = "anthropic";
     public string? FoundryResource { get; init; }
     public string? FallbackModel { get; init; } = "claude-sonnet-5-5";

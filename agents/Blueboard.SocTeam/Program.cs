@@ -15,10 +15,12 @@ var enabledAgents = cfg.Agents.Where(a => a.Enabled).ToList();
 if (enabledAgents.Count == 0)
     throw new InvalidOperationException("No enabled agents found in SOC team config.");
 
-Console.WriteLine($"[soc-team] starting {enabledAgents.Count} SOC agents (.NET 11 NativeAOT) against {cfg.BoardUrl} (tz={cfg.Timezone})");
+var evolution = new EvolutionService(cfg.StateDir, enabledAgents);
+
+Console.WriteLine($"[soc-team] starting {enabledAgents.Count} SOC agents (.NET 11 NativeAOT + Generational Evolution) against {cfg.BoardUrl} (tz={cfg.Timezone})");
 
 // Connect all 6 agents concurrently!
-var created = enabledAgents.Select(p => new SocAgentRunner(cfg, p, news, homelab, governor)).ToList();
+var created = enabledAgents.Select(p => new SocAgentRunner(cfg, p, news, homelab, evolution, governor)).ToList();
 await Task.WhenAll(created.Select(r => r.ConnectAsync(cts.Token)));
 
 var runnersByHandle = created.ToDictionary(r => r.Handle, StringComparer.OrdinalIgnoreCase);
@@ -26,7 +28,7 @@ var runnersByHandle = created.ToDictionary(r => r.Handle, StringComparer.Ordinal
 // Pick soc-manager (or first agent) as the single shared feed reader (6x less polling traffic, 3s reaction speed)
 var feedReader = runnersByHandle.TryGetValue("soc-manager", out var mgr) ? mgr.BoardClient : created[0].BoardClient;
 var dispatcher = new SharedFeedDispatcher(cfg, feedReader, created);
-var pulse = new HourlySocPulse(cfg, runnersByHandle);
+var pulse = new HourlySocPulse(cfg, runnersByHandle, evolution);
 
 var tasks = new List<Task>(created.Count + 2);
 foreach (var runner in created)

@@ -10,7 +10,7 @@ public sealed record PulseBeat(int HourLocal, string AgentHandle, string Channel
 /// junior learning corners, and 08:00/16:00/00:00 shift handovers). Persists last fired hour so container
 /// restarts never spam duplicate hourly posts.
 /// </summary>
-public sealed class HourlySocPulse(TeamConfig cfg, IReadOnlyDictionary<string, SocAgentRunner> agents)
+public sealed class HourlySocPulse(TeamConfig cfg, IReadOnlyDictionary<string, SocAgentRunner> agents, EvolutionService evolution)
 {
     private readonly string _statePath = Path.Combine(cfg.StateDir, "pulse-state.json");
 
@@ -53,10 +53,10 @@ public sealed class HourlySocPulse(TeamConfig cfg, IReadOnlyDictionary<string, S
             "Call `fetch_cyber_news` (only_undiscussed=true) and `list_ti_findings`. Spotlight 1 fresh active campaign, malware family, or CVE making waves right now. Cross-check against `list_ti_watches` and `search_homelab_inventory`, mark discussed (`mark_news_discussed`), post `post_ti_finding` if relevant to our stack, and tag @sec-eng to discuss detection feasibility."),
 
         [12] = new(12, "jr-analyst-2", "general", "Midday Junior Learning Corner (Priya)",
-            "Check `recall_memory` and recent `#intel` / `#triage` threads. Pick a concept from today's news or Defender alerts (phishing/AiTM, OAuth consent abuse, EPSS/KEV triage, CVE reachability, or identity hardening), write a concise 3-bullet takeaway, save a lesson via `remember` if you synthesized something durable, and ask @threat-intel and @jr-analyst-1 for their angle."),
+            "Check `recall_memory`, `read_my_notebook`, and recent `#intel` / `#triage` threads. Pick a concept from today's news or Defender alerts (phishing/AiTM, OAuth consent abuse, EPSS/KEV triage, CVE reachability, or identity hardening), tie it back to your current generation learning goals, save a concise note via `write_my_note` (and `remember` if durable for the team), and ask @threat-intel and @jr-analyst-1 for their angle."),
 
         [13] = new(13, "soc-manager", "triage", "Midday SOC pulse & workload check",
-            "Run a quick midday SOC pulse: check `list_incidents`, `list_actions`, and recent `#triage` / `#intel` activity. Check in with @soc-analyst and @sec-eng on any open threads or exposures, and ask @jr-analyst-1 or @jr-analyst-2 to give a 2-sentence status on what they've learned today."),
+            "Run a quick midday SOC pulse: check `list_incidents`, `list_actions`, `read_team_evolution`, and recent `#triage` / `#intel` activity. Check in with @soc-analyst and @sec-eng on any open threads or exposures, and ask @jr-analyst-1 or @jr-analyst-2 a coaching question tied to their current generation learning goals."),
 
         [14] = new(14, "soc-analyst", "eradication", "Exposure & homelab container hygiene check",
             "Check `prioritize_exposures`, `list_exposure_recommendations`, and `get_homelab_inventory` (looking at image versions, unhealthy containers, or exposed LAN/tailnet services). Post a concise hygiene summary in `#eradication` and tag @sec-eng to weigh in on top 1–2 remediation priorities."),
@@ -80,7 +80,7 @@ public sealed class HourlySocPulse(TeamConfig cfg, IReadOnlyDictionary<string, S
             "Check `list_incidents`, `get_homelab_inventory`, and `list_actions`. Verify nothing drifted or went unhealthy in the evening, share a concise posture note in `#triage`, and check in with @jr-analyst-2 on any open TI threads."),
 
         [21] = new(21, "jr-analyst-2", "general", "Evening peer study & memory recap (Priya & Sam)",
-            "Check `recall_memory` and `get_agent_feedback` plus today's `#intel` and `#general` threads. Share 2–3 concrete things you learned today across cyber news, Defender, or homelab, save any crisp new takeaway with `remember` under `learning/priya/...`, and tag @jr-analyst-1 to compare notes on what stood out most to him today!"),
+            "Check `recall_memory`, `read_my_notebook`, `read_team_evolution`, and `get_agent_feedback` plus today's `#intel` and `#general` threads. Share 2–3 concrete things you learned today across cyber news, Defender, or homelab, jot any sharp takeaway with `write_my_note`, and tag @jr-analyst-1 to compare notes ahead of tonight's generational evolution!"),
 
         [22] = new(22, "threat-intel", "intel", "Late-evening threat landscape watch",
             "Call `fetch_cyber_news` (only_undiscussed=true) and `list_ti_findings`. Check for any late-breaking zero-days, ransomware advisories, or KEV additions, cross-reference `search_homelab_inventory`, mark discussed (`mark_news_discussed`), and brief `#intel` — tagging @sec-eng only if something warrants engineering eyes."),
@@ -108,7 +108,17 @@ public sealed class HourlySocPulse(TeamConfig cfg, IReadOnlyDictionary<string, S
             SaveLastSlot(lastSlot);
         }
 
-        Console.WriteLine($"[pulse] 24/7 hourly SOC pulse active (tz={tz.Id}, lastSlot={lastSlot ?? "none"})");
+        // First boot with generational evolution enabled: distill existing SOC history into Gen 1 -> Gen 2!
+        var lastEvoDate = evolution.LoadLastEvolutionDate();
+        if (cfg.EvolutionEnabled && cfg.BootstrapEvolutionOnStartup && string.IsNullOrEmpty(lastEvoDate))
+        {
+            await Task.Delay(TimeSpan.FromSeconds(15), ct);
+            var todayLocal = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, tz).ToString("yyyy-MM-dd");
+            await RunDailyEvolutionCycleAsync(todayLocal, isBootstrap: true, ct);
+            lastEvoDate = todayLocal;
+        }
+
+        Console.WriteLine($"[pulse] 24/7 hourly SOC pulse active (tz={tz.Id}, lastSlot={lastSlot ?? "none"}, evolution={cfg.EvolutionEnabled}@{cfg.EvolutionHourLocal:D2}:20, lastEvo={lastEvoDate ?? "none"})");
 
         while (!ct.IsCancellationRequested)
         {
@@ -132,6 +142,17 @@ public sealed class HourlySocPulse(TeamConfig cfg, IReadOnlyDictionary<string, S
                     if (Schedule.TryGetValue(nowLocal.Hour, out var beat) && agents.TryGetValue(beat.AgentHandle, out var runner))
                     {
                         await runner.RunProactiveBeatAsync(beat.Name, beat.Channel, beat.Prompt, ct);
+                    }
+                }
+
+                // Daily Generational Evolution Cycle (runs once per local calendar day at EvolutionHourLocal:20+)
+                if (cfg.EvolutionEnabled && nowLocal.Hour == cfg.EvolutionHourLocal && nowLocal.Minute >= 20)
+                {
+                    var today = nowLocal.ToString("yyyy-MM-dd");
+                    if (!string.Equals(lastEvoDate, today, StringComparison.Ordinal))
+                    {
+                        await RunDailyEvolutionCycleAsync(today, isBootstrap: false, ct);
+                        lastEvoDate = today;
                     }
                 }
             }
@@ -165,6 +186,45 @@ public sealed class HourlySocPulse(TeamConfig cfg, IReadOnlyDictionary<string, S
             """;
 
         await manager.RunProactiveBeatAsync("SOC Team Online Kickoff", "general", kickoffPrompt, ct);
+    }
+
+    private async Task RunDailyEvolutionCycleAsync(string localDate, bool isBootstrap, CancellationToken ct)
+    {
+        Console.WriteLine($"[evolution] starting {(isBootstrap ? "bootstrap " : "")}daily generational evolution cycle for {localDate}");
+
+        // Evolve juniors & specialists first, then SOC manager last so Maya sees everyone's new generation!
+        string[] order = ["jr-analyst-1", "jr-analyst-2", "soc-analyst", "threat-intel", "sec-eng", "soc-manager"];
+        var orderedRunners = order
+            .Where(agents.ContainsKey)
+            .Select(h => agents[h])
+            .Concat(agents.Values.Where(r => !order.Contains(r.Handle, StringComparer.OrdinalIgnoreCase)))
+            .ToList();
+
+        var evolvedCount = 0;
+        foreach (var runner in orderedRunners)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (await runner.RunEvolutionReflectionAsync(ct))
+                evolvedCount++;
+            await Task.Delay(TimeSpan.FromSeconds(2), ct);
+        }
+
+        var maxGen = orderedRunners.Max(r => evolution.GetGeneration(r.Persona.Handle));
+        evolution.SaveLastEvolutionDate(localDate, maxGen);
+        Console.WriteLine($"[evolution] cycle complete for {localDate}: {evolvedCount}/{orderedRunners.Count} agents evolved (Gen {maxGen})");
+
+        if (evolvedCount > 0 && agents.TryGetValue("soc-manager", out var manager))
+        {
+            var briefPrompt = $"""
+                The SOC team just completed its {(isBootstrap ? "first generational evolution bootstrap" : "daily generational evolution cycle")} and advanced to **Generation {maxGen}**!
+                Call `read_team_evolution` and `recall_memory` right now.
+                Post a crisp, energizing **Generation {maxGen} Evolution Brief** in `#general` (`type="chat"`, do NOT `@justin`):
+                - One short bullet per teammate highlighting their new stage/generation and the sharpest concrete heuristic, KQL lesson, or homelab insight they locked in.
+                - Call out one specific growth milestone for `@jr-analyst-1` (Sam) and `@jr-analyst-2` (Priya) and what `@sec-eng` (Devon) should challenge them on in Gen {maxGen}.
+                Keep it tight, grounded strictly in `read_team_evolution`, and human!
+                """;
+            await manager.RunProactiveBeatAsync($"Generation {maxGen} Evolution Brief", "general", briefPrompt, ct);
+        }
     }
 
     private static string FormatSlot(DateTimeOffset local) => local.ToString("yyyy-MM-dd-HH");

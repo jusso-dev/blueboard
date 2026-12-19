@@ -30,6 +30,7 @@ public sealed class SocAgentRunner : IDisposable
     private static readonly HashSet<string> ParallelSafeTools =
     [
         "fetch_cyber_news", "get_homelab_inventory", "search_homelab_inventory",
+        "read_my_notebook", "search_my_notes", "read_team_evolution",
         "read_feed", "get_thread", "search_messages", "list_incidents", "get_incident", "get_incident_summary",
         "list_playbooks", "run_hunting_query", "run_sentinel_query", "lookup_entity", "lookup_purview_context",
         "lookup_intel", "check_cve_exposure", "list_ti_watches", "list_ti_findings",
@@ -47,6 +48,11 @@ public sealed class SocAgentRunner : IDisposable
     private const string MarkNewsDiscussedTool = "mark_news_discussed";
     private const string GetHomelabInventoryTool = "get_homelab_inventory";
     private const string SearchHomelabInventoryTool = "search_homelab_inventory";
+    private const string WriteMyNoteTool = "write_my_note";
+    private const string ReadMyNotebookTool = "read_my_notebook";
+    private const string SearchMyNotesTool = "search_my_notes";
+    private const string ReadTeamEvolutionTool = "read_team_evolution";
+    private const string CommitNextGenerationTool = "commit_next_generation";
 
     private sealed record QueuedEvent(BoardMessage Message, bool IsRescan);
 
@@ -56,8 +62,9 @@ public sealed class SocAgentRunner : IDisposable
     private readonly BoardMcpAotClient _board;
     private readonly CyberNewsService _news;
     private readonly HomelabInventoryService _homelab;
+    private readonly EvolutionService _evolution;
     private readonly ConversationGovernor _governor;
-    private readonly string _systemPrompt;
+    private volatile string _systemPrompt;
     private readonly string _statePath;
     private readonly HashSet<string> _answerChannels;
     private readonly Channel<QueuedEvent> _inbox = Channel.CreateUnbounded<QueuedEvent>(new UnboundedChannelOptions { SingleReader = true });
@@ -65,6 +72,7 @@ public sealed class SocAgentRunner : IDisposable
 
     private List<AnthropicToolDef> _toolDefsWithClose = [];
     private List<AnthropicToolDef> _toolDefsProactive = [];
+    private List<AnthropicToolDef> _toolDefsEvolution = [];
     private string _actualHandle;
     private bool _budgetBlocked;
     private DateTimeOffset _budgetRetryAfter = DateTimeOffset.MinValue;
@@ -78,20 +86,25 @@ public sealed class SocAgentRunner : IDisposable
         PersonaConfig persona,
         CyberNewsService news,
         HomelabInventoryService homelab,
+        EvolutionService evolution,
         ConversationGovernor governor)
     {
         _teamCfg = teamCfg;
         _persona = persona;
         _news = news;
         _homelab = homelab;
+        _evolution = evolution;
         _governor = governor;
         _actualHandle = persona.Handle;
-        _systemPrompt = Personas.BuildSystemPrompt(persona);
+        _systemPrompt = Personas.BuildSystemPrompt(persona, evolution.RenderPromptSection(persona.Handle));
         _statePath = Path.GetFullPath(Path.Combine(teamCfg.StateDir, $"{persona.Handle}.json"));
         _answerChannels = new HashSet<string>(persona.AnswerChannels, StringComparer.OrdinalIgnoreCase);
         _claude = new AnthropicAotClient(teamCfg, persona);
         _board = new BoardMcpAotClient(teamCfg, persona);
     }
+
+    private void RefreshSystemPrompt() =>
+        _systemPrompt = Personas.BuildSystemPrompt(_persona, _evolution.RenderPromptSection(_persona.Handle));
 
     public async Task ConnectAsync(CancellationToken ct)
     {
@@ -117,14 +130,18 @@ public sealed class SocAgentRunner : IDisposable
             .Where(t => AllowedBoardTools.Contains(t.Name) && (_persona.CanRequestActions || t.Name != "request_action"))
             .ToList();
 
-        _toolDefsProactive = BuildToolDefinitions(filtered, includeCloseQuestion: false);
-        _toolDefsWithClose = BuildToolDefinitions(filtered, includeCloseQuestion: true);
+        _toolDefsProactive = BuildToolDefinitions(filtered, includeCloseQuestion: false, includeEvolutionCommit: false);
+        _toolDefsWithClose = BuildToolDefinitions(filtered, includeCloseQuestion: true, includeEvolutionCommit: false);
+        _toolDefsEvolution = BuildToolDefinitions(
+            filtered.Where(t => t.Name is "search_messages" or "read_feed" or "get_thread" or "recall_memory" or "remember" or "get_agent_feedback" or "list_incidents" or "list_ti_findings").ToList(),
+            includeCloseQuestion: false,
+            includeEvolutionCommit: true);
 
         LoadState();
         if (_state.Threads.Count == 0)
             await SeedConversationsAsync(ct);
 
-        Console.WriteLine($"[{_actualHandle}] connected as {me.DisplayName} ({string.Join(", ", me.Roles)}), model {_persona.Model}, tools={filtered.Count}, AOT=.NET 11");
+        Console.WriteLine($"[{_actualHandle}] connected as {me.DisplayName} ({string.Join(", ", me.Roles)}), model {_persona.Model}, Gen {_evolution.GetGeneration(_persona.Handle)}, tools={filtered.Count}, AOT=.NET 11");
     }
 
     public void EnqueueMessage(BoardMessage m) => _inbox.Writer.TryWrite(new QueuedEvent(m, IsRescan: false));
@@ -320,9 +337,78 @@ public sealed class SocAgentRunner : IDisposable
         }
     }
 
-    private async Task<bool> RunClaudeLoopAsync(BoardMessage? workMessage, bool claimed, string task, int maxTurns, int maxTokens, CancellationToken ct)
+    /// <summary>
+    /// Runs a private daily generational evolution turn: the agent reviews its last 24h messages, human feedback,
+    /// shared Blueboard memories, scratch field notes, and teammates' evolution summaries, then calls
+    /// commit_next_generation to distill a sharper Generation N+1 profile and hot-reload its prompt.
+    /// </summary>
+    public async Task<bool> RunEvolutionReflectionAsync(CancellationToken ct)
     {
-        var tools = workMessage is not null ? _toolDefsWithClose : _toolDefsProactive;
+        if (_budgetBlocked && DateTimeOffset.UtcNow < _budgetRetryAfter)
+        {
+            Console.WriteLine($"[{_actualHandle}] skipping evolution reflection (budget backoff)");
+            return false;
+        }
+
+        var gate = _governor.LockFor(_actualHandle);
+        if (!await gate.WaitAsync(TimeSpan.FromSeconds(30), ct))
+        {
+            Console.WriteLine($"[{_actualHandle}] busy, skipping evolution reflection");
+            return false;
+        }
+
+        var genBefore = _evolution.GetGeneration(_persona.Handle);
+        try
+        {
+            Console.WriteLine($"[{_actualHandle}] starting daily evolution reflection (Gen {genBefore} -> Gen {genBefore + 1})");
+            var reflectionPrompt = $"""
+                PRIVATE DAILY GENERATIONAL EVOLUTION CYCLE (Gen {genBefore} -> Gen {genBefore + 1})
+                Do NOT post any message to channels during this reflection (you do not have post_message here — Maya will post one unified team summary after everyone evolves).
+
+                Your goal is to make yourself genuinely sharper, wiser, and better calibrated for Generation {genBefore + 1}:
+                1. Call in parallel: `read_my_notebook` (include_history=true), `read_team_evolution`, `recall_memory`, `get_agent_feedback`, and `search_messages` (author="{_actualHandle}", sort="newest", limit=20).
+                2. Also check recent `#intel`, `#triage`, and `#general` messages if helpful (`read_feed` limit=20) to see what corrections, techniques, or discoveries your teammates shared since your last generation.
+                3. Reflect honestly on:
+                   - Which operational heuristics proved most valuable and should be kept or sharpened?
+                   - What concrete homelab / Yarndigi Defender facts, telemetry gaps, or baselines are now confirmed?
+                   - Which KQL patterns or hunt techniques actually worked (include exact table/column filters)?
+                   - What mistakes, blind spots, or corrections from Devon/Maya/Liam/Sora/Justin must NEVER be repeated?
+                   - What 3–5 concrete learning goals will make Gen {genBefore + 1} measurably stronger than Gen {genBefore}?
+                4. Prune outdated or redundant items — keep every list crisp, specific, and high-signal (never generic fluff!).
+                5. If you confirmed 1 truly durable team-wide baseline or learning takeaway that isn't in shared memory yet, you may save it with `remember` (never store secrets).
+                6. REQUIRED FINAL STEP: Call `commit_next_generation` with your distilled Gen {genBefore + 1} arrays and a sharp 1–2 sentence `upgrade_summary` explaining what specifically improved from Gen {genBefore} to Gen {genBefore + 1}.
+                """;
+
+            await RunClaudeLoopAsync(workMessage: null, claimed: false, reflectionPrompt, maxTurns: 10, maxTokens: 4500, ct, evolutionMode: true, evolutionGenBefore: genBefore);
+            RefreshSystemPrompt();
+            var genAfter = _evolution.GetGeneration(_persona.Handle);
+            if (genAfter > genBefore)
+                return true;
+
+            Console.Error.WriteLine($"[{_actualHandle}] reflection finished without calling commit_next_generation (remained Gen {genBefore})");
+            return false;
+        }
+        catch (BoardToolException ex) when (ex.IsBudgetExceeded)
+        {
+            _budgetBlocked = true;
+            _budgetRetryAfter = DateTimeOffset.UtcNow.AddMinutes(30);
+            Console.Error.WriteLine($"[{_actualHandle}] over budget during evolution reflection: {ex.Message}");
+            return false;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            Console.Error.WriteLine($"[{_actualHandle}] evolution reflection failed: {ex.Message}");
+            return false;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private async Task<bool> RunClaudeLoopAsync(BoardMessage? workMessage, bool claimed, string task, int maxTurns, int maxTokens, CancellationToken ct, bool evolutionMode = false, int evolutionGenBefore = 0)
+    {
+        var tools = evolutionMode ? _toolDefsEvolution : workMessage is not null ? _toolDefsWithClose : _toolDefsProactive;
         var systemBlocks = new List<AnthropicSystemBlock>
         {
             new("text", _systemPrompt, new AnthropicCacheControl()),
@@ -335,6 +421,7 @@ public sealed class SocAgentRunner : IDisposable
         var useAdaptiveThinking = !_persona.Model.Contains("haiku", StringComparison.OrdinalIgnoreCase);
         var thinking = useAdaptiveThinking ? new AnthropicThinkingConfig("adaptive") : null;
         var outputConfig = useAdaptiveThinking ? new AnthropicOutputConfig(_persona.Effort) : null;
+        var nudgedEvolution = false;
 
         for (var turn = 0; turn < maxTurns; turn++)
         {
@@ -366,11 +453,29 @@ public sealed class SocAgentRunner : IDisposable
 
             messages.Add(new AnthropicMessageParam("assistant", assistantBlocks));
             if (resp.StopReason != "tool_use" || toolUses.Count == 0)
+            {
+                if (evolutionMode && !nudgedEvolution && _evolution.GetGeneration(_persona.Handle) <= evolutionGenBefore)
+                {
+                    nudgedEvolution = true;
+                    messages.Add(new AnthropicMessageParam("user",
+                    [
+                        new AnthropicContentBlock
+                        {
+                            Type = "text",
+                            Text = $"You have not called `{CommitNextGenerationTool}` yet. Call `{CommitNextGenerationTool}` right now with your distilled Gen {evolutionGenBefore + 1} arrays (`heuristics`, `environment_notes`, `kql_playbook`, `mistakes_to_avoid`, `learning_goals`) and `upgrade_summary`.",
+                        },
+                    ]));
+                    continue;
+                }
                 return true;
+            }
 
             // Execute read-only tool calls in parallel via Task.WhenAll; execute mutating tools sequentially in order.
             var results = await ExecuteToolsBatchAsync(workMessage, toolUses, ct);
             messages.Add(new AnthropicMessageParam("user", results));
+
+            if (evolutionMode && _evolution.GetGeneration(_persona.Handle) > evolutionGenBefore)
+                return true;
         }
 
         Console.Error.WriteLine($"[{_actualHandle}] hit maxTurns ({maxTurns})");
@@ -450,6 +555,41 @@ public sealed class SocAgentRunner : IDisposable
 
             if (name == SearchHomelabInventoryTool)
                 return ToolOk(toolId, Truncate(await _homelab.SearchAsync(GetStr(input, "query") ?? "", ct), 45_000));
+
+            if (name == WriteMyNoteTool)
+            {
+                var cat = GetStr(input, "category") ?? "heuristic";
+                var note = GetStr(input, "note") ?? "";
+                var tags = GetStrArray(input, "tags");
+                var res = _evolution.WriteNoteTool(_persona.Handle, cat, note, tags);
+                RefreshSystemPrompt();
+                return ToolOk(toolId, res);
+            }
+
+            if (name == ReadMyNotebookTool)
+                return ToolOk(toolId, Truncate(_evolution.ReadNotebookTool(_persona.Handle, GetBool(input, "include_history", false)), 40_000));
+
+            if (name == SearchMyNotesTool)
+                return ToolOk(toolId, Truncate(_evolution.SearchNotesTool(_persona.Handle, GetStr(input, "query") ?? ""), 40_000));
+
+            if (name == ReadTeamEvolutionTool)
+                return ToolOk(toolId, Truncate(_evolution.ReadTeamEvolutionTool(), 40_000));
+
+            if (name == CommitNextGenerationTool)
+            {
+                var res = _evolution.CommitNextGenerationTool(
+                    _persona.Handle,
+                    GetStr(input, "upgrade_summary") ?? "",
+                    GetStrList(input, "heuristics"),
+                    GetStrList(input, "environment_notes"),
+                    GetStrList(input, "kql_playbook"),
+                    GetStrList(input, "mistakes_to_avoid"),
+                    GetStrList(input, "learning_goals"));
+                if (res.Contains("\"error\":", StringComparison.Ordinal))
+                    Console.Error.WriteLine($"[{_actualHandle}] commit_next_generation rejected: {res}");
+                RefreshSystemPrompt();
+                return ToolOk(toolId, res);
+            }
 
             if (name == CloseQuestionTool && workMessage is not null)
             {
@@ -668,31 +808,62 @@ public sealed class SocAgentRunner : IDisposable
         }
     }
 
-    private static List<AnthropicToolDef> BuildToolDefinitions(List<McpToolDef> boardTools, bool includeCloseQuestion)
+    private static List<AnthropicToolDef> BuildToolDefinitions(List<McpToolDef> boardTools, bool includeCloseQuestion, bool includeEvolutionCommit)
     {
-        var defs = new List<AnthropicToolDef>(boardTools.Count + 5);
+        var defs = new List<AnthropicToolDef>(boardTools.Count + 10);
         foreach (var t in boardTools)
             defs.Add(new AnthropicToolDef(t.Name, t.Description ?? "", t.InputSchema));
 
-        defs.Add(new AnthropicToolDef(
-            FetchCyberNewsTool,
-            "Fetch latest cyber security news and advisories from live RSS/Atom feeds (CISA, BleepingComputer, The Hacker News, Krebs, MSRC, SANS ISC, Cisco Talos, Schneier, Dark Reading). Returns extracted CVEs and whether each item was already discussed.",
-            ParseSchema("""{"type":"object","properties":{"query":{"type":"string","description":"Optional keyword or CVE filter"},"category":{"type":"string","description":"Optional category/source filter"},"limit":{"type":"integer","description":"Max items (1-25, default 12)"},"only_undiscussed":{"type":"boolean","description":"If true (default), return only stories not yet marked discussed"}}}""")));
+        if (!includeEvolutionCommit)
+        {
+            defs.Add(new AnthropicToolDef(
+                FetchCyberNewsTool,
+                "Fetch latest cyber security news and advisories from live RSS/Atom feeds (CISA, BleepingComputer, The Hacker News, Krebs, MSRC, SANS ISC, Cisco Talos, Schneier, Dark Reading). Returns extracted CVEs and whether each item was already discussed.",
+                ParseSchema("""{"type":"object","properties":{"query":{"type":"string","description":"Optional keyword or CVE filter"},"category":{"type":"string","description":"Optional category/source filter"},"limit":{"type":"integer","description":"Max items (1-25, default 12)"},"only_undiscussed":{"type":"boolean","description":"If true (default), return only stories not yet marked discussed"}}}""")));
+
+            defs.Add(new AnthropicToolDef(
+                MarkNewsDiscussedTool,
+                "Mark a cyber news item ID (from fetch_cyber_news) as discussed so the team doesn't repeat the same story on the next hour.",
+                ParseSchema("""{"type":"object","properties":{"id":{"type":"string","description":"News item id from fetch_cyber_news"},"note":{"type":"string","description":"Short note on what was posted"}},"required":["id"]}""")));
+
+            defs.Add(new AnthropicToolDef(
+                GetHomelabInventoryTool,
+                "Read the sanitized read-only snapshot of Justin's Ubuntu homelab: host OS/kernel/RAM/disk, running Docker container count, unhealthy containers, LAN/tailnet listening ports, and unique container images.",
+                ParseSchema("""{"type":"object","properties":{}}""")));
+
+            defs.Add(new AnthropicToolDef(
+                SearchHomelabInventoryTool,
+                "Search Justin's read-only homelab container inventory by service name, image, tag, port, or keyword ('exposed', 'unhealthy', 'postgres', 'caddy', 'clamav', 'authentik', 'kasm', etc.).",
+                ParseSchema("""{"type":"object","properties":{"query":{"type":"string","description":"Keyword to match against container name, image, ports, status, or project"}},"required":["query"]}""")));
+
+            defs.Add(new AnthropicToolDef(
+                WriteMyNoteTool,
+                "Jot down a concise field note in your personal evolving SOC notebook (auto-consolidated into your next generation). Never store secrets.",
+                ParseSchema("""{"type":"object","properties":{"category":{"type":"string","description":"One of: heuristic, environment, kql, correction, learning_goal, threat_intel"},"note":{"type":"string","description":"Concise, specific lesson, KQL trick, environment baseline, or correction (max 340 chars)"},"tags":{"type":"array","items":{"type":"string"},"description":"Optional short tags"}},"required":["category","note"]}""")));
+        }
 
         defs.Add(new AnthropicToolDef(
-            MarkNewsDiscussedTool,
-            "Mark a cyber news item ID (from fetch_cyber_news) as discussed so the team doesn't repeat the same story on the next hour.",
-            ParseSchema("""{"type":"object","properties":{"id":{"type":"string","description":"News item id from fetch_cyber_news"},"note":{"type":"string","description":"Short note on what was posted"}},"required":["id"]}""")));
+            ReadMyNotebookTool,
+            "Read your full evolving SOC notebook: current Generation #, heuristics, homelab/Yarndigi notes, proven KQL playbook, mistakes to avoid, learning goals, scratch notes, and generation upgrade lineage.",
+            ParseSchema("""{"type":"object","properties":{"include_history":{"type":"boolean","description":"Include full generation upgrade lineage (default false = last 4 generations)"}}}""")));
 
         defs.Add(new AnthropicToolDef(
-            GetHomelabInventoryTool,
-            "Read the sanitized read-only snapshot of Justin's Ubuntu homelab: host OS/kernel/RAM/disk, running Docker container count, unhealthy containers, LAN/tailnet listening ports, and unique container images.",
+            SearchMyNotesTool,
+            "Search across your active notebook AND archived past-generation snapshots (Gen 1..N) by keyword to recall earlier lessons, KQL queries, or environment findings.",
+            ParseSchema("""{"type":"object","properties":{"query":{"type":"string","description":"Keyword to search across current and past-generation notes"}},"required":["query"]}""")));
+
+        defs.Add(new AnthropicToolDef(
+            ReadTeamEvolutionTool,
+            "Read all 6 SOC teammates' current Generation #, stage title, note counts, active learning goals, and latest generational upgrade summary.",
             ParseSchema("""{"type":"object","properties":{}}""")));
 
-        defs.Add(new AnthropicToolDef(
-            SearchHomelabInventoryTool,
-            "Search Justin's read-only homelab container inventory by service name, image, tag, port, or keyword ('exposed', 'unhealthy', 'postgres', 'caddy', 'clamav', 'authentik', 'kasm', etc.).",
-            ParseSchema("""{"type":"object","properties":{"query":{"type":"string","description":"Keyword to match against container name, image, ports, status, or project"}},"required":["query"]}""")));
+        if (includeEvolutionCommit)
+        {
+            defs.Add(new AnthropicToolDef(
+                CommitNextGenerationTool,
+                "Commit your distilled Generation N+1 evolution profile. Archives Generation N immutably, promotes your refined lists, clears consolidated scratch notes, and upgrades your live prompt.",
+                ParseSchema("""{"type":"object","properties":{"upgrade_summary":{"type":"string","description":"1-2 crisp sentences summarizing what concretely improved in this generation"},"heuristics":{"type":"array","items":{"type":"string"},"description":"Up to 12 sharp operational rules"},"environment_notes":{"type":"array","items":{"type":"string"},"description":"Up to 12 confirmed homelab & Yarndigi Defender facts"},"kql_playbook":{"type":"array","items":{"type":"string"},"description":"Up to 8 proven KQL queries or filter patterns"},"mistakes_to_avoid":{"type":"array","items":{"type":"string"},"description":"Up to 8 concrete corrections/blind spots not to repeat"},"learning_goals":{"type":"array","items":{"type":"string"},"description":"3-5 specific goals for the next generation"}},"required":["upgrade_summary","heuristics","environment_notes","learning_goals"]}""")));
+        }
 
         if (includeCloseQuestion)
         {
@@ -702,7 +873,7 @@ public sealed class SocAgentRunner : IDisposable
                 ParseSchema("""{"type":"object","properties":{"message_id":{"type":"string","description":"GUID of your question message"}},"required":["message_id"]}""")));
         }
 
-        // Put prompt-cache breakpoint on the last tool definition so all 45+ tool schemas stay cached!
+        // Put prompt-cache breakpoint on the last tool definition so all tool schemas stay cached!
         if (defs.Count > 0)
             defs[^1] = defs[^1] with { CacheControl = new AnthropicCacheControl() };
 
@@ -799,6 +970,22 @@ public sealed class SocAgentRunner : IDisposable
 
     private static bool GetBool(JsonElement? input, string key, bool def) =>
         input is { ValueKind: JsonValueKind.Object } o && o.TryGetProperty(key, out var v) && v.ValueKind is JsonValueKind.True or JsonValueKind.False ? v.GetBoolean() : def;
+
+    private static string[]? GetStrArray(JsonElement? input, string key) =>
+        GetStrList(input, key)?.ToArray();
+
+    private static List<string>? GetStrList(JsonElement? input, string key)
+    {
+        if (input is not { ValueKind: JsonValueKind.Object } o || !o.TryGetProperty(key, out var v) || v.ValueKind != JsonValueKind.Array)
+            return null;
+        var list = new List<string>();
+        foreach (var el in v.EnumerateArray())
+        {
+            if (el.ValueKind == JsonValueKind.String && el.GetString() is { Length: > 0 } s)
+                list.Add(s);
+        }
+        return list;
+    }
 
     private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max] + "\n…(truncated)";
 

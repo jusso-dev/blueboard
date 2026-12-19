@@ -151,6 +151,85 @@ public sealed record HomelabSearchOutput(
 
 public sealed record ErrorOutput(string Error);
 
+// ── Generational Evolution & Living Notebook DTOs ───────────────────────────────────────────────
+
+public sealed record FieldNote(
+    DateTimeOffset CreatedAt,
+    int Generation,
+    string Category,
+    string Note,
+    string[] Tags);
+
+public sealed record GenerationUpgrade(
+    int FromGeneration,
+    int ToGeneration,
+    DateTimeOffset EvolvedAt,
+    string Summary);
+
+public sealed record AgentEvolutionProfile(
+    string Handle,
+    string DisplayName,
+    string RoleKey,
+    int Generation,
+    string StageTitle,
+    DateTimeOffset LastEvolvedAt,
+    List<string> Heuristics,
+    List<string> EnvironmentNotes,
+    List<string> KqlPlaybook,
+    List<string> MistakesToAvoid,
+    List<string> LearningGoals,
+    List<FieldNote> ScratchNotes,
+    List<GenerationUpgrade> Lineage);
+
+public sealed record EvolutionCycleState(
+    string LastEvolutionDate,
+    int TeamGeneration,
+    DateTimeOffset UpdatedAt);
+
+public sealed record WriteNoteOutput(bool Ok, string Handle, int Generation, string Category, int ScratchNoteCount);
+
+public sealed record ReadNotebookOutput(
+    string Handle,
+    string DisplayName,
+    int Generation,
+    string StageTitle,
+    DateTimeOffset LastEvolvedAt,
+    List<string> Heuristics,
+    List<string> EnvironmentNotes,
+    List<string> KqlPlaybook,
+    List<string> MistakesToAvoid,
+    List<string> LearningGoals,
+    List<FieldNote> ScratchNotes,
+    List<GenerationUpgrade> Lineage);
+
+public sealed record NoteSearchHit(int Generation, string Section, string Text, bool FromArchive);
+
+public sealed record SearchNotesOutput(string Handle, string Query, int MatchCount, List<NoteSearchHit> Hits);
+
+public sealed record TeamAgentEvolutionSummary(
+    string Handle,
+    string DisplayName,
+    int Generation,
+    string StageTitle,
+    DateTimeOffset LastEvolvedAt,
+    int HeuristicCount,
+    int EnvironmentNoteCount,
+    int KqlCount,
+    int MistakesCount,
+    int ScratchNoteCount,
+    List<string> LearningGoals,
+    string LatestUpgrade);
+
+public sealed record TeamEvolutionOutput(List<TeamAgentEvolutionSummary> Agents);
+
+public sealed record CommitGenerationOutput(
+    bool Ok,
+    string Handle,
+    int FromGeneration,
+    int ToGeneration,
+    string StageTitle,
+    string Summary);
+
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.SnakeCaseLower,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -173,6 +252,13 @@ public sealed record ErrorOutput(string Error);
 [JsonSerializable(typeof(HomelabOverviewOutput))]
 [JsonSerializable(typeof(HomelabSearchOutput))]
 [JsonSerializable(typeof(ErrorOutput))]
+[JsonSerializable(typeof(AgentEvolutionProfile))]
+[JsonSerializable(typeof(EvolutionCycleState))]
+[JsonSerializable(typeof(WriteNoteOutput))]
+[JsonSerializable(typeof(ReadNotebookOutput))]
+[JsonSerializable(typeof(SearchNotesOutput))]
+[JsonSerializable(typeof(TeamEvolutionOutput))]
+[JsonSerializable(typeof(CommitGenerationOutput))]
 internal partial class SocSnakeJsonContext : JsonSerializerContext;
 
 [JsonSourceGenerationOptions(
