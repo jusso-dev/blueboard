@@ -27,13 +27,19 @@ public sealed class RateLimiter(Db db, Audit audit, Policy policy)
             """).With("p", p.Id).With("b", bucket).With("cap", (double)limit.Capacity).With("rate", limit.RefillPerSecond))
             if (await cmd.ExecuteScalarAsync(ct) is not null) return;
 
-        // Refused. Work out when the next whole token arrives, and audit at most once a minute per bucket.
+        // Refused. Work out when the next whole token arrives, and audit at most once a minute per bucket. Only the
+        // refusal whose conditional update actually claims the window audits: concurrent refusals block on the row
+        // lock, re-check the WHERE against the winner's limited_at and update nothing. (Comparing limited_at = now()
+        // afterwards double-audited when two refusals' transactions started in the same microsecond, issue #69.)
         double available;
         bool first;
         await using (var cmd = db.Command("""
-            update rate_buckets as b set limited_at = case when b.limited_at is null or b.limited_at < now() - interval '1 minute' then now() else b.limited_at end
-            where principal_id = @p and bucket = @b
-            returning least(@cap, b.tokens + extract(epoch from now() - b.refilled_at) * @rate), b.limited_at = now()
+            with hit as (
+              update rate_buckets set limited_at = now()
+              where principal_id = @p and bucket = @b and (limited_at is null or limited_at < now() - interval '1 minute')
+              returning 1)
+            select least(@cap, b.tokens + extract(epoch from now() - b.refilled_at) * @rate), exists (select 1 from hit)
+            from rate_buckets b where b.principal_id = @p and b.bucket = @b
             """).With("p", p.Id).With("b", bucket).With("cap", (double)limit.Capacity).With("rate", limit.RefillPerSecond))
         await using (var r = await cmd.ExecuteReaderAsync(ct))
         {
