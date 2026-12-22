@@ -45,7 +45,8 @@ public sealed record AgentCursorFile(
     string? Cursor,
     List<Guid> Handled,
     Dictionary<Guid, DateTimeOffset> Threads,
-    Dictionary<Guid, DateTimeOffset> Incidents);
+    Dictionary<Guid, DateTimeOffset> Incidents,
+    long? ProcessedSeq = null);
 
 public sealed record PulseStateFile(string LastSlot, DateTimeOffset UpdatedAt);
 

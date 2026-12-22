@@ -162,6 +162,9 @@ public sealed class SocAgentRunner : IDisposable
     {
         await foreach (var ev in _inbox.Reader.ReadAllAsync(ct))
         {
+            // After a restart the shared cursor is the slowest agent's, so this one is offered messages it has finished. Its
+            // own position settles that; the handled set keeps only the newest ids, for rescans.
+            if (!ev.IsRescan && long.TryParse(ev.Message.Seq, out var offered) && offered <= ProcessedSeq) continue;
             var again = true;
             while (again)
             {
@@ -187,7 +190,11 @@ public sealed class SocAgentRunner : IDisposable
                     Console.Error.WriteLine($"[{_actualHandle}] worker error on {ev.Message.Id}: {ex.Message}");
                 }
             }
-            if (!ev.IsRescan && long.TryParse(ev.Message.Seq, out var seq)) Interlocked.Exchange(ref _processedSeq, seq);
+            if (!ev.IsRescan && long.TryParse(ev.Message.Seq, out var seq))
+            {
+                Interlocked.Exchange(ref _processedSeq, seq);
+                SaveState();
+            }
         }
     }
 
@@ -264,7 +271,8 @@ public sealed class SocAgentRunner : IDisposable
         var visible = !isIncident;
         var gate = _governor.LockFor(_actualHandle);
         var gateHeld = false;
-        var renewTask = claimed ? RenewClaimLoopAsync(m.Id, 600, workCts) : Task.CompletedTask;
+        BoardToolException? overBudget = null; // set when a renewal, not the work itself, was refused for the budget
+        var renewTask = claimed ? RenewClaimLoopAsync(m.Id, 600, workCts, ex => overBudget = ex) : Task.CompletedTask;
         var typingTask = Task.CompletedTask;
         var ok = false;
         var finished = true; // false: put off (shutdown, over budget), so it must be offered again
@@ -288,6 +296,13 @@ public sealed class SocAgentRunner : IDisposable
             PauseForBudget(30);
             _governor.ReturnTurn(threadId, _actualHandle);
             throw;
+        }
+        catch (Exception) when (overBudget is not null && !ct.IsCancellationRequested)
+        {
+            finished = false;
+            PauseForBudget(30);
+            _governor.ReturnTurn(threadId, _actualHandle);
+            throw overBudget;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -726,7 +741,7 @@ public sealed class SocAgentRunner : IDisposable
             && m.CreatedAt - last <= TimeSpan.FromHours(24);
     }
 
-    private async Task RenewClaimLoopAsync(Guid id, int leaseSeconds, CancellationTokenSource work)
+    private async Task RenewClaimLoopAsync(Guid id, int leaseSeconds, CancellationTokenSource work, Action<BoardToolException> onOverBudget)
     {
         // Never throws. A failed renewal is tried again while the lease lasts; a lost claim cancels the work.
         var every = TimeSpan.FromSeconds(Math.Max(15, leaseSeconds / 2));
@@ -747,6 +762,7 @@ public sealed class SocAgentRunner : IDisposable
                     if (ex is BoardToolException { IsConflict: true } or BoardToolException { IsBudgetExceeded: true } || DateTimeOffset.UtcNow >= expires)
                     {
                         Console.Error.WriteLine($"[{_actualHandle}] lost claim on {id}: {ex.Message}");
+                        if (ex is BoardToolException { IsBudgetExceeded: true } refused) onOverBudget(refused);
                         await work.CancelAsync();
                         return;
                     }
@@ -829,6 +845,7 @@ public sealed class SocAgentRunner : IDisposable
             foreach (var id in file.Handled ?? []) MarkHandled(id);
             foreach (var kv in file.Threads ?? []) _state.Threads[kv.Key] = kv.Value;
             foreach (var kv in file.Incidents ?? []) _state.Incidents[kv.Key] = kv.Value;
+            if (file.ProcessedSeq is { } seq) Interlocked.Exchange(ref _processedSeq, seq);
         }
         catch (Exception ex)
         {
@@ -842,7 +859,7 @@ public sealed class SocAgentRunner : IDisposable
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_statePath)!);
             var tmp = _statePath + ".tmp";
-            var file = new AgentCursorFile(null, [.. _state.HandledOrder], _state.Threads, _state.Incidents);
+            var file = new AgentCursorFile(null, [.. _state.HandledOrder], _state.Threads, _state.Incidents, ProcessedSeq);
             File.WriteAllText(tmp, JsonSerializer.Serialize(file, SocSnakeJsonContext.Default.AgentCursorFile));
             File.Move(tmp, _statePath, overwrite: true);
         }
