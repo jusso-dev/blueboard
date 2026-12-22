@@ -1,5 +1,5 @@
 import { RevertControls } from "../components/approval";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { PageHeader } from "../components/shell";
 import { api, refreshAll, useLiveQuery, type Channel } from "../lib/api";
@@ -523,6 +523,12 @@ function ScheduleForm({
 
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  // Another schedule's form may have replaced this one while it was saving: then it must not close that form.
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => void (mounted.current = false);
+  }, []);
 
   const submit = async () => {
     setBusy(true);
@@ -556,7 +562,7 @@ function ScheduleForm({
         }),
       });
       refreshAll();
-      onDone();
+      if (mounted.current) onDone();
     } catch (e) {
       setErr((e as Error).message);
       setBusy(false);

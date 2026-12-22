@@ -69,7 +69,8 @@ function BrokerCard() {
   if (intent !== null && intent === pause.paused) setIntent(null); // already done, by someone else
   const set = async (paused: boolean, reason: string) => {
     await api("/manage/broker", { method: "POST", body: JSON.stringify({ paused, reason }) });
-    setIntent(null);
+    // Only this request's form: a poll may have closed it already, and the admin opened the opposite one since.
+    setIntent((open) => (open === paused ? null : open));
     refreshAll();
   };
   return (
@@ -160,7 +161,7 @@ function ParticipantRow({ p, self, risk }: { p: Participant; self: boolean; risk
   if (intent !== null && intent === p.enabled) setIntent(null);
   const toggle = async (enabled: boolean, reason: string) => {
     await api(`/manage/participants/${encodeURIComponent(p.handle)}`, { method: "POST", body: JSON.stringify({ enabled, reason }) });
-    setIntent(null);
+    setIntent((open) => (open === enabled ? null : open));
     refreshAll();
   };
   return (

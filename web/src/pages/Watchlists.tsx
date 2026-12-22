@@ -197,13 +197,14 @@ function WatchlistDetailPane({ alias, canEdit, onDeleted }: { alias: string; can
   }, [alias, search]);
 
   const { data: current, error } = useLiveQuery<WatchlistDetail>(query);
-  // Each search is a new query with no data yet. Keep the last rows up meanwhile: replacing the pane with a spinner
-  // would unmount the search box after every character.
+  // Each search is a new query with no data yet. Keep the pane up meanwhile (from the last answer):
+  // replacing it with a spinner would unmount the search box after every character. Its rows aren't this search's, though.
   const [last, setLast] = useState<WatchlistDetail | undefined>(undefined);
   if (current && current !== last) setLast(current);
   const data = current ?? last;
   const wl = data?.watchlist;
-  const items = data?.items ?? [];
+  const items = current?.items ?? [];
+  const failure = error?.message;
 
   const run = async (key: string, fn: () => Promise<unknown>) => {
     setBusy(key);
@@ -371,7 +372,13 @@ function WatchlistDetailPane({ alias, canEdit, onDeleted }: { alias: string; can
         </form>
       )}
 
-      {items.length === 0 ? (
+      {!current ? (
+        failure ? (
+          <Empty title="Search failed">{failure}</Empty>
+        ) : (
+          <Loading />
+        )
+      ) : items.length === 0 ? (
         <Empty title={search.trim() ? "No matching rows" : "This watchlist has no rows yet"}>
           {search.trim() ? "Try another search query." : "Add a row above, import a CSV/JSON file, or click Sync now."}
         </Empty>
@@ -702,7 +709,10 @@ function CsvJsonImporter({
         alias = slugifyAlias(newAlias || newName);
         if (!alias) throw new Error("Enter a watchlist name or alias first.");
         if (!dryRun) {
-          if (created.current !== alias) await api("/watchlists", {
+          if (created.current === alias) {
+            // A retry: the name or entity kind may have been corrected since the list was made.
+            await api(`/watchlists/${encodeURIComponent(alias)}`, { method: "PUT", body: JSON.stringify({ name: newName.trim() || alias, entity_kind: entityKind }) });
+          } else await api("/watchlists", {
             method: "POST",
             body: JSON.stringify({
               alias,

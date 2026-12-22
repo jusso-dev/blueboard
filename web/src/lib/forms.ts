@@ -17,8 +17,11 @@ export function dayRange(from: string | null, to: string | null): { from: string
   const midnight = (day: string, add: number) => {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
     if (!m) return day;
-    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + add);
-    return Number.isFinite(d.getTime()) ? d.toISOString() : day;
+    const [y, month, date] = [Number(m[1]), Number(m[2]) - 1, Number(m[3])];
+    // Date rolls 30 February over to March: leave a day that doesn't exist for the API to refuse.
+    const picked = new Date(y, month, date);
+    if (picked.getMonth() !== month || picked.getDate() !== date) return day;
+    return new Date(y, month, date + add).toISOString();
   };
   return { from: from && midnight(from, 0), to: to && midnight(to, 1) };
 }

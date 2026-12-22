@@ -19,24 +19,37 @@ function Expiry({ iso }: { iso: string }) {
   );
 }
 
+type View = "pending" | "history";
+
 /**
- * Deep links from notifications: /approvals#<action-id> scrolls to that action and highlights it until the next
- * navigation. Returns the id being targeted.
+ * Deep links from notifications: /approvals#<action-id> opens the view that lists the action, scrolls to it and
+ * highlights it until the next navigation. Returns the id being targeted. `waiting`: the ids Pending shows, once loaded.
+ *
+ * The view is chosen once per navigation: the hash stays in the URL, and deciding that action (or any later poll) must
+ * not pull the approver out of Pending.
  */
-function useTargetAction(ready: boolean, view: string) {
+function useTargetAction(waiting: string[] | null, view: View, setView: (v: View) => void) {
   const { hash, key } = useLocation();
+  // With the hash: the router gives every hash typed or followed outside the app the same key.
+  const visit = key + hash;
   const id = /^#[0-9a-f-]{36}$/i.test(hash) ? hash.slice(1) : null;
+  const destination: View | null = id && waiting ? (waiting.includes(id) ? "pending" : "history") : null;
+  const routed = useRef<string | null>(null);
   const shown = useRef<string | null>(null);
   useEffect(() => {
-    if (!id || !ready || shown.current === key) return;
-    // Not in this view: runs again when the page switches to History.
+    if (!id || !destination || shown.current === visit) return;
+    if (routed.current !== visit) {
+      routed.current = visit;
+      // The action can be listed in both views: focus it only in the one that stays. Runs again after the switch.
+      if (view !== destination) return setView(destination);
+    }
     const el = document.getElementById(`action-${id}`);
     if (!el) return;
-    shown.current = key;
+    shown.current = visit;
     el.scrollIntoView({ block: "center", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
     el.focus({ preventScroll: true });
-  }, [id, ready, key, view]);
-  return { id, key };
+  }, [id, destination, visit, view, setView]);
+  return id;
 }
 
 /** Approved while the broker was paused: an approver (not the requester) sends it with Run now once resumed. */
@@ -201,7 +214,7 @@ function Pending({ a, canDecide, me, target, navProps }: { a: Action; canDecide:
 
 export default function ApprovalsPage() {
   const me = useMe();
-  const [view, setView] = useState<"pending" | "history">("pending");
+  const [view, setView] = useState<View>("pending");
   const { data: pending, error } = useLiveQuery<Action[]>("/actions?status=open");
   const { data: held } = useLiveQuery<Action[]>("/actions?status=held");
   const { data: status } = useLiveQuery<BoardStatus>("/status");
@@ -212,15 +225,7 @@ export default function ApprovalsPage() {
   );
   const canDecide = useCanDecide();
   const history = all?.filter((a) => a.status !== "pending_approval" && a.status !== "approved_once" && !a.held_at);
-  const { id: target, key: visit } = useTargetAction(pending !== undefined && held !== undefined && all !== undefined, view);
-  // A link to an action that's already decided opens History with that row highlighted. Decided once per navigation:
-  // the hash stays in the URL, and deciding that action (or any later poll) must not pull the approver out of Pending.
-  const routed = useRef<string | null>(null);
-  useEffect(() => {
-    if (!target || !pending || !held || !automatic || routed.current === visit) return;
-    routed.current = visit;
-    setView([...pending, ...held, ...automatic].some((a) => a.id === target) ? "pending" : "history");
-  }, [target, visit, pending, held, automatic]);
+  const target = useTargetAction(pending && held && automatic ? [...pending, ...held, ...automatic].map((a) => a.id) : null, view, setView);
   const nav = useListNav(view === "pending" ? pending : undefined, (a) => a.id);
 
   return (

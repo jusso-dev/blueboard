@@ -105,8 +105,13 @@ export function Composer({
   const canSend = isIoc ? !!ioc.value.trim() : isVerdict ? !!verdict.classification : !!body.trim();
   // The box stays editable while a post is in flight, and the person may move to another channel: clear only the draft
   // that was sent, never what they typed since.
-  const latest = useRef({ draftKey, body });
-  latest.current = { draftKey, body };
+  const latest = useRef({ draftKey, body, type, ioc, verdict });
+  latest.current = { draftKey, body, type, ioc, verdict };
+  /** Whether the type and its fields are still the sent draft's, so they can go back to the defaults with it. */
+  const fieldsSent = (sentBody: string) => {
+    const now = latest.current;
+    return now.type === type && now.ioc === ioc && now.verdict === verdict && (now.draftKey !== draftKey || now.body === sentBody);
+  };
   const clearSent = (sentKey: string, sentBody: string) => {
     if (latest.current.draftKey === sentKey) {
       if (latest.current.body === sentBody) setBody("");
@@ -147,11 +152,11 @@ export function Composer({
         }),
       });
       // A shuffled GIF was sent without a caption, so any text in the box wasn't part of it.
+      if (fieldsSent(caption ?? "")) setType("chat");
       if (caption !== undefined) clearSent(draftKey, caption);
       setShuffle(null);
       gifPicker.close();
       ping.reset();
-      setType("chat");
       onSent?.();
       refreshAll();
     } catch (e) {
@@ -192,11 +197,13 @@ export function Composer({
     setErr(null);
     try {
       await api("/messages", { method: "POST", body: JSON.stringify(plan.request) });
+      if (fieldsSent(body)) {
+        setType("chat");
+        setIoc(NEW_IOC);
+        setVerdict(NEW_VERDICT);
+      }
       clearSent(draftKey, body);
       ping.reset();
-      setType("chat");
-      setIoc(NEW_IOC);
-      setVerdict(NEW_VERDICT);
       onSent?.();
       refreshAll();
     } catch (e) {

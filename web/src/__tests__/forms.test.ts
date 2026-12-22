@@ -21,6 +21,7 @@ describe("dayRange", () => {
   it("rolls over months and years, and leaves other values alone", () => {
     expect(new Date(dayRange(null, "2026-12-31").to!).getTime()).toBe(new Date(2027, 0, 1).getTime());
     expect(dayRange(null, null)).toEqual({ from: null, to: null });
+    expect(dayRange("2026-02-30", "2026-13-01")).toEqual({ from: "2026-02-30", to: "2026-13-01" }); // no such days
     expect(dayRange("2026-12-22T00:00:00Z", null).from).toBe("2026-12-22T00:00:00Z");
   });
 });

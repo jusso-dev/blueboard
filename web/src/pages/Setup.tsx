@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router";
 import { PageHeader, useMe } from "../components/shell";
-import { api, ApiError, refreshAll, useLiveQuery } from "../lib/api";
+import { api, ApiError, useLiveQuery } from "../lib/api";
 import { Button, cx, Empty, ErrorLine, Tag, Time } from "../components/ui";
 import { stageStates, type StageState } from "../lib/readiness";
 
@@ -99,7 +99,10 @@ export default function SetupPage() {
   const isAdmin = me?.roles.includes("admin");
   const [rechecking, setRechecking] = useState(false);
   const [recheckErr, setRecheckErr] = useState<string | null>(null);
-  const { data: r, error } = useLiveQuery<Report>(isAdmin ? "/setup" : null);
+  const { data: polled, error } = useLiveQuery<Report>(isAdmin ? "/setup" : null);
+  const [fresh, setFresh] = useState<Report | null>(null);
+  // Each API instance caches its own report, so a poll can still return one older than the run just asked for.
+  const r = fresh && (!polled || Date.parse(fresh.checked_at) > Date.parse(polled.checked_at)) ? fresh : polled;
   const [test, setTest] = useState<TestResult[] | null>(null);
   const [testing, setTesting] = useState(false);
   const [testErr, setTestErr] = useState<string | null>(null);
@@ -113,13 +116,12 @@ export default function SetupPage() {
     );
   }
 
-  // One fresh run, which also refills the 60-second cache the poll reads. Polling fresh=true would rerun every check.
+  // One fresh run, shown directly. Polling fresh=true would rerun every check each time.
   const recheck = async () => {
     setRechecking(true);
     setRecheckErr(null);
     try {
-      await api<Report>("/setup?fresh=true");
-      refreshAll();
+      setFresh(await api<Report>("/setup?fresh=true"));
     } catch (e) {
       setRecheckErr(e instanceof ApiError ? e.message : String(e));
     } finally {
