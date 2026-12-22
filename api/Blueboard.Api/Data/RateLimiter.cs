@@ -27,13 +27,20 @@ public sealed class RateLimiter(Db db, Audit audit, Policy policy)
             """).With("p", p.Id).With("b", bucket).With("cap", (double)limit.Capacity).With("rate", limit.RefillPerSecond))
             if (await cmd.ExecuteScalarAsync(ct) is not null) return;
 
-        // Refused. Work out when the next whole token arrives, and audit at most once a minute per bucket.
+        // Refused. Work out when the next whole token arrives, and audit at most once a minute per bucket. The
+        // FOR UPDATE subquery waits for concurrent writers and reads the latest committed limited_at, so "first" is
+        // decided on the value this refusal replaces, and RETURNING reports tokens from that same locked row.
+        // (Comparing limited_at = now() afterwards double-audited when two refusals' transactions started in the
+        // same microsecond, issue #69.)
         double available;
         bool first;
         await using (var cmd = db.Command("""
-            update rate_buckets as b set limited_at = case when b.limited_at is null or b.limited_at < now() - interval '1 minute' then now() else b.limited_at end
-            where principal_id = @p and bucket = @b
-            returning least(@cap, b.tokens + extract(epoch from now() - b.refilled_at) * @rate), b.limited_at = now()
+            update rate_buckets as b
+            set limited_at = case when prev.limited_at is null or prev.limited_at < now() - interval '1 minute' then now() else prev.limited_at end
+            from (select limited_at from rate_buckets where principal_id = @p and bucket = @b for update) prev
+            where b.principal_id = @p and b.bucket = @b
+            returning least(@cap, b.tokens + extract(epoch from now() - b.refilled_at) * @rate),
+                      prev.limited_at is null or prev.limited_at < now() - interval '1 minute'
             """).With("p", p.Id).With("b", bucket).With("cap", (double)limit.Capacity).With("rate", limit.RefillPerSecond))
         await using (var r = await cmd.ExecuteReaderAsync(ct))
         {
