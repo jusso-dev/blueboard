@@ -101,6 +101,66 @@ export function DecisionForm({ a, canDecide, me, compact = false }: { a: Action;
 }
 
 /**
+ * Keep (cancel the scheduled revert) and Revert now for one action. The reverse kind may be in the policy's
+ * confirm_target: the API then asks for the target typed back before Revert now, and this shows the field.
+ */
+export function RevertControls({ actionId, scheduled }: { actionId: string; scheduled: boolean }) {
+  const [busy, setBusy] = useState<"keep" | "now" | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [askConfirm, setAskConfirm] = useState(false);
+  const [confirm, setConfirm] = useState("");
+  const op = async (o: "keep" | "now") => {
+    setBusy(o);
+    setErr(null);
+    try {
+      await api(`/actions/${actionId}/revert`, { method: "POST", body: JSON.stringify({ op: o, confirm: o === "now" && confirm.trim() ? confirm.trim() : undefined }) });
+      refreshAll();
+    } catch (e) {
+      const message = (e as Error).message;
+      if (o === "now" && message.includes("to confirm Revert now")) setAskConfirm(true);
+      setErr(message);
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <>
+      <div className="mt-2 flex flex-wrap gap-2">
+        {scheduled && (
+          <Button size="sm" loading={busy === "keep"} disabled={!!busy} onClick={() => void op("keep")}>
+            Keep
+          </Button>
+        )}
+        {askConfirm && (
+          <>
+            <label className="sr-only" htmlFor={`revert-confirm-${actionId}`}>
+              Type the target to confirm Revert now
+            </label>
+            <Input
+              id={`revert-confirm-${actionId}`}
+              value={confirm}
+              onChange={(e) => setConfirm(e.target.value)}
+              placeholder="Type the target to confirm"
+              autoComplete="off"
+              spellCheck={false}
+              className="min-w-64 font-mono"
+            />
+          </>
+        )}
+        <Button size="sm" variant="danger" loading={busy === "now"} disabled={!!busy || (askConfirm && !confirm.trim())} onClick={() => void op("now")}>
+          Revert now
+        </Button>
+      </div>
+      {err && (
+        <div className="mt-1.5">
+          <ErrorLine>{err}</ErrorLine>
+        </div>
+      )}
+    </>
+  );
+}
+
+/**
  * Under an `action_request` message: the action's current status (read live from /actions/{id}, not from the message
  * payload, which is a snapshot) and, for an approver while it is still open, Approve and Deny.
  */

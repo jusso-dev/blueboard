@@ -323,6 +323,7 @@ public sealed class IntelStore(Db db)
                 source = excluded.source, source_url = coalesce(excluded.source_url, ti_findings.source_url),
                 recommendation = coalesce(excluded.recommendation, ti_findings.recommendation),
                 updated_at = now()
+              where ti_findings.author_id = excluded.author_id
               returning id, (xmax = 0) as created, message_id
               """;
         await using var cmd = db.Command(sql)
@@ -330,7 +331,8 @@ public sealed class IntelStore(Db db)
             .With("ts", techStack).With("mw", matchedWatches).With("cves", cves).WithJson("ind", indicators)
             .With("src", source).With("url", sourceUrl).With("rec", recommendation).With("au", authorId).With("dk", dedupeKey);
         await using var r = await cmd.ExecuteReaderAsync(ct);
-        await r.ReadAsync(ct);
+        // No row: the key belongs to someone else's finding. Updating it would put these words under their name.
+        if (!await r.ReadAsync(ct)) throw BoardException.Conflict("dedupe_key is already used by a finding someone else posted: read it with list_ti_findings, or post yours with another key");
         return (r.GetGuid(0), r.GetBoolean(1), r.Get<Guid?>("message_id"));
     }
 

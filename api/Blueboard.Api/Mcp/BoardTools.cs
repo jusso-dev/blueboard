@@ -335,7 +335,7 @@ public sealed class BoardTools(Authenticator auth, BoardService board, Search se
 
     [Function(nameof(ListActionTypes))]
     public Task<string> ListActionTypes([McpToolTrigger(Tools.ListActionTypes, Tools.ListActionTypesDoc)] ToolInvocationContext ctx) =>
-        Call(ctx, _ => Task.FromResult<object?>(Broker.CatalogInfo(policy)));
+        Call(ctx, async _ => Broker.CatalogInfo(policyStore is null ? policy : await policyStore.CurrentAsync()));
 
     [Function(nameof(ListActions))]
     public Task<string> ListActions([McpToolTrigger(Tools.ListActions, Tools.ListActionsDoc)] ToolInvocationContext ctx) =>

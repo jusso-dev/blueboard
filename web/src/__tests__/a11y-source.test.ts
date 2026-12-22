@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { searchStatus } from "../pages/Search";
 import schedules from "../pages/Schedules.tsx?raw";
 import watchlists from "../pages/Watchlists.tsx?raw";
 import playbooks from "../pages/Playbooks.tsx?raw";
@@ -33,8 +34,7 @@ describe("polled lists are not live regions", () => {
 });
 
 describe("search status region", () => {
-  it("announces progress, the count, and a failure", async () => {
-    const { searchStatus } = await import("../pages/Search");
+  it("announces progress, the count, and a failure", () => {
     expect(searchStatus(true, undefined, undefined)).toBe("Searching");
     expect(searchStatus(false, 1, undefined)).toBe("1 message found");
     expect(searchStatus(false, undefined, "HTTP 502")).toBe("Search failed: HTTP 502");

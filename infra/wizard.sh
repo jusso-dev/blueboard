@@ -109,9 +109,14 @@ add_me="$(prompt_default "6) Add your signed-in account to blueboard-$bb_env-adm
 front_door="$(prompt_default "7) Add Azure Front Door Premium + WAF in front of web & API? (y/n)" "n")"
 sentinel_ws="$(prompt_default "8) Optional Sentinel Log Analytics workspace resource ID (blank to skip)" "")"
 
+# The resource group this environment already uses, else up.sh's default (preflight.sh needs it named).
+saved_rg="$(jq -r '.RESOURCE_GROUP // empty' "${BB_STATE_DIR:-infra/out}/$bb_env/state.json" 2>/dev/null || true)"
+resource_group="${RESOURCE_GROUP:-${saved_rg:-rg-blueboard-$bb_env}}"
+
 # Build env array cleanly
 env_args=(
   "BB_ENV=$bb_env"
+  "RESOURCE_GROUP=$resource_group"
   "LOCATION=$location"
   "BB_PROFILE=$bb_profile"
   "POLICY_FILE=$policy_file"

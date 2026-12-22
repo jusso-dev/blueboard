@@ -153,6 +153,7 @@ public sealed partial class MemoryService(Db db, Audit audit, BoardService board
         var tags = NormaliseTokens(input.Tags, 20, 60);
         var entities = NormaliseTokens(input.Entities, 30, 200);
         var incidentId = await board.ResolveIncidentAsync(input.Incident, ct);
+        if (input.SourceMessageId is { } source && await board.GetAsync(source, ct) is null) throw BoardException.NotFound("source message");
         DateTimeOffset? expiresAt = input.ExpiresInHours is { } hrs ? DateTimeOffset.UtcNow.AddHours(hrs) : null;
 
         var existing = await GetByKeyAsync(key, ct);
@@ -226,15 +227,17 @@ public sealed partial class MemoryService(Db db, Audit audit, BoardService board
         await using var cmd = db.Command("""
             update shared_memories
             set verified = @ver,
-                verified_by = case when @ver then @me else null end,
-                verified_at = case when @ver then now() else null end,
+                verified_by = case when not @ver then null when @decided then @me else verified_by end,
+                verified_at = case when not @ver then null when @decided then now() else verified_at end,
                 pinned = @pin,
                 updated_by = @me,
                 updated_at = now()
-            where id = @id
+            where id = @id and (@seen::timestamptz is null or updated_at = @seen)
             """)
-            .With("id", id).With("ver", verified).With("pin", pinned).With("me", me.Id);
-        await cmd.ExecuteNonQueryAsync(ct);
+            .With("id", id).With("ver", verified).With("pin", pinned).With("me", me.Id)
+            .With("decided", input.Verified is not null).With("seen", input.UpdatedAt?.ToUniversalTime());
+        // Verifying vouches for the text the person read, so it must not land on a version written since.
+        if (await cmd.ExecuteNonQueryAsync(ct) == 0) throw BoardException.Conflict("this memory changed since you read it; read it again before verifying");
 
         await audit.WriteAsync(me.Id, verified ? "memory.verified" : "memory.unverified", existing.Key, new { id, verified, pinned }, ct);
         return (await GetByIdAsync(id, ct))!;

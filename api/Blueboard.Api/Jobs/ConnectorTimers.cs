@@ -13,7 +13,7 @@ namespace Blueboard.Api.Jobs;
 /// </summary>
 public sealed class ConnectorTimers(Db db, ConnectorHub hub, ILogger<ConnectorTimers> log)
 {
-    private const long ConnectorLockKey = 7_340_019;
+    private const long ConnectorLockKey = ConnectorHub.SyncLockKey;
 
     [Function("connector-sync")]
     public async Task Sync([TimerTrigger("20 */1 * * * *")] TimerInfo timer, CancellationToken ct)

@@ -29,6 +29,8 @@ state_file() { echo "$(state_dir)/state.json"; }
 # Keys that could ever hold a secret are refused, so state.json stays safe to share with whoever runs the next step.
 state_key_ok() {
   [[ "$1" =~ ^[A-Z][A-Z0-9_]*$ ]] || return 1
+  # Identifiers that only sound secret: a key's public id, a project's short name, a Key Vault key's address.
+  case "$1" in APNS_KEY_ID | JIRA_PROJECT_KEY | OKTA_SIGNING_KEY_URL) return 0 ;; esac
   case "$1" in *SECRET* | *PASSWORD* | *TOKEN* | *KEY* | *CREDENTIAL* | *WEBHOOK_URL*) return 1 ;; esac
   return 0
 }
@@ -70,6 +72,10 @@ step_clear() {
 # values in .deploy/<env>.env: they are moved into state.json once, and the old file is renamed *.migrated.
 state_load() {
   local file legacy line key value
+  # The workspace's resource id under the app setting's name. Taken before the saved values, so it wins over them.
+  if [[ -n "${SENTINEL_WORKSPACE_RESOURCE_ID+x}" && -z "${SENTINEL_WORKSPACE_ID+x}" ]]; then
+    export SENTINEL_WORKSPACE_ID="$SENTINEL_WORKSPACE_RESOURCE_ID"
+  fi
   file="$(state_file)"
   legacy="$BB_ROOT/.deploy/${BB_ENV}.env"
   if [[ -f "$legacy" && ! -f "$file" ]]; then
@@ -94,7 +100,7 @@ state_load() {
     [[ -n "${!key+x}" ]] && continue
     printf -v "$key" '%s' "$value"
     export "${key?}"
-  done < <(jq -r 'to_entries[] | select(.key != "steps") | [.key, (.value | tostring)] | @tsv' "$file")
+  done < <(jq -r 'to_entries[] | select(.key != "steps") | "\(.key)\t\(.value)"' "$file") # raw: @tsv would double every backslash on each run
   return 0
 }
 

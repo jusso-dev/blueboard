@@ -1,9 +1,9 @@
 import { Link } from "react-router";
 import { PageHeader, useMe } from "../components/shell";
 import { RequestActionButton } from "../components/request-action";
-import { useLiveQuery } from "../lib/api";
+import { useOnceQuery } from "../lib/api";
 import { remediationTargets, scoreBand, type ExposureItem } from "../lib/exposure";
-import { Empty, Severity, Tag } from "../components/ui";
+import { Button, Empty, Severity, Tag } from "../components/ui";
 
 /**
  * Exposure (Board.Hunt): the tenant's vulnerabilities ranked by what makes them urgent (KEV, public exploit,
@@ -13,7 +13,8 @@ import { Empty, Severity, Tag } from "../components/ui";
 export default function ExposurePage() {
   const me = useMe();
   const canHunt = !!me?.roles.includes("hunter");
-  const { data, error } = useLiveQuery<ExposureItem[]>(canHunt ? "/exposure/prioritized?limit=50" : null);
+  // Not polled: every read runs an advanced hunting query in the tenant and spends one of the person's hunt tokens.
+  const { data, error, loading, reload } = useOnceQuery<ExposureItem[]>(canHunt ? "/exposure/prioritized?limit=50" : null);
   if (me && !canHunt) {
     return (
       <>
@@ -27,8 +28,13 @@ export default function ExposurePage() {
       <PageHeader
         title="Exposure"
         sub="Vulnerabilities from Defender Vulnerability Management, ranked by known exploitation, public exploits, internet exposure, device value and open incidents."
-      />
+      >
+        <Button onClick={reload} loading={loading}>
+          Refresh
+        </Button>
+      </PageHeader>
       <div className="min-h-0 flex-1 overflow-y-auto">
+        {!data && !error && <Empty title="Loading exposures…" />}
         {error && <Empty title="Couldn't load exposures">{error.message}</Empty>}
         {data && data.length === 0 && <Empty title="No exposures found">Defender Vulnerability Management reported no critical, high or medium vulnerabilities.</Empty>}
         {data && data.length > 0 && (

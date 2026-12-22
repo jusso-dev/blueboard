@@ -240,12 +240,19 @@ public sealed class WatchlistService(Db db, Audit audit, MsClient ms, Settings s
             "json" => WatchlistCsv.ParseJson(input.Content),
             _ => throw new BoardException("format must be csv or json"),
         };
-        var searchKey = !string.IsNullOrWhiteSpace(input.SearchKey) ? WatchlistCsv.CleanColumn(input.SearchKey!) : wl.SearchKey;
-        if (!parsed.Columns.Contains(searchKey, StringComparer.OrdinalIgnoreCase))
-            searchKey = parsed.Columns[0];
-
         var mode = input.Mode.ToLowerInvariant();
         var replace = mode == "replace";
+        var searchKey = !string.IsNullOrWhiteSpace(input.SearchKey) ? WatchlistCsv.CleanColumn(input.SearchKey!) : wl.SearchKey;
+        if (!parsed.Columns.Contains(searchKey, StringComparer.OrdinalIgnoreCase))
+        {
+            // A list with rows keeps its key unless the import names another one; only a new, empty list takes the first column.
+            if (!string.IsNullOrWhiteSpace(input.SearchKey) || wl.RowCount > 0)
+                throw new BoardException($"the import has no '{searchKey}' column (the search_key): add it, or name one of its columns as search_key: {string.Join(", ", parsed.Columns.Take(10))}");
+            searchKey = parsed.Columns[0];
+        }
+        if (!replace && wl.RowCount > 0 && !string.Equals(searchKey, wl.SearchKey, StringComparison.OrdinalIgnoreCase))
+            throw new BoardException($"a merge matches rows on the watchlist's own search_key '{wl.SearchKey}': use mode replace to change it");
+        if (!replace && wl.RowCount > 0) parsed = OntoColumns(parsed, wl.Columns);
         var (added, updated, unchanged, removed, skipped, deduped) = await DiffRowsAsync(wl.Id, wl.EntityKind, searchKey, parsed.Rows, replace, ct);
         var totalSkipped = parsed.SkippedRows + skipped;
 
@@ -277,10 +284,9 @@ public sealed class WatchlistService(Db db, Audit audit, MsClient ms, Settings s
         me.Require(Roles.Hunter);
         var existing = (await ListAsync(false, ct))
             .Where(w => w.SourceKind is "sentinel_arm" or "sentinel_kql")
-            .ToDictionary(
-                w => w.SourceConfig.TryGetProperty("sentinel_alias", out var sa) && sa.ValueKind == JsonValueKind.String ? sa.GetString()! : w.Alias,
-                w => w.Alias,
-                StringComparer.OrdinalIgnoreCase);
+            // The same Sentinel watchlist can be imported under two local aliases: show the first.
+            .GroupBy(w => w.SourceConfig.TryGetProperty("sentinel_alias", out var sa) && sa.ValueKind == JsonValueKind.String ? sa.GetString()! : w.Alias, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First().Alias, StringComparer.OrdinalIgnoreCase);
 
         var hasArm = !string.IsNullOrWhiteSpace(settings.Ti.SentinelWorkspaceResourceId)
                      && Catalog.WorkspaceResourceId().IsMatch(settings.Ti.SentinelWorkspaceResourceId!.Trim());
@@ -665,6 +671,15 @@ public sealed class WatchlistService(Db db, Audit audit, MsClient ms, Settings s
         return ("sentinel_kql", sentinelAlias, "Synced via Sentinel Log Analytics _GetWatchlist", key, [.. cols], rows);
     }
 
+    /// <summary>A merge import on the watchlist's columns: its own first (and spelled its way), then the new ones.</summary>
+    private static WatchlistCsv.ParsedTable OntoColumns(WatchlistCsv.ParsedTable t, string[] columns)
+    {
+        var cols = columns.Concat(t.Columns).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (cols.Length > WatchlistCsv.MaxColumns) throw new BoardException($"at most {WatchlistCsv.MaxColumns} columns allowed (the watchlist's and the import's together)");
+        var spelled = cols.ToDictionary(c => c, StringComparer.OrdinalIgnoreCase);
+        return new WatchlistCsv.ParsedTable(cols, t.Rows.Select(r => r.ToDictionary(kv => spelled.GetValueOrDefault(kv.Key, kv.Key), kv => kv.Value, StringComparer.OrdinalIgnoreCase)).ToList(), t.SkippedRows);
+    }
+
     // ── DB helpers ───────────────────────────────────────────────────────────────────────────────
 
     private static void ValidateSentinelKeys(List<Dictionary<string, string>> rows, string searchKey)
@@ -685,9 +700,14 @@ public sealed class WatchlistService(Db db, Audit audit, MsClient ms, Settings s
         DiffRowsAsync(Guid watchlistId, string entityKind, string searchKey, IReadOnlyList<Dictionary<string, string>> rows, bool replace, CancellationToken ct)
     {
         var existing = new Dictionary<string, string>(StringComparer.Ordinal);
+        var existingData = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
         await using (var cmd = db.Command("select search_key_norm, data::text from watchlist_items where watchlist_id = @w").With("w", watchlistId))
         await using (var r = await cmd.ExecuteReaderAsync(ct))
-            while (await r.ReadAsync(ct)) existing[r.GetString(0)] = NormalizeDataJson(r.GetString(1));
+            while (await r.ReadAsync(ct))
+            {
+                existing[r.GetString(0)] = NormalizeDataJson(r.GetString(1));
+                if (!replace) existingData[r.GetString(0)] = ParseData(r.GetString(1));
+            }
 
         var byKey = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
         var order = new List<string>();
@@ -698,7 +718,14 @@ public sealed class WatchlistService(Db db, Audit audit, MsClient ms, Settings s
             if (raw.Length == 0) { skipped++; continue; }
             var norm = WatchlistCsv.NormaliseKey(raw, entityKind);
             if (!byKey.ContainsKey(norm)) order.Add(norm);
-            byKey[norm] = row; // last duplicate row wins
+            // Last duplicate row wins. A merge keeps the stored values of columns the import doesn't have.
+            if (existingData.TryGetValue(norm, out var kept))
+            {
+                var merged = new Dictionary<string, string>(kept, StringComparer.OrdinalIgnoreCase);
+                foreach (var (k, v) in row) merged[k] = v;
+                byKey[norm] = merged;
+            }
+            else byKey[norm] = row;
         }
 
         int added = 0, updated = 0, unchanged = 0;

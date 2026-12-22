@@ -97,8 +97,12 @@ function StageCard({ n, s }: { n: number; s: StageState }) {
 export default function SetupPage() {
   const me = useMe();
   const isAdmin = me?.roles.includes("admin");
-  const [fresh, setFresh] = useState(0);
-  const { data: r, error, loading } = useLiveQuery<Report>(isAdmin ? `/setup${fresh ? `?fresh=true&n=${fresh}` : ""}` : null);
+  const [rechecking, setRechecking] = useState(false);
+  const [recheckErr, setRecheckErr] = useState<string | null>(null);
+  const { data: polled, error } = useLiveQuery<Report>(isAdmin ? "/setup" : null);
+  const [fresh, setFresh] = useState<Report | null>(null);
+  // Each API instance caches its own report, so a poll can still return one older than the run just asked for.
+  const r = fresh && (!polled || Date.parse(fresh.checked_at) > Date.parse(polled.checked_at)) ? fresh : polled;
   const [test, setTest] = useState<TestResult[] | null>(null);
   const [testing, setTesting] = useState(false);
   const [testErr, setTestErr] = useState<string | null>(null);
@@ -111,6 +115,19 @@ export default function SetupPage() {
       </>
     );
   }
+
+  // One fresh run, shown directly. Polling fresh=true would rerun every check each time.
+  const recheck = async () => {
+    setRechecking(true);
+    setRecheckErr(null);
+    try {
+      setFresh(await api<Report>("/setup?fresh=true"));
+    } catch (e) {
+      setRecheckErr(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setRechecking(false);
+    }
+  };
 
   const sendTest = async () => {
     setTesting(true);
@@ -140,11 +157,12 @@ export default function SetupPage() {
           )
         }
       >
-        <Button onClick={() => setFresh(Date.now())} loading={loading && fresh > 0} title="Results are cached for 60 seconds">
+        <Button onClick={() => void recheck()} loading={rechecking} title="Results are cached for 60 seconds">
           Run checks again
         </Button>
       </PageHeader>
       <div className="min-h-0 flex-1 overflow-y-auto">
+        {recheckErr && <ErrorLine>{recheckErr}</ErrorLine>}
         {error && <Empty title="Couldn't run the checks">{error.message}</Empty>}
         {!r && !error && <Empty title="Running checks…" />}
         {r && <Stages checks={r.checks} />}

@@ -68,6 +68,17 @@ public sealed class ConversationGovernor(TeamConfig cfg)
         }
     }
 
+    /// <summary>Gives a reserved turn back: the work was put off (over budget), not done.</summary>
+    public void ReturnTurn(Guid threadId, string agentHandle)
+    {
+        lock (_lock)
+        {
+            if (!_threads.TryGetValue(threadId, out var st)) return;
+            st.TotalAgentReplies = Math.Max(0, st.TotalAgentReplies - 1);
+            st.RepliesByAgent[agentHandle] = Math.Max(0, st.RepliesByAgent.GetValueOrDefault(agentHandle) - 1);
+        }
+    }
+
     public void RecordProactiveThreadStart(Guid threadId, string agentHandle)
     {
         lock (_lock)

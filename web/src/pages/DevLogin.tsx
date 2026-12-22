@@ -1,3 +1,4 @@
+import { resetActivity } from "../lib/idle";
 import { useNavigate } from "react-router";
 
 /**
@@ -23,6 +24,8 @@ export default function DevLogin() {
           key={p.handle}
           onClick={() => {
             sessionStorage.setItem("bb_dev_principal", p.handle);
+            // As a Microsoft sign-in does: otherwise the time since the last session signs this one straight out.
+            resetActivity(localStorage, Date.now());
             navigate("/");
             location.reload();
           }}

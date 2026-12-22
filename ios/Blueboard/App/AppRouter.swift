@@ -72,6 +72,20 @@ final class AppRouter {
         boardChanged()
     }
 
+    /// Opens a route from inside a conversation or incident, on top of the stack being looked at, so Back returns there.
+    /// A sheet covers every stack, so the router's own sheets close first.
+    func push(_ route: AppRoute) {
+        reviewingAction = nil
+        inspectingIntelKey = nil
+        requestingAction = nil
+        switch tab {
+        case .home: homePath.append(route)
+        case .approvals: approvalsPath.append(route)
+        case .activity: activityPath.append(route)
+        case .you: open(route) // no stack of its own
+        }
+    }
+
     /// blueboard://incident/1001, blueboard://approvals/<id>, blueboard://channel/triage, blueboard://thread/<id>,
     /// and the web's own links (https://<board>/approvals#<id>, /channels/<name>#m-<id>, /incidents/<id>) as universal links.
     func handle(url: URL) {

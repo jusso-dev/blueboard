@@ -70,7 +70,7 @@ public sealed partial class PlaybooksApi(
                         detail = s.Detail,
                         after = s.After,
                         suggested_action = s.SuggestedAction,
-                        suggested_action_mode = s.SuggestedAction is { } ak ? PolicyModeFor(eff, ak) : null,
+                        suggested_action_mode = s.SuggestedAction is { } ak ? PolicyReport.DisplayModeOf(ak, eff) : null,
                     }).ToArray(),
                     trigger_count = pbTriggers.Count(t => t.Enabled),
                     triggers = pbTriggers,
@@ -163,16 +163,6 @@ public sealed partial class PlaybooksApi(
 
     // ── Helpers ──────────────────────────────────────────────────────────────────────────────────
 
-    private static string PolicyModeFor(Policy p, string kind)
-    {
-        if (p.Disabled.Contains(kind)) return "disabled";
-        if (p.AutoApprove.Contains(kind)) return "auto";
-        if (p.RequireTwoApprovers.Contains(kind)) return "two_approvers";
-        if (p.Automation.Rules.ContainsKey(kind)) return "conditional";
-        if (p.ActOnInstruction.Contains(kind)) return "on_instruction";
-        return "approval";
-    }
-
     private async Task<Dictionary<string, (int TotalRuns, int ActiveRuns, double? AvgCostUsd)>> LoadRunStatsAsync(CancellationToken ct)
     {
         var map = new Dictionary<string, (int Total, int Active, double CostSum, int CostCount)>(StringComparer.OrdinalIgnoreCase);
@@ -241,7 +231,7 @@ public sealed partial class PlaybooksApi(
             ),
             act_agg as (
               select incident_id, count(*)::int as pending
-              from actions where incident_id in (select incident_id from recent) and status = 'pending_approval'
+              from actions where incident_id in (select incident_id from recent) and status in ('pending_approval', 'approved_once')
               group by incident_id
             ),
             cost_agg as (

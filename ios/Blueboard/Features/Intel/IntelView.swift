@@ -346,7 +346,7 @@ struct IntelView: View {
         actionError = nil
         defer { busyId = nil }
         do {
-            _ = try await store.api.setIntelWatch(id: id, enabled: enabled)
+            try await store.api.setIntelWatch(id: id, enabled: enabled)
             await load()
         } catch {
             actionError = error.localizedDescription

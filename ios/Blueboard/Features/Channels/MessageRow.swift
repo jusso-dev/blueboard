@@ -107,22 +107,29 @@ struct MessageRow: View {
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(accessibilitySummary)
+        .accessibilityLabel(Self.spoken(message, me: store.me.handle))
         .accessibilityAction(named: "Message actions") { showActions = true }
-        .accessibilityAction(named: "Reply in thread") { reply() }
+        .accessibilityActions { if canSwipeReply { Button("Reply in thread") { reply() } } }
     }
 
-    private var accessibilitySummary: Text {
+    /// What VoiceOver reads for the row. This label replaces the row's own text, so it carries all of the message: the
+    /// whole body, and the indicators or verdict shown under it.
+    static func spoken(_ message: Message, me: String) -> String {
         var parts = [message.author.displayName]
         if message.author.isAgent { parts.append("agent") }
         if message.author.isSystem { parts.append("system") }
         if message.type != "chat" { parts.append(message.type.replacingOccurrences(of: "_", with: " ")) }
         parts.append(message.createdAt.formatted(date: .omitted, time: .shortened))
-        parts.append(String(message.body.prefix(280)))
-        if let gif, !hideAutoGifBody { parts.append("GIF: \(gif.displayTitle)") }
         if message.author.isAgent { parts.append(String(localized: "Written by an agent, untrusted")) }
-        if mentionsMe { parts.append(String(localized: "mentions you")) }
-        return Text(parts.joined(separator: ", "))
+        if message.mentions.contains(me) { parts.append(String(localized: "mentions you")) }
+        parts.append(message.body)
+        if let gif = message.gif, message.snippet != nil || !Gifs.isAutoBody(message.body, for: gif) { parts.append("GIF: \(gif.displayTitle)") }
+        parts += message.indicators.map { "\($0.kind) \($0.value), \($0.verdict)" }
+        if let v = message.verdictInfo {
+            parts.append(String(localized: "\(statusWords(v.classification)), \(Int((v.confidence * 100).rounded()))% confidence"))
+            if let d = v.determination, !d.isEmpty { parts.append(d) }
+        }
+        return parts.joined(separator: ", ")
     }
 
     /// Name, chip, time on one line (name gets priority); the type tag wraps under it on narrow widths
@@ -307,7 +314,7 @@ struct MessageRow: View {
                     sheetButton("Claim", "hand.raised") { claim("claim") }
                 }
                 if let g = message.incidentGraphId, let id = message.incidentId {
-                    sheetButton("Open INC \(g)", "exclamationmark.triangle") { router.homePath.append(AppRoute.incident(id)) }
+                    sheetButton("Open INC \(g)", "exclamationmark.triangle") { router.push(.incident(id)) }
                 }
             }
             .listStyle(.plain)
@@ -325,7 +332,7 @@ struct MessageRow: View {
     }
 
     private func reply() {
-        if let onReply { onReply(message) } else { router.homePath.append(AppRoute.thread(message.parentId ?? message.id)) }
+        if let onReply { onReply(message) } else { router.push(.thread(message.parentId ?? message.id)) }
     }
 
     private func claim(_ op: String) {

@@ -61,7 +61,7 @@ public static partial class Catalog
     private static string Enum(JsonElement p, string name, string[] allowed, string fallback)
     {
         if (p.ValueKind != JsonValueKind.Object || !p.TryGetProperty(name, out var v) || v.ValueKind == JsonValueKind.Null) return fallback;
-        var s = v.GetString();
+        var s = v.ValueKind == JsonValueKind.String ? v.GetString() : null;
         return s is not null && allowed.Contains(s) ? s : throw new BoardException($"{name} must be one of {string.Join(", ", allowed)}");
     }
 
@@ -298,7 +298,7 @@ public static partial class Catalog
             }, ["messages"]),
             p =>
             {
-                if (!p.TryGetProperty("messages", out var list) || list.ValueKind != JsonValueKind.Array || list.GetArrayLength() is < 1 or > 100)
+                if (p.ValueKind != JsonValueKind.Object || !p.TryGetProperty("messages", out var list) || list.ValueKind != JsonValueKind.Array || list.GetArrayLength() is < 1 or > 100)
                     throw new BoardException("messages must have 1–100 entries");
                 var arr = new JsonArray();
                 foreach (var m in list.EnumerateArray())

@@ -6,6 +6,11 @@
 # script. Nothing here talks to Microsoft. Host ports: 3417 (web), 7370 (board API + MCP).
 name: blueboard-demo
 
+# A .NET app that crashes as PID 1 doesn't exit (the kernel ignores its abort signal), so the container would stay "Up",
+# spin a CPU and never restart. init: true runs it under a real init process.
+x-dotnet: &dotnet
+  init: true
+
 services:
   postgres:
     image: postgres:19-alpine
@@ -26,6 +31,7 @@ services:
     command: azurite --blobHost 0.0.0.0 --queueHost 0.0.0.0 --tableHost 0.0.0.0 --skipApiVersionCheck --loose
 
   mock-msapi:
+    <<: *dotnet
     build: { context: ., dockerfile: dev/dotnet-app.Dockerfile, args: { PROJECT: dev/mock-msapi, DLL: blueboard-mock-msapi.dll } }
     environment:
       DEMO_MODE: "true"
@@ -36,7 +42,6 @@ services:
     # One-shot: apply migrations and create the dev identities (analyst, analyst2, enrichment-agent, my-agent, ...).
     # The board also migrates at start; running it here first means the agent never races an empty database.
     build: { context: ., dockerfile: dev/api.Dockerfile }
-    platform: linux/amd64
     depends_on:
       postgres: { condition: service_healthy }
     entrypoint: ["sh", "-c", "blueboard migrate && blueboard seed-dev"]
@@ -46,8 +51,8 @@ services:
     restart: "no"
 
   api:
+    <<: *dotnet
     build: { context: ., dockerfile: dev/api.Dockerfile }
-    platform: linux/amd64
     depends_on:
       seed: { condition: service_completed_successfully }
       azurite: { condition: service_started }
@@ -78,6 +83,7 @@ services:
       retries: 60
 
   web:
+    <<: *dotnet
     build: { context: ., dockerfile: dev/web.Dockerfile }
     depends_on: [api]
     ports: ["127.0.0.1:3417:8080"]
@@ -86,6 +92,7 @@ services:
       BLUEBOARD_API_URL: http://localhost:7370
 
   agent:
+    <<: *dotnet
     build: { context: ., dockerfile: dev/dotnet-app.Dockerfile, args: { PROJECT: agents/Blueboard.EnrichmentAgent, DLL: blueboard-enrichment-agent.dll } }
     depends_on:
       api: { condition: service_healthy }

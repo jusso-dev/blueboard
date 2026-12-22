@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import SwiftUI
 import UIKit
 import UserNotifications
 import Testing
@@ -61,6 +62,88 @@ import Testing
         #expect(m.actionId == "7f0c5f1e-9d7a-4a49-9a8c-1a2b3c4d5e6f")
         #expect(m.seqNumber == 42)
         #expect(m.author.isSystem)
+    }
+}
+
+/// Shapes the board really sends or expects, where the app once disagreed.
+@Suite struct BoardContractTests {
+    @Test func incidentWithAKnownExploitedCveDecodes() throws {
+        // api IntelService.AnnotateIncidentAsync: ransomware is a boolean, and kev or epss can be null.
+        let json = """
+        {"id":"i1","graph_id":"1001","display_name":"Exploit on edge device","severity":"high","status":"active",
+         "cves":[{"cve":"CVE-2026-1234","kev":{"known_exploited":true,"due_date":"2026-12-24","ransomware":true,"source":"kev"},
+                  "epss":{"probability_30d":0.97,"percentile":0.99,"source":"epss"}},
+                 {"cve":"CVE-2026-9999","kev":null,"epss":null}]}
+        """
+        let d = try APIClient.decoder.decode(IncidentDetail.self, from: Data(json.utf8))
+        #expect(d.cves?.count == 2)
+        #expect(d.cves?[0].kev?.ransomware == true)
+        #expect(d.cves?[0].epss?.probability30d == 0.97)
+        #expect(d.cves?[1].kev == nil)
+    }
+
+    @Test @MainActor func anActionRequestCarriesOnlyWhatWasChosen() throws {
+        let catalog = try APIClient.decoder.decode([ActionCatalogEntry].self, from: Data("""
+        [{"kind":"update_incident","title":"Update incident","stage":"record","destructive":true,"target":"incident","mode":"approval",
+          "params":{"type":"object","required":["incident_id"],"properties":{"incident_id":{"type":"string"},
+            "status":{"type":"string","enum":["active","inProgress","resolved","redirected"]},
+            "classification":{"type":"string","enum":["truePositive","falsePositive"]},"assigned_to":{"type":"string"}}}},
+         {"kind":"block_indicator","title":"Block","stage":"contain","destructive":true,"target":"indicator","mode":"approval",
+          "params":{"type":"object","required":["indicator_type","value"],"properties":{"value":{"type":"string"},
+            "indicator_type":{"type":"string","enum":["ip","domain"]},
+            "severity":{"type":"string","enum":["Informational","High"],"default":"High"}}}}]
+        """.utf8))
+        // Optional choices with no default stay unset, so they aren't sent.
+        let update = RequestActionSheet.initialParams(for: catalog[0], target: .init(type: "incident", label: "INC 1001", params: ["incident_id": .string("1001")]))
+        #expect(update.strings == ["incident_id": "1001"])
+        // Schema defaults, the target's values and required choices are still filled in.
+        let block = RequestActionSheet.initialParams(for: catalog[1], target: .init(type: "indicator", label: "x", params: ["indicator_type": .string("domain"), "value": .string("evil.example")]))
+        #expect(block.strings == ["indicator_type": "domain", "value": "evil.example", "severity": "High"])
+        let bare = RequestActionSheet.initialParams(for: catalog[1], target: .init(type: "indicator", label: "x", params: [:]))
+        #expect(bare.strings["indicator_type"] == "ip")
+    }
+
+    @Test func scheduleTemplatesAreLocalTimes() {
+        // The board runs cron in the schedule's own time zone, so these are Sydney hours, as in the web's templates.
+        #expect(ScheduleTemplate.timezone == "Australia/Sydney")
+        #expect(ScheduleTemplate.all.map(\.cronExpr) == ["0 8 * * 1-5", "0 12 * * 1-5", "0 17 * * 1-5", "0 7 * * *"])
+    }
+
+    @Test func plusSignsSurviveInQueries() throws {
+        struct NoAuth: CredentialProvider { func authorization(refresh: Bool) async throws -> [String: String] { [:] } }
+        let client = APIClient(baseURL: URL(string: "https://board.test/api")!, credentials: NoAuth())
+        let url = client.url("intel/lookup", query: [.init(name: "key", value: "https://evil.example/a+b c?x=1&y=2")])
+        #expect(url.absoluteString.contains("a%2Bb%20c"))
+        #expect(!url.absoluteString.contains("+"))
+        #expect(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value == "https://evil.example/a+b c?x=1&y=2")
+        #expect(client.url("me").absoluteString == "https://board.test/api/me")
+    }
+
+    @Test @MainActor func voiceOverReadsTheWholeMessage() throws {
+        let long = String(repeating: "word ", count: 100) + "isolate ws-042 now"
+        let json = """
+        {"id":"m1","seq":"1","channel":"triage","author":{"handle":"bot","display_name":"Bot","kind":"agent"},"parent_id":null,
+         "incident_id":null,"incident_graph_id":null,"type":"ioc","body":"\(long)",
+         "payload":{"indicators":[{"kind":"ip","value":"203.0.113.50","verdict":"malicious"}]},
+         "mentions":["ana"],"claim_state":"open","claimed_by":null,"created_at":"2026-12-05T00:00:00Z"}
+        """
+        let spoken = MessageRow.spoken(try APIClient.decoder.decode(Message.self, from: Data(json.utf8)), me: "ana")
+        #expect(spoken.contains("isolate ws-042 now"))
+        #expect(spoken.contains("ip 203.0.113.50, malicious"))
+        #expect(spoken.contains("mentions you"))
+    }
+
+    @Test @MainActor func contentLinksOpenOnTheStackBeingLookedAt() {
+        let r = AppRouter()
+        r.tab = .activity
+        r.activityPath = NavigationPath([AppRoute.thread("t1")])
+        r.push(.incident("i1"))
+        #expect(r.tab == .activity && r.activityPath.count == 2 && r.homePath.isEmpty)
+        // From inside the approval sheet: the sheet closes, or the new screen would sit behind it.
+        r.tab = .home
+        r.reviewingAction = "a1"
+        r.push(.thread("t2"))
+        #expect(r.reviewingAction == nil && r.homePath.count == 1)
     }
 }
 
@@ -599,7 +682,7 @@ func withIsolatedSignedInFlag<T>(_ body: @MainActor () async throws -> T) async 
         #expect(PrivacyCoverWindow.level > UIWindow.Level.normal)
         #expect(PrivacyCoverWindow.level > UIWindow.Level.alert)
         let cover = PrivacyCoverWindow.shared
-        cover.set(true)
+        cover.set(.privacy)
         // The test host runs with a connected scene; the cover window shows over it and goes again.
         if UIApplication.shared.connectedScenes.contains(where: { $0 is UIWindowScene }) {
             #expect(cover.isShowing)
@@ -607,8 +690,36 @@ func withIsolatedSignedInFlag<T>(_ body: @MainActor () async throws -> T) async 
                 .flatMap(\.windows).filter { $0.windowLevel == PrivacyCoverWindow.level && !$0.isHidden }
             #expect(covering.count == 1)
         }
-        cover.set(false)
+        cover.set(nil)
         #expect(!cover.isShowing)
+    }
+
+    @Test func theLockCoversASheetThatIsAlreadyOpen() throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let root = try #require(scene.windows.first { $0.rootViewController != nil }?.rootViewController)
+        let sheet = UIViewController()
+        root.present(sheet, animated: false)
+        defer { sheet.dismiss(animated: false) }
+        #expect(root.presentedViewController === sheet)
+
+        let cover = PrivacyCoverWindow.shared
+        defer { cover.set(nil) }
+        cover.set(.privacy)
+        cover.set(.lock) // returning past the grace period: the same window switches to the lock
+        let top = try #require(scene.windows.filter { !$0.isHidden }.max { $0.windowLevel < $1.windowLevel })
+        #expect(top.rootViewController is UIHostingController<LockScreen>)
+        #expect(top !== sheet.view.window)
+        // VoiceOver reads the lock and nothing underneath it, until the lock comes off.
+        let underneath = scene.windows.filter { $0 !== top }
+        let readable = underneath.filter { !$0.accessibilityElementsHidden }
+        #expect(!underneath.isEmpty)
+        #expect(readable.isEmpty)
+        #expect(!top.accessibilityElementsHidden)
+        // A touch in the middle of the screen lands in the lock's window, not the sheet's.
+        #expect(top.hitTest(CGPoint(x: top.bounds.midX, y: top.bounds.midY), with: nil)?.window === top)
+        cover.set(nil)
+        let stillHidden = underneath.filter { $0.accessibilityElementsHidden }
+        #expect(stillHidden.isEmpty)
     }
 }
 
@@ -1005,6 +1116,113 @@ func withIsolatedSignedInFlag<T>(_ body: @MainActor () async throws -> T) async 
             #expect(r.reviewingAction == nil)
             #expect(r.inspectingIntelKey == nil)
             #expect(r.pendingReply == nil)
+        }
+    }
+
+    /// The app's own views and session against a stub board (shares PushSessionAndUnregisterTests' stub, one at a time).
+    @Suite(.serialized) @MainActor struct LiveBehaviourTests {
+        typealias Stub = PushSessionAndUnregisterTests.MockPushProtocol
+        let api = PushSessionAndUnregisterTests().makeAPI()
+
+        @Test func revertNowUsesTheBoardsWords() async throws {
+            Stub.reset()
+            Stub.handler = { _ in (200, Data("""
+                {"id":"a1","kind":"isolate_device","requested_by":"bot","justification":"j","status":"succeeded","policy_notes":[],
+                 "created_at":"2026-12-05T00:00:00Z"}
+                """.utf8)) }
+            _ = try await api.revertAction(id: "a1", op: .now, note: "n", confirm: " ws-042 ")
+            _ = try await api.revertAction(id: "a1", op: .keep)
+            #expect(Stub.requests.map(\.path) == ["/api/actions/a1/revert", "/api/actions/a1/revert"])
+            let bodies = try Stub.requests.map { try JSONDecoder().decode([String: String].self, from: Data($0.body.utf8)) }
+            #expect(bodies == [["op": "now", "note": "n", "confirm": "ws-042"], ["op": "keep"]])
+        }
+
+        @Test func togglingAnIntelWatchAcceptsTheBoardsShortAnswer() async throws {
+            Stub.reset()
+            Stub.handler = { _ in (200, Data(#"{"id":"w1","enabled":false}"#.utf8)) }
+            try await api.setIntelWatch(id: "w1", enabled: false)
+            #expect(Stub.requests.first?.body == #"{"enabled":false}"#)
+        }
+
+        /// Answers only for its own host, so it can sit in front of URLSession.shared.
+        final class SignOutBoard: URLProtocol, @unchecked Sendable {
+            override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "signout.test" }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+            override func startLoading() {
+                let body = request.url!.path.hasSuffix("config.json")
+                    ? #"{"mode":"dev","api_base_url":"https://signout.test/api"}"#
+                    : #"{"id":"11111111-2222-3333-4444-555555555555","handle":"ana","display_name":"Ana","kind":"human","roles":["poster"]}"#
+                let res = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                client?.urlProtocol(self, didReceive: res, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: Data(body.utf8))
+                client?.urlProtocolDidFinishLoading(self)
+            }
+            override func stopLoading() {}
+        }
+
+        @Test func signingOutNeverShowsASignedInSessionUnderANewGeneration() async { await withIsolatedSignedInFlag {
+            URLProtocol.registerClass(SignOutBoard.self)
+            let kept = SessionStore.sessionKeys.map { ($0, Keychain.get($0)) }
+            defer {
+                URLProtocol.unregisterClass(SignOutBoard.self)
+                kept.forEach { Keychain.set($0.1, for: $0.0) }
+            }
+            let session = SessionStore()
+            await session.connect(to: "https://signout.test")
+            await session.signInDev(handle: "ana")
+            #expect(session.phase == .signedIn)
+
+            // The main view is keyed on the generation: signed in under a new one would build it (and register) again.
+            let before = session.generation
+            let task = Task { await session.signOut(anchor: nil) }
+            while session.generation == before { await Task.yield() }
+            #expect(session.phase != .signedIn)
+            await task.value
+            #expect(session.phase == .needsSignIn)
+        } }
+
+        @Observable @MainActor final class Nav { var path = NavigationPath() }
+
+        struct Host: View {
+            @Bindable var nav: Nav
+            var body: some View { NavigationStack(path: $nav.path) { Text(verbatim: "root").routes() } }
+        }
+
+        private func textView(in view: UIView) -> UITextView? {
+            if let t = view as? UITextView, t.isEditable { return t }
+            return view.subviews.lazy.compactMap { textView(in: $0) }.first
+        }
+
+        private func wait(_ done: () -> Bool) async {
+            for _ in 0..<300 where !done() { try? await Task.sleep(for: .milliseconds(20)) }
+        }
+
+        @Test func aDraftStaysWithItsConversation() async throws {
+            Stub.reset()
+            Stub.handler = { _ in (200, Data(#"{"messages":[],"cursor":null}"#.utf8)) }
+            let me = Me(id: "1", handle: "ana", displayName: "Ana", kind: "human", roles: ["poster"])
+            let store = BoardStore(api: api, me: me, generation: 1, isCurrent: { _ in true }, onSessionExpired: { _ in }, onReconnect: { _ in })
+            let nav = Nav()
+            let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let window = UIWindow(windowScene: scene)
+            window.rootViewController = UIHostingController(rootView: Host(nav: nav).environment(store).environment(AppRouter()).environment(SessionStore()))
+            window.isHidden = false
+            defer { window.isHidden = true; Drafts.store["channel:alpha"] = nil; Drafts.store["channel:beta"] = nil }
+
+            try? await Task.sleep(for: .milliseconds(300)) // a stack drops a path set before it appears
+            nav.path = NavigationPath([AppRoute.channel("alpha")])
+            await wait { textView(in: window) != nil }
+            let alpha = try #require(textView(in: window))
+            alpha.insertText("meant for alpha")
+            await wait { Drafts.store["channel:alpha"] == "meant for alpha" }
+            #expect(Drafts.store["channel:alpha"] == "meant for alpha")
+
+            // A push or the sidebar replaces the route with another of the same kind.
+            nav.path = NavigationPath([AppRoute.channel("beta")])
+            await wait { textView(in: window).map { $0 !== alpha } ?? false }
+            let beta = try #require(textView(in: window))
+            #expect(beta.text.isEmpty)
+            #expect(Drafts.store["channel:beta"] == nil)
         }
     }
 

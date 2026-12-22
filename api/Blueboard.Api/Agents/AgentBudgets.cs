@@ -94,18 +94,23 @@ public sealed class AgentBudgets(Db db, Audit audit, BoardService board, SystemP
 
     // ── metering (board side) ─────────────────────────────────────────────────────────────────────
 
-    /// <summary>Counts one MCP call against the principal's daily metered totals (and its configured per-call price).</summary>
-    public async Task MeterAsync(Guid principalId, string tool, bool error, CancellationToken ct = default)
+    /// <summary>
+    /// Counts one MCP call against the principal's daily metered totals (and its configured per-call price).
+    /// <paramref name="charge"/> is false for a call the budget itself refused: charging those would let an agent that
+    /// polls while blocked for the day run up its month, and use up a top-up before it is granted.
+    /// </summary>
+    public async Task MeterAsync(Guid principalId, string tool, bool error, CancellationToken ct = default, bool charge = true)
     {
+        var price = charge ? prices.ToolPrice(tool) : 0;
         await using var cmd = db.Command("""
             insert into agent_metered_daily as d (principal_id, day, tool, calls, errors, cost_usd)
             values (@p, (now() at time zone 'utc')::date, @t, 1, @e, @c)
             on conflict (principal_id, day, tool) do update
               set calls = d.calls + 1, errors = d.errors + excluded.errors, cost_usd = d.cost_usd + excluded.cost_usd
-            """).With("p", principalId).With("t", tool).With("e", error ? 1 : 0).With("c", (decimal)prices.ToolPrice(tool));
+            """).With("p", principalId).With("t", tool).With("e", error ? 1 : 0).With("c", (decimal)price);
         await cmd.ExecuteNonQueryAsync(ct);
         // A priced tool call is spend: re-check the budget so metered cost alone can trip the cap.
-        if (prices.ToolPrice(tool) > 0) await EvaluateAsync(principalId, ct);
+        if (price > 0) await EvaluateAsync(principalId, ct);
     }
 
     // ── enforcement ───────────────────────────────────────────────────────────────────────────────

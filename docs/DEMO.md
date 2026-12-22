@@ -83,6 +83,6 @@ Add or edit JSON files in [`dev/fixtures/incidents/`](../dev/fixtures/incidents)
 | Port 3417 or 7370 already in use | Stop whatever is using it, or change the host ports in `docker-compose.demo.yml` (and `BLUEBOARD_API_URL` / `CORS_ORIGIN` to match) |
 | "the web host is in dev mode but the API does not accept dev sign-in" | The API isn't up yet, or its `CORS_ORIGIN` doesn't match the web URL. Wait, then reload |
 | No incidents after a minute | `./scripts/demo.sh logs`: the API should log `ingest { ... created = 3 }` |
-| Apple silicon is slow on first start | The Functions base image is amd64 only and runs under emulation |
+| The API container exits with `Fatal error. System.AccessViolationException` on Apple silicon | It was built for amd64 and is running under emulation. Unset `DOCKER_DEFAULT_PLATFORM` and rebuild with `./scripts/demo.sh up`: the image builds natively on arm64 |
 
 CI runs the same stack on every pull request (`demo-smoke` in `.github/workflows/ci.yml`, via [`scripts/demo-smoke.sh`](../scripts/demo-smoke.sh)).

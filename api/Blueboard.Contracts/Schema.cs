@@ -133,6 +133,11 @@ public static class Contract
     {
         if (json.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null) json = EmptyObject;
         if (json.ValueKind != JsonValueKind.Object) throw new ContractException("expected a JSON object");
+        try
+        {
+            if (json.GetRawText().Contains("\\u0000", StringComparison.Ordinal) && HasNul(json)) throw new ContractException("text must not contain NUL characters");
+        }
+        catch (InvalidOperationException) { throw new ContractException("text is not valid Unicode"); } // half a surrogate pair
         T value;
         try
         {
@@ -145,6 +150,15 @@ public static class Contract
         Validate(value);
         return value;
     }
+
+    /// <summary>PostgreSQL stores no NUL in text or jsonb. JSON can only write one as an escape, so callers look for that first.</summary>
+    private static bool HasNul(JsonElement e) => e.ValueKind switch
+    {
+        JsonValueKind.String => e.GetString()!.Contains('\0'),
+        JsonValueKind.Array => e.EnumerateArray().Any(HasNul),
+        JsonValueKind.Object => e.EnumerateObject().Any(p => p.Name.Contains('\0') || HasNul(p.Value)),
+        _ => false,
+    };
 
     /// <summary>Checks a record against the DataAnnotations on its constructor parameters (compiled & cached per type).</summary>
     public static void Validate<T>(T value) where T : class =>

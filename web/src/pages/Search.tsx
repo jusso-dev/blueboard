@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import { ThreadPanel } from "../components/feed";
 import { MessageRow } from "../components/message";
 import { replySummary } from "../lib/chat";
+import { dayRange } from "../lib/forms";
 import { PageHeader } from "../components/shell";
 import { useLiveQuery, type Channel, type Incident, type Message } from "../lib/api";
 import { Button, cx, Empty, Input, Segmented, Select } from "../components/ui";
@@ -42,6 +43,9 @@ export default function SearchPage() {
   const offset = Number(params.get("offset") ?? 0);
   const apiQuery = useMemo(() => {
     const p = new URLSearchParams(params);
+    const range = dayRange(p.get("from"), p.get("to"));
+    if (range.from) p.set("from", range.from);
+    if (range.to) p.set("to", range.to);
     p.set("sort", sort);
     p.set("limit", String(PAGE));
     return p.toString();

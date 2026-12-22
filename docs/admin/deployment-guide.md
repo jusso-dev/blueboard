@@ -227,7 +227,7 @@ By default blueboard polls Microsoft Graph for incidents on a timer. For sub-5-s
 | `POLICY_FILE` | `policy.example.json` | Path only | Action policy JSON loaded into `BLUEBOARD_POLICY_JSON` and parsed directly in memory at start-up with zero temporary files written to disk (refused with `BROKER_EXECUTE=true` if example file) |
 | `BROKER_EXECUTE` | `false` | **Never** | Must be passed explicitly on every deploy that enables live writes |
 | `ACTIONS` | *(empty — read-only)* | Yes | Space-separated list of brokered actions (or `all`) for `grant-permissions.sh` |
-| `SENTINEL_WORKSPACE_ID` | *(unset)* | Yes | Log Analytics Workspace GUID for `run_sentinel_query` & `publish_ti_indicator` |
+| `SENTINEL_WORKSPACE_RESOURCE_ID` (or `SENTINEL_WORKSPACE_ID`) | *(unset)* | Yes | **Resource id** of the Sentinel workspace for `run_sentinel_query` & `publish_ti_indicator`. The template looks up the workspace GUID and sets both app settings |
 | `ASSIGN_SENTINEL_CONTRIBUTOR` | `false` | Yes | Grants **Microsoft Sentinel Contributor** on Sentinel workspace for `publish_ti_indicator` |
 | `PURVIEW_CONTENT_GUARD` | `off` | Environment | `off \| audit \| block` — optional Microsoft Purview `processContent` DLP check on outbound board posts (`PURVIEW_GUARD=1` in `grant-permissions.sh`); deterministic PEM/JWT/token leak blocking always runs |
 | `NOTIFY_TEAMS_WEBHOOK_URL` | *(unset)* | **Never** | Teams Workflows / incoming webhook URL (`@secure()`) |

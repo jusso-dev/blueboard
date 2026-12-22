@@ -1,5 +1,6 @@
 using Blueboard.Contracts;
 using Npgsql;
+using System.Globalization;
 using System.Text.Json;
 using Blueboard.Api.Actions;
 using Blueboard.Api.Board;
@@ -9,7 +10,10 @@ using Blueboard.Api.Data;
 namespace Blueboard.Api.Graph;
 
 public enum UpsertOutcome { Created, Updated, Unchanged }
-public sealed record IngestResult(string Since, int Fetched, int Created, int Updated, int Unchanged);
+/// <summary>Failed: incidents that could not be stored this run (graph id and why). They are kept in kv_state and retried.</summary>
+public sealed record IngestResult(string Since, int Fetched, int Created, int Updated, int Unchanged, IReadOnlyList<IngestFailure>? Failed = null);
+/// <summary>An incident the board could not store: shown on the setup page and retried with backoff until it is stored or gone from Defender.</summary>
+public sealed record IngestFailure(string GraphId, DateTimeOffset? SourceUpdatedAt, string Error, int Attempts, DateTimeOffset FirstAt, DateTimeOffset NextAttemptAt);
 
 /// <summary>
 /// Polls Graph /security/incidents (Defender XDR + Sentinel) and announces new or changed incidents in
@@ -18,6 +22,13 @@ public sealed record IngestResult(string Since, int Fetched, int Created, int Up
 public sealed class Ingest(Db db, BoardService board, MsClient ms, SystemPrincipal system, Settings settings, PlaybookRunner? playbooks = null, Agents.AgentFeedback? feedback = null, RateLimiter? limiter = null, Audit? audit = null)
 {
     private const string CursorKey = KvState.IngestCursor;
+    /// <summary>kv_state: incidents that could not be stored (IngestFailure list).</summary>
+    public const string FailedKey = "ingest.failed";
+    /// <summary>More failures than this isn't a few bad incidents: the run stops and the cursor stays where it is.</summary>
+    internal const int MaxFailed = 100;
+    /// <summary>Each run reads again from this far before the cursor: Graph can show an incident late or two can share a timestamp.</summary>
+    internal static readonly TimeSpan Overlap = TimeSpan.FromMinutes(5);
+    private const int MaxPerRun = 500;
 
     /// <summary>
     /// Fetch a single incident directly from Microsoft Graph using the board's own managed identity and upsert it.
@@ -44,39 +55,152 @@ public sealed class Ingest(Db db, BoardService board, MsClient ms, SystemPrincip
     public Task<(UpsertOutcome Outcome, string GraphId)> SyncOneAsync(string graphId, CancellationToken ct) =>
         SyncOneAsync(graphId, null, ct);
 
+    /// <summary>
+    /// One poll. An incident the board can't store (its data is the problem) is recorded in kv_state and the rest carry on;
+    /// a database, network or cancellation failure stops the run and leaves the cursor where it was.
+    /// </summary>
     public async Task<IngestResult> RunOnceAsync(CancellationToken ct = default)
     {
         var since = await GetCursorAsync(ct);
+        var start = Parse(since) is { } c ? (c - Overlap).UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffffffZ", CultureInfo.InvariantCulture) : since;
         var incidents = new List<JsonElement>();
-        var filter = Uri.EscapeDataString($"lastUpdateDateTime gt {since}");
+        var filter = Uri.EscapeDataString($"lastUpdateDateTime ge {start}");
         string? next = $"/v1.0/security/incidents?$filter={filter}&$expand=alerts&$top=50&$orderby=lastUpdateDateTime asc";
-        while (next is not null && incidents.Count < 500)
+        var newest = (Text: since, At: Parse(since));
+        while (next is not null && incidents.Count < MaxPerRun)
         {
             var page = await ms.SendAsync(MsApi.Graph, next, ct: ct);
             if (page is not { } pg) break;
-            incidents.AddRange(pg.GetProperty("value").EnumerateArray().Select(e => e.Clone()));
+            var rows = pg.GetProperty("value").EnumerateArray().ToList();
+            foreach (var row in rows)
+                if (Str(row, "lastUpdateDateTime") is { } u && Parse(u) is { } at && (newest.At is null || at > newest.At)) newest = (u, at);
+            // The overlap brings back incidents already stored: they don't count towards the cap, so a run always moves on.
+            incidents.AddRange((await NotStoredAsync(rows, ct)).Select(e => e.Clone()));
             next = pg.TryGetProperty("@odata.nextLink", out var nl) ? nl.GetString() : null;
         }
+
         int created = 0, updated = 0, unchanged = 0;
-        var max = since;
+        void Count(UpsertOutcome o) { if (o == UpsertOutcome.Created) created++; else if (o == UpsertOutcome.Updated) updated++; else unchanged++; }
+        var kv = new KvState(db);
+        var before = await kv.GetAsync<List<IngestFailure>>(FailedKey, ct) ?? [];
+        var failed = await StillFailedAsync(before, ct);
+        var failedNow = new List<IngestFailure>();
+        var seen = new HashSet<string>();
         foreach (var inc in incidents)
         {
-            switch (await UpsertAsync(inc, ct))
+            var graphId = Str(inc, "id") ?? "(no id)";
+            seen.Add(graphId);
+            // Read again only because of the overlap: it waits for its next attempt like the older failures.
+            if (failed.TryGetValue(graphId, out var known) && known.SourceUpdatedAt == Time(inc, "lastUpdateDateTime") && known.NextAttemptAt > DateTimeOffset.UtcNow) continue;
+            try
             {
-                case UpsertOutcome.Created: created++; break;
-                case UpsertOutcome.Updated: updated++; break;
-                default: unchanged++; break;
+                Count(await UpsertAsync(inc, ct));
+                failed.Remove(graphId);
             }
-            if (Str(inc, "lastUpdateDateTime") is { } u && string.CompareOrdinal(u, max) > 0) max = u;
+            catch (Exception ex) when (IsDataError(ex))
+            {
+                failedNow.Add(failed[graphId] = Failure(failed.GetValueOrDefault(graphId), graphId, Time(inc, "lastUpdateDateTime"), ex));
+                if (failed.Count > MaxFailed) throw new BoardException($"more than {MaxFailed} incidents could not be stored; stopped without moving on. Latest, {graphId}: {ErrorText.Safe(ex, 150)}");
+            }
         }
-        if (max != since) await SetCursorAsync(max, ct);
-        return new IngestResult(since, incidents.Count, created, updated, unchanged);
+        foreach (var f in failed.Values.Where(f => !seen.Contains(f.GraphId) && f.NextAttemptAt <= DateTimeOffset.UtcNow).OrderBy(f => f.NextAttemptAt).Take(5).ToList())
+        {
+            // The version being tried: what a failure below is about.
+            var version = f.SourceUpdatedAt;
+            try
+            {
+                var inc = await ms.SendAsync(MsApi.Graph, $"/v1.0/security/incidents/{Uri.EscapeDataString(f.GraphId)}?$expand=alerts", ct: ct);
+                if (inc is not { } found) { failed[f.GraphId] = Later(f); continue; }
+                version = Time(found, "lastUpdateDateTime") ?? version;
+                Count(await UpsertAsync(found, ct));
+                failed.Remove(f.GraphId);
+            }
+            catch (BoardException ex) when (ex.UpstreamStatus is not null)
+            {
+                // Deleted or merged in Defender: there is nothing left to store. Any other answer: ask again later, so a few
+                // that Graph keeps refusing don't take every run's places.
+                if (ex.UpstreamStatus == 404) failed.Remove(f.GraphId);
+                else failed[f.GraphId] = Later(f);
+            }
+            catch (Exception ex) when (IsDataError(ex)) { failedNow.Add(failed[f.GraphId] = Failure(f, f.GraphId, version, ex)); }
+        }
+        // Before the cursor moves: a crash between the two reads the incident again rather than forgetting it.
+        if (failed.Count > 0 || before.Count > 0) await kv.SetAsync(FailedKey, failed.Values.OrderBy(f => f.FirstAt).ToList(), ct);
+        if (newest.Text != since) await SetCursorAsync(newest.Text, ct);
+        return new IngestResult(since, incidents.Count, created, updated, unchanged, failedNow);
+    }
+
+    private static IngestFailure Failure(IngestFailure? prev, string graphId, DateTimeOffset? sourceUpdated, Exception ex)
+    {
+        var attempts = (prev?.Attempts ?? 0) + 1;
+        var now = DateTimeOffset.UtcNow;
+        return new IngestFailure(graphId, sourceUpdated?.ToUniversalTime(), ErrorText.Safe(ex), attempts, prev?.FirstAt ?? now, now.AddMinutes(Math.Min(60, Math.Pow(2, attempts))));
+    }
+
+    private static IngestFailure Later(IngestFailure f) =>
+        f with { Attempts = f.Attempts + 1, NextAttemptAt = DateTimeOffset.UtcNow.AddMinutes(Math.Min(60, Math.Pow(2, f.Attempts + 1))) };
+
+    /// <summary>
+    /// The incident itself can't be stored: refused by validation, an unexpected shape, or a value PostgreSQL rejects (data
+    /// exception, constraint, size limit). Everything else (connection, lock, shutdown, cancellation) can succeed later.
+    /// </summary>
+    internal static bool IsDataError(Exception ex) => ex switch
+    {
+        PostgresException pg => pg.SqlState.StartsWith("22", StringComparison.Ordinal) || pg.SqlState.StartsWith("23", StringComparison.Ordinal) || pg.SqlState.StartsWith("54", StringComparison.Ordinal),
+        BoardException or JsonException or FormatException or ArgumentException => true,
+        _ => false,
+    };
+
+    /// <summary>The rows that aren't stored yet at this lastUpdateDateTime (PostgreSQL keeps microseconds, Graph sends 100 ns).</summary>
+    private async Task<List<JsonElement>> NotStoredAsync(List<JsonElement> rows, CancellationToken ct)
+    {
+        var stored = await StoredAsync(rows.Select(r => Str(r, "id")).OfType<string>(), feedback is not null, ct);
+        return rows.Where(r => !(Str(r, "id") is { } id && Time(r, "lastUpdateDateTime") is { } at && stored.TryGetValue(id, out var have) && have.UtcTicks / 10 == at.UtcTicks / 10)).ToList();
+    }
+
+    /// <summary>Failures still worth keeping: one stored since (a later update, or an on-demand sync) is dropped.</summary>
+    private async Task<Dictionary<string, IngestFailure>> StillFailedAsync(List<IngestFailure> failures, CancellationToken ct)
+    {
+        var stored = await StoredAsync(failures.Select(f => f.GraphId), false, ct);
+        return failures.Where(f => !(stored.TryGetValue(f.GraphId, out var have) && (f.SourceUpdatedAt is not { } at || have.UtcTicks / 10 >= at.UtcTicks / 10))).ToDictionary(f => f.GraphId);
+    }
+
+    /// <summary>
+    /// When each stored incident was last updated at the source. <paramref name="withFeedback"/> leaves out a resolved
+    /// incident whose agent verdicts haven't been compared with the outcome: that runs after the incident commits, so a
+    /// crash in between must bring it back.
+    /// </summary>
+    private async Task<Dictionary<string, DateTimeOffset>> StoredAsync(IEnumerable<string> graphIds, bool withFeedback, CancellationToken ct)
+    {
+        var ids = graphIds.Where(i => !i.Contains('\0')).Distinct().ToArray();
+        var map = new Dictionary<string, DateTimeOffset>();
+        if (ids.Length == 0) return map;
+        await using var cmd = db.Command("""
+            select graph_id, updated_at_src from incidents i
+            where graph_id = any(@ids) and updated_at_src is not null and ingest_initialized
+              and not (@fb and status = 'resolved' and classification in ('truePositive', 'falsePositive', 'informationalExpectedActivity')
+                       and exists (select 1 from messages m where m.incident_id = i.id and m.type = 'verdict' and m.created_at < i.updated_at_src)
+                       and not exists (select 1 from agent_resolution_checks c where c.incident_id = i.id and c.classification = i.classification))
+            """).With("ids", ids).With("fb", withFeedback);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct)) map[r.GetString(0)] = r.GetFieldValue<DateTimeOffset>(1);
+        return map;
     }
 
     public Task<UpsertOutcome> UpsertAsync(JsonElement inc, CancellationToken ct = default) => ApplyAsync(inc, false, ct);
 
     private async Task<UpsertOutcome> ApplyAsync(JsonElement inc, bool repair, CancellationToken ct)
     {
+        IncidentEntities entities;
+        JsonElement shown;
+        try
+        {
+            // PostgreSQL can't store NUL in text or jsonb, and evidence (registry values, command lines) can carry one.
+            inc = StripNul(inc);
+            entities = Entities.Extract(inc);
+            shown = Entities.ForMessage(entities);
+        }
+        catch (InvalidOperationException) { throw new BoardException("the incident's evidence has a shape the board can't read"); }
         var graphId = Str(inc, "id") ?? throw new BoardException("incident without id");
         var severity = Str(inc, "severity") ?? "unknown";
         var status = Str(inc, "status") ?? "unknown";
@@ -134,7 +258,6 @@ public sealed class Ingest(Db db, BoardService board, MsClient ms, SystemPrincip
                     incidentId = (Guid)(await up.ExecuteScalarAsync(ct))!;
             }
 
-            var entities = Entities.Extract(inc);
             Guid? root = null;
             if (prev is not null)
             {
@@ -150,10 +273,10 @@ public sealed class Ingest(Db db, BoardService board, MsClient ms, SystemPrincip
                 var alerts = al.ValueKind == JsonValueKind.Array
                     ? string.Join("\n", al.EnumerateArray().Take(10).Select(a => $"- [{Str(a, "severity") ?? "?"}] {Str(a, "title") ?? Str(a, "id")} ({Str(a, "serviceSource") ?? "unknown source"})"))
                     : "";
-                root = await board.PostInTransactionAsync(conn, tx, boardPrincipal, new PostInput("incidents",
+                root = await board.PostInTransactionAsync(conn, tx, boardPrincipal, new PostInput("incidents", Body(
                     $"**{severity.ToUpperInvariant()}** incident {graphId}: {Str(inc, "displayName")}\n\n{Summary(entities)}\n\n{alerts}"
-                    + (safeWebUrl is not null ? $"\n\n[Open in Defender]({safeWebUrl})" : ""),
-                    "incident", Json.Element(new { graph_id = graphId, severity, status, alert_count = alertCount, entities }), null, incidentId.ToString()), system: true, ct);
+                    + (safeWebUrl is not null ? $"\n\n[Open in Defender]({safeWebUrl})" : "")),
+                    "incident", Json.Element(new { graph_id = graphId, severity, status, alert_count = alertCount, entities = shown }), null, incidentId.ToString()), system: true, ct);
             }
             if (!initialized && match is not null)
             {
@@ -180,8 +303,8 @@ public sealed class Ingest(Db db, BoardService board, MsClient ms, SystemPrincip
                 outcome = changes.Count > 0 ? UpsertOutcome.Updated : UpsertOutcome.Unchanged;
                 if (changes.Count > 0)
                     await board.PostInTransactionAsync(conn, tx, boardPrincipal, new PostInput("incidents",
-                        $"Incident {graphId} updated in Defender: {string.Join("; ", changes)}", "status",
-                        Json.Element(new { state = "source_updated", changes, entities }), root, incidentId.ToString()), system: true, ct);
+                        Body($"Incident {graphId} updated in Defender: {string.Join("; ", changes)}"), "status",
+                        Json.Element(new { state = "source_updated", changes, entities = shown }), root, incidentId.ToString()), system: true, ct);
             }
             await tx.CommitAsync(ct);
         }
@@ -192,9 +315,42 @@ public sealed class Ingest(Db db, BoardService board, MsClient ms, SystemPrincip
         return outcome;
     }
 
-    // Existing installations have no first-sight decision marker. Repair from stored evidence in bounded batches.
-    public async Task RepairFirstSightAsync(CancellationToken ct)
+    /// <summary>A board message holds 20,000 characters; titles come from the source, so cut rather than refuse the incident.</summary>
+    private static string Body(string s) => s.Length <= 19_900 ? s : s[..(char.IsHighSurrogate(s[19_899]) ? 19_899 : 19_900)] + "…";
+
+    /// <summary>The same JSON without NUL characters in names or values (unchanged, and not copied, when there are none).</summary>
+    internal static JsonElement StripNul(JsonElement e)
     {
+        if (!e.GetRawText().Contains("\\u0000", StringComparison.Ordinal)) return e;
+        var buffer = new System.Buffers.ArrayBufferWriter<byte>();
+        using (var w = new Utf8JsonWriter(buffer)) Copy(e, w);
+        return Json.ParseElement(System.Text.Encoding.UTF8.GetString(buffer.WrittenSpan));
+
+        static void Copy(JsonElement v, Utf8JsonWriter w)
+        {
+            switch (v.ValueKind)
+            {
+                case JsonValueKind.Object:
+                    w.WriteStartObject();
+                    foreach (var p in v.EnumerateObject()) { w.WritePropertyName(p.Name.Replace("\0", "")); Copy(p.Value, w); }
+                    w.WriteEndObject();
+                    break;
+                case JsonValueKind.Array:
+                    w.WriteStartArray();
+                    foreach (var i in v.EnumerateArray()) Copy(i, w);
+                    w.WriteEndArray();
+                    break;
+                case JsonValueKind.String: w.WriteStringValue(v.GetString()!.Replace("\0", "")); break;
+                default: v.WriteTo(w); break;
+            }
+        }
+    }
+
+    // Existing installations have no first-sight decision marker. Repair from stored evidence in bounded batches.
+    // Returns the incidents that couldn't be repaired, so one of them never stops the others or the playbook sweep after it.
+    public async Task<IReadOnlyList<(string GraphId, string Error)>> RepairFirstSightAsync(CancellationToken ct)
+    {
+        var failed = new List<(string, string)>();
         var batch = new List<JsonElement>();
         await using (var cmd = db.Command("select data::text from incidents where not ingest_initialized and data->>'id' = graph_id order by id limit 25"))
         await using (var reader = await cmd.ExecuteReaderAsync(ct))
@@ -203,7 +359,10 @@ public sealed class Ingest(Db db, BoardService board, MsClient ms, SystemPrincip
                 using var doc = JsonDocument.Parse(reader.GetString(0));
                 batch.Add(doc.RootElement.Clone());
             }
-        foreach (var incident in batch) await ApplyAsync(incident, true, ct);
+        foreach (var incident in batch)
+            try { await ApplyAsync(incident, true, ct); }
+            catch (Exception ex) when (IsDataError(ex)) { failed.Add((Str(incident, "id") ?? "(no id)", ErrorText.Safe(ex))); }
+        return failed;
     }
 
     internal static string Summary(IncidentEntities e)
@@ -236,4 +395,5 @@ public sealed class Ingest(Db db, BoardService board, MsClient ms, SystemPrincip
 
     private static string? Str(JsonElement e, string k) => e.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
     private static DateTimeOffset? Time(JsonElement e, string k) => Str(e, k) is { } s && DateTimeOffset.TryParse(s, out var t) ? t : null;
+    private static DateTimeOffset? Parse(string s) => DateTimeOffset.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var t) ? t : null;
 }

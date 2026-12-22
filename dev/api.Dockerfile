@@ -1,17 +1,19 @@
 # The board's Function App for the local demo, built from the repo.
 # Built from the repo root: docker compose -f docker-compose.demo.yml build api
 #
-# Runtime: the Azure Functions .NET isolated (.NET 10) base image with Azure Functions Core Tools, which runs the
-# published app with `func start`. Why Core Tools and not the image's own host: on the published host images we
-# tested (4.1039 to 4.1055, 19-11-2026) the MCP extension's webhook either needs a host key (401) or fails during
-# initialize with no error (500) when run outside App Service. Core Tools' host serves MCP correctly, matches
-# local development (`func start`), and is what the demo needs; Azure runs the normal Flex Consumption host.
-# The base image is linux/amd64 only (emulated on Apple silicon).
-ARG FUNCTIONS_IMAGE=mcr.microsoft.com/azure-functions/dotnet-isolated:4-dotnet-isolated10.0
-ARG CORE_TOOLS_VERSION=4.0.7030
-ARG CORE_TOOLS_SHA256=22931181a4c2891d0040077b7e27f145a1010bac74193ddec269acbea8a3a782
+# Runtime: Azure Functions Core Tools (`func start`) on the ASP.NET Core 10 image, running the published app. Why Core
+# Tools and not a Functions host image: on the published host images we tested (4.1039 to 4.1055, 19-11-2026) the MCP
+# extension's webhook either needs a host key (401) or fails during initialize with no error (500) when run outside
+# App Service. Core Tools' host serves MCP correctly, matches local development (`func start`), and is what the demo
+# needs; Azure runs the normal Flex Consumption host.
+#
+# Every stage runs natively on amd64 and arm64 (Apple silicon). Don't pin linux/amd64 here: under QEMU both MSBuild and
+# the Functions host crash with a memory access error.
+ARG CORE_TOOLS_VERSION=4.17.0
+ARG CORE_TOOLS_SHA256_AMD64=39a83314502804bcfb70b5a9f280ae9a1afe7fe6a6c33386a05087a2c424ecd3
+ARG CORE_TOOLS_SHA256_ARM64=5cac628fc65beabf8bce9119183bccb0aa5808294f596a9b7cbc839e2e68bfe6
 
-FROM --platform=linux/amd64 mcr.microsoft.com/dotnet/sdk:10.0 AS build
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 COPY global.json ./
 COPY api/Directory.Build.props api/
@@ -25,15 +27,25 @@ RUN rm -f api/Blueboard.Api/local.settings.json \
  && dotnet publish api/Blueboard.Api -c Release -o /out/api \
  && dotnet publish api/Blueboard.Tools -c Release -o /out/tools
 
-FROM --platform=linux/amd64 mcr.microsoft.com/dotnet/sdk:10.0 AS coretools
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0 AS coretools
+ARG TARGETARCH
 ARG CORE_TOOLS_VERSION
-ARG CORE_TOOLS_SHA256
-RUN apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/* \
- && curl -fsSL -o /tmp/ct.zip "https://github.com/Azure/azure-functions-core-tools/releases/download/${CORE_TOOLS_VERSION}/Azure.Functions.Cli.linux-x64.${CORE_TOOLS_VERSION}.zip" \
- && echo "${CORE_TOOLS_SHA256}  /tmp/ct.zip" | sha256sum -c - \
- && mkdir /opt/func && unzip -q /tmp/ct.zip -d /opt/func && chmod +x /opt/func/func /opt/func/gozip 2>/dev/null; rm /tmp/ct.zip
+ARG CORE_TOOLS_SHA256_AMD64
+ARG CORE_TOOLS_SHA256_ARM64
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) arch=x64; sha="$CORE_TOOLS_SHA256_AMD64" ;; \
+      arm64) arch=arm64; sha="$CORE_TOOLS_SHA256_ARM64" ;; \
+      *) echo "unsupported architecture: $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    apt-get update; apt-get install -y --no-install-recommends unzip; rm -rf /var/lib/apt/lists/*; \
+    curl -fsSL -o /tmp/ct.zip "https://github.com/Azure/azure-functions-core-tools/releases/download/${CORE_TOOLS_VERSION}/Azure.Functions.Cli.linux-${arch}.${CORE_TOOLS_VERSION}.zip"; \
+    echo "${sha}  /tmp/ct.zip" | sha256sum -c -; \
+    mkdir /opt/func; unzip -q /tmp/ct.zip -d /opt/func; chmod +x /opt/func/func; rm /tmp/ct.zip
 
-FROM --platform=linux/amd64 ${FUNCTIONS_IMAGE}
+FROM mcr.microsoft.com/dotnet/aspnet:10.0
+# curl: the compose health check.
+RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
 ENV FUNCTIONS_WORKER_RUNTIME=dotnet-isolated \
     FUNCTIONS_CORE_TOOLS_TELEMETRY_OPTOUT=1 \
     DOTNET_CLI_TELEMETRY_OPTOUT=1
@@ -46,6 +58,8 @@ COPY policy.example.json /home/site/policy.json
 WORKDIR /home/site/wwwroot
 EXPOSE 80
 # Settings come from the environment (docker-compose.demo.yml); Core Tools reads them like app settings.
+# --address: Core Tools binds to loopback by default (4.13+), which nothing outside the container can reach; compose
+# publishes the port on the host's 127.0.0.1 only.
 # CORS: the web origin allowed to call the API (Core Tools takes it as a flag, not an app setting).
 ENV CORS_ORIGIN=http://localhost:3417
-ENTRYPOINT ["sh", "-c", "exec /opt/func/func start --port 80 --no-build --dotnet-isolated --cors \"$CORS_ORIGIN\""]
+ENTRYPOINT ["sh", "-c", "exec /opt/func/func start --address 0.0.0.0 --port 80 --no-build --dotnet-isolated --cors \"$CORS_ORIGIN\""]

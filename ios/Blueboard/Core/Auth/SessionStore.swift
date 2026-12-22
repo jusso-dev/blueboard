@@ -199,6 +199,7 @@ final class SessionStore {
         guard phase == .signedIn else { return }
         if let seen, seen != generation { return }
         generation += 1
+        phase = .loading // see signOut
         // The credential is dead, so the board can't be told; unregistering from APNs kills the token instead, and the
         // board drops the device on its next push to it.
         await PushRegistrar.shared.unregister(api: nil)
@@ -209,6 +210,9 @@ final class SessionStore {
     func signOut(anchor: ASPresentationAnchor?) async {
         // Before the first await: a refresh that finishes while the device is being unregistered must not publish.
         generation += 1
+        // With the generation: a signed-in phase under a new generation would build a new main view, which registers this
+        // phone for pushes again while it is being removed.
+        phase = .loading
         SignedInFlag.clear()
         await PushRegistrar.shared.unregister(api: api)
         // Clear the local session before the browser logout: if the app is killed while that page is open, the next
@@ -220,6 +224,7 @@ final class SessionStore {
 
     func forgetBoard() async {
         generation += 1
+        phase = .loading // see signOut
         SignedInFlag.clear()
         await PushRegistrar.shared.unregister(api: api)
         await reset(keepBoard: false)

@@ -187,7 +187,7 @@ struct IncidentDetail: Decodable, Sendable {
     }
 
     struct Cve: Decodable, Hashable, Sendable {
-        struct Kev: Decodable, Hashable, Sendable { var knownExploited: Bool?; var dueDate: String?; var ransomware: String? }
+        struct Kev: Decodable, Hashable, Sendable { var knownExploited: Bool?; var dueDate: String?; var ransomware: Bool? }
         struct Epss: Decodable, Hashable, Sendable {
             var probability30d: Double?
             var percentile: Double?

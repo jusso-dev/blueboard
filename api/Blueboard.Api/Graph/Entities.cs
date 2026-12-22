@@ -172,6 +172,36 @@ public static class Entities
         return Dedupe(e);
     }
 
+    /// <summary>Entities in a board message's payload: well under the 64 KB payload limit, whatever the incident carries.</summary>
+    internal const int MaxMessageChars = 48_000;
+
+    /// <summary>
+    /// The entities as an incident message carries them: every list cut to the same length, small enough to post, with
+    /// entities_omitted saying how many of each were left out. The full set stays in incidents.data (get_incident).
+    /// </summary>
+    internal static JsonElement ForMessage(IncidentEntities e)
+    {
+        for (var max = 100; ; max /= 2)
+        {
+            var omitted = new Dictionary<string, int>();
+            List<T> Cut<T>(string name, List<T> list)
+            {
+                if (list.Count > max) omitted[name] = list.Count - max;
+                return list.Count > max ? list.Take(max).ToList() : list;
+            }
+            var cut = new IncidentEntities(Cut("devices", e.Devices), Cut("users", e.Users), Cut("ips", e.Ips), Cut("urls", e.Urls),
+                Cut("domains", e.Domains), Cut("files", e.Files), Cut("emails", e.Emails), Cut("mitre", e.Mitre))
+            {
+                CloudApps = Cut("cloud_apps", e.CloudApps), AzureResources = Cut("azure_resources", e.AzureResources),
+                DataAssets = Cut("data_assets", e.DataAssets), PurviewSignals = Cut("purview_signals", e.PurviewSignals),
+            };
+            var node = JsonSerializer.SerializeToNode(cut, Core.Json.Options)!.AsObject();
+            if (omitted.Count > 0) node["entities_omitted"] = JsonSerializer.SerializeToNode(omitted);
+            var json = Core.Json.Element(node);
+            if (json.GetRawText().Length <= MaxMessageChars || max == 0) return json;
+        }
+    }
+
     private static void AddDevice(IncidentEntities e, string? id, string? name)
     {
         if (id is null && name is null) return;

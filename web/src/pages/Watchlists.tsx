@@ -1,4 +1,4 @@
-import { useId, useMemo, useState, type DragEvent } from "react";
+import { useId, useMemo, useRef, useState, type DragEvent } from "react";
 import { Link } from "react-router";
 import { PageHeader, useMe } from "../components/shell";
 import { api, download, refreshAll, showsError, useLiveQuery } from "../lib/api";
@@ -177,7 +177,7 @@ function YourWatchlists({
       </aside>
 
       <div className="min-w-0">
-        {selectedAlias && <WatchlistDetailPane alias={selectedAlias} canEdit={canEdit} onDeleted={() => onSelect(lists.find((x) => x.alias !== selectedAlias)?.alias ?? "")} />}
+        {selectedAlias && <WatchlistDetailPane key={selectedAlias} alias={selectedAlias} canEdit={canEdit} onDeleted={() => onSelect(lists.find((x) => x.alias !== selectedAlias)?.alias ?? "")} />}
       </div>
     </div>
   );
@@ -196,9 +196,15 @@ function WatchlistDetailPane({ alias, canEdit, onDeleted }: { alias: string; can
     return `/watchlists/${encodeURIComponent(alias)}?${p.toString()}`;
   }, [alias, search]);
 
-  const { data, error } = useLiveQuery<WatchlistDetail>(query);
+  const { data: current, error } = useLiveQuery<WatchlistDetail>(query);
+  // Each search is a new query with no data yet. Keep the pane up meanwhile (from the last answer):
+  // replacing it with a spinner would unmount the search box after every character. Its rows aren't this search's, though.
+  const [last, setLast] = useState<WatchlistDetail | undefined>(undefined);
+  if (current && current !== last) setLast(current);
+  const data = current ?? last;
   const wl = data?.watchlist;
-  const items = data?.items ?? [];
+  const items = current?.items ?? [];
+  const failure = error?.message;
 
   const run = async (key: string, fn: () => Promise<unknown>) => {
     setBusy(key);
@@ -366,7 +372,13 @@ function WatchlistDetailPane({ alias, canEdit, onDeleted }: { alias: string; can
         </form>
       )}
 
-      {items.length === 0 ? (
+      {!current ? (
+        failure ? (
+          <Empty title="Search failed">{failure}</Empty>
+        ) : (
+          <Loading />
+        )
+      ) : items.length === 0 ? (
         <Empty title={search.trim() ? "No matching rows" : "This watchlist has no rows yet"}>
           {search.trim() ? "Try another search query." : "Add a row above, import a CSV/JSON file, or click Sync now."}
         </Empty>
@@ -659,6 +671,9 @@ function CsvJsonImporter({
   const [mode, setMode] = useState<"replace" | "merge">("replace");
   const [searchKey, setSearchKey] = useState("");
   const [content, setContent] = useState("");
+  const [aliasEdited, setAliasEdited] = useState(false);
+  /** A list this form already created, so retrying after a failed import doesn't fail with "already exists". */
+  const created = useRef<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [preview, setPreview] = useState<WatchlistImportPreview | null>(null);
   const [busy, setBusy] = useState(false);
@@ -694,7 +709,10 @@ function CsvJsonImporter({
         alias = slugifyAlias(newAlias || newName);
         if (!alias) throw new Error("Enter a watchlist name or alias first.");
         if (!dryRun) {
-          await api("/watchlists", {
+          if (created.current === alias) {
+            // A retry: the name or entity kind may have been corrected since the list was made.
+            await api(`/watchlists/${encodeURIComponent(alias)}`, { method: "PUT", body: JSON.stringify({ name: newName.trim() || alias, entity_kind: entityKind }) });
+          } else await api("/watchlists", {
             method: "POST",
             body: JSON.stringify({
               alias,
@@ -703,6 +721,7 @@ function CsvJsonImporter({
               search_key: searchKey.trim() || "value",
             }),
           });
+          created.current = alias;
         } else {
           // For dry-run against a brand-new watchlist, preview locally if it doesn't exist yet
           const existingHit = existing.find((x) => x.alias === alias);
@@ -789,14 +808,14 @@ function CsvJsonImporter({
               value={newName}
               onChange={(e) => {
                 setNewName(e.target.value);
-                if (!newAlias) setNewAlias(slugifyAlias(e.target.value));
+                if (!aliasEdited) setNewAlias(slugifyAlias(e.target.value));
               }}
               placeholder="e.g. Finance Approvers"
             />
           </div>
           <div>
             <label htmlFor={`${fid}-f5`} className="mb-1 block text-xs text-ink-2">Alias</label>
-            <Input id={`${fid}-f5`} className="w-full font-mono" value={newAlias} onChange={(e) => setNewAlias(e.target.value)} placeholder="finance-approvers" />
+            <Input id={`${fid}-f5`} className="w-full font-mono" value={newAlias} onChange={(e) => { setNewAlias(e.target.value); setAliasEdited(e.target.value !== ""); }} placeholder="finance-approvers" />
           </div>
           <div>
             <label htmlFor={`${fid}-f6`} className="mb-1 block text-xs text-ink-2">Entity kind</label>

@@ -231,7 +231,12 @@ app.MapGet("/api/v1/logs", () => Results.Json(new object[]
 var tickets = new ConcurrentDictionary<string, JsonObject>();
 var ticketSeq = 10000;
 app.MapPost("/oauth_token.do", () => Results.Json(new { access_token = "mock-not-a-token", token_type = "Bearer", expires_in = 1800 }));
-app.MapGet("/api/now/table/{table}", (string table) => Results.Json(new { result = tickets.Values.Take(1).Select(t => t.DeepClone()) }));
+app.MapGet("/api/now/table/{table}", (string table, HttpRequest req) =>
+{
+    var q = req.Query["sysparm_query"].ToString();
+    return Results.Json(new { result = tickets.Values.Where(t => q.Length == 0 || q.Contains($"correlation_id={t["correlation_id"]}", StringComparison.Ordinal)).Take(1).Select(t => t.DeepClone()) });
+});
+app.MapGet("/api/now/table/{table}/{sysId}", (string table, string sysId) => tickets.TryGetValue(sysId, out var t) ? Results.Json(new { result = t.DeepClone() }) : NotFound());
 app.MapPost("/api/now/table/{table}", async (string table, HttpRequest req) =>
 {
     var body = (await JsonNode.ParseAsync(req.Body))?.AsObject() ?? new JsonObject();
@@ -247,9 +252,16 @@ app.MapMethods("/api/now/table/{table}/{sysId}", ["PATCH"], async (string table,
 {
     var body = await JsonNode.ParseAsync(req.Body);
     writes.Enqueue(new { at = DateTimeOffset.UtcNow, method = "PATCH", path = req.Path.Value, body });
-    return tickets.ContainsKey(sysId) ? Results.Json(new { result = new { sys_id = sysId } }) : NotFound();
+    if (!tickets.TryGetValue(sysId, out var ticket)) return NotFound();
+    // Work notes are a journal: a write adds an entry.
+    if (body?["work_notes"]?.GetValue<string>() is { } note) ticket["work_notes"] = $"{note}\n\n{ticket["work_notes"]}";
+    return Results.Json(new { result = new { sys_id = sysId } });
 });
 var jiraSeq = 0;
+var jiraComments = new ConcurrentDictionary<string, ConcurrentQueue<JsonNode?>>();
+app.MapGet("/rest/api/3/search/jql", () => Results.Json(new { issues = Array.Empty<object>() }));
+app.MapGet("/rest/api/3/issue/{id}", (string id) => Results.Json(new { id, fields = new { status = new { statusCategory = new { key = "new" } } } }));
+app.MapGet("/rest/api/3/issue/{id}/comment", (string id) => Results.Json(new { comments = jiraComments.GetValueOrDefault(id)?.Select(b => new { body = b?.DeepClone() }).ToArray() ?? [] }));
 app.MapGet("/rest/api/3/project/{key}", (string key) => Results.Json(new { id = "10000", key, name = "Security Operations" }));
 app.MapPost("/rest/api/3/issue", async (HttpRequest req) =>
 {
@@ -260,7 +272,9 @@ app.MapPost("/rest/api/3/issue", async (HttpRequest req) =>
 });
 app.MapPost("/rest/api/3/issue/{id}/comment", async (string id, HttpRequest req) =>
 {
-    writes.Enqueue(new { at = DateTimeOffset.UtcNow, method = "POST", path = req.Path.Value, body = await JsonNode.ParseAsync(req.Body) });
+    var body = await JsonNode.ParseAsync(req.Body);
+    writes.Enqueue(new { at = DateTimeOffset.UtcNow, method = "POST", path = req.Path.Value, body });
+    jiraComments.GetOrAdd(id, _ => new()).Enqueue(body?["body"]?.DeepClone());
     return Results.Json(new { id = Guid.NewGuid().ToString("N")[..8] }, statusCode: 201);
 });
 app.MapPost("/rest/api/3/issue/{id}/transitions", () => Results.NoContent());

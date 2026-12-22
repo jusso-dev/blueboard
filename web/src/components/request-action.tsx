@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { api, type ApiError, refreshAll, useLiveQuery, type Action, type Assessment, type CatalogEntry, type JsonSchema } from "../lib/api";
-import { actionsFor, initialParams, MIN_JUSTIFICATION, MODE_WORDS, type ActionTarget } from "../lib/actions";
+import { actionTitle, actionsFor, initialParams, MIN_JUSTIFICATION, MODE_WORDS, type ActionTarget } from "../lib/actions";
 import { useMe } from "./shell";
 import { Button, cx, ErrorLine, Input, Select, Tag } from "./ui";
 
@@ -44,7 +44,9 @@ export function RequestActionButton({
   label?: string;
 }) {
   const canRequest = useCanRequest();
-  const [open, setOpen] = useState(false);
+  // The targets as they were when the panel opened: the incident is polled, and a list that reorders under an open form
+  // would point it at a different device or user.
+  const [open, setOpen] = useState<[ActionTarget, ...ActionTarget[]] | null>(null);
   const [only] = targets;
   if (!canRequest || !only) return null;
   return (
@@ -52,13 +54,13 @@ export function RequestActionButton({
       <Button
         size={size}
         variant={size === "sm" ? "ghost" : "secondary"}
-        onClick={() => setOpen(true)}
+        onClick={() => setOpen([only, ...targets.slice(1)])}
         aria-haspopup="dialog"
         aria-label={targets.length === 1 ? `Request action on ${only.type} ${only.label}` : undefined}
       >
         {label}
       </Button>
-      {open && <RequestActionPanel targets={[only, ...targets.slice(1)]} incident={incident} onClose={() => setOpen(false)} />}
+      {open && <RequestActionPanel targets={open} incident={incident} onClose={() => setOpen(null)} />}
     </>
   );
 }
@@ -72,7 +74,13 @@ function RequestActionPanel({ targets, incident, onClose }: { targets: [ActionTa
   const target = targets[targetIdx] ?? targets[0];
   const choices = useMemo(() => (catalog ? actionsFor(catalog, target.type) : []), [catalog, target.type]);
   const [kind, setKind] = useState("");
-  const def = choices.find((c) => c.kind === kind) ?? choices[0];
+  // Only an untouched panel falls back to the first action: if policy withdraws the chosen one, say so instead of
+  // quietly filing a different action with this justification.
+  const def = kind ? choices.find((c) => c.kind === kind) : choices[0];
+  const firstKind = choices[0]?.kind;
+  useEffect(() => {
+    if (!kind && firstKind) setKind(firstKind);
+  }, [kind, firstKind]);
   const [params, setParams] = useState<Record<string, unknown>>({});
   const [justification, setJustification] = useState("");
   const [lastPreview, setPreview] = useState<Assessment | null>(null);
@@ -164,7 +172,11 @@ function RequestActionPanel({ targets, incident, onClose }: { targets: [ActionTa
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 max-sm:px-4 py-4">
           {targets.length > 1 && (
             <Field label="Target" htmlFor={`${titleId}-target`}>
-              <Select id={`${titleId}-target`} className="w-full" value={targetIdx} onChange={(e) => setTargetIdx(Number(e.target.value))}>
+              <Select id={`${titleId}-target`} className="w-full" value={targetIdx} onChange={(e) => {
+                  const i = Number(e.target.value);
+                  setTargetIdx(i);
+                  if (targets[i]?.type !== target.type) setKind("");
+                }}>
                 {targets.map((t, i) => (
                   <option key={i} value={i}>
                     {t.type}: {t.label}
@@ -182,6 +194,14 @@ function RequestActionPanel({ targets, incident, onClose }: { targets: [ActionTa
 
           {catErr && <ErrorLine>{catErr.message}</ErrorLine>}
           {catalog && choices.length === 0 && <p className="text-ui text-muted">Policy allows no actions on a {target.type}.</p>}
+          {catalog && kind && !def && choices.length > 0 && (
+            <div role="alert" className="space-y-2">
+              <p className="text-ui text-warning">Policy no longer allows {actionTitle(kind)} here.</p>
+              <Button type="button" size="sm" onClick={() => setKind("")}>
+                Choose another action
+              </Button>
+            </div>
+          )}
           {def && (
             <>
               <Field label="Action" htmlFor={`${titleId}-kind`}>
@@ -320,6 +340,8 @@ export function SchemaFields({
             <Field key={name} label={label} htmlFor={id}>
               <Select id={id} className="w-full" value={String(v ?? "")} onChange={(e) => set(e.target.value)} required={required.has(name)}>
                 {!required.has(name) && p.default === undefined && <option value="">(leave unchanged)</option>}
+                {/* Without this the browser shows the first option while nothing is set. */}
+                {required.has(name) && v === undefined && <option value="">Choose…</option>}
                 {p.enum.map((o) => (
                   <option key={o} value={o}>
                     {o}

@@ -1,7 +1,7 @@
 import { Link } from "react-router";
 import { useMemo, useState } from "react";
 import { PageHeader, useMe } from "../components/shell";
-import { api, refreshAll, showsError, useLiveQuery } from "../lib/api";
+import { api, ApiError, refreshAll, showsError, useLiveQuery } from "../lib/api";
 import { Button, cx, Empty, ErrorLine, Input, KindBadge, Select, Tag, Time } from "../components/ui";
 
 type SharedMemory = {
@@ -86,6 +86,7 @@ export default function MemoryPage() {
       refreshAll();
     } catch (e) {
       setErr((e as Error).message);
+      if (e instanceof ApiError && e.status === 409) refreshAll(); // someone changed it: show what they wrote
     } finally {
       setBusyId(null);
     }
@@ -224,7 +225,7 @@ export default function MemoryPage() {
                         size="sm"
                         variant={m.verified ? "ghost" : "secondary"}
                         disabled={busyId === m.id}
-                        onClick={() => void mutate(m.id, () => api(`/memories/${m.id}/verify`, { method: "POST", body: JSON.stringify({ verified: !m.verified }) }))}
+                        onClick={() => void mutate(m.id, () => api(`/memories/${m.id}/verify`, { method: "POST", body: JSON.stringify({ verified: !m.verified, updated_at: m.updated_at }) }))}
                       >
                         {m.verified ? "Unverify" : "Verify"}
                       </Button>

@@ -211,6 +211,30 @@ public sealed partial class BoardService(Db db, Audit audit, Settings settings, 
     /// </summary>
     internal const long FeedLock = 7340003;
 
+    /// <summary>Throws when a person's or agent's text contains a credential (<see cref="DetectSecretLeak"/>).</summary>
+    public static void RefuseSecrets(string? text)
+    {
+        if (DetectSecretLeak(text) is not null)
+            throw new BoardException("refusing to post raw credentials, private keys or bearer tokens to the shared board") { Bucket = Mcp.McpObserver.SecretLeakBucket };
+    }
+
+    /// <summary>
+    /// The content checks of a post, for text a participant wrote that the board then posts as itself (an action
+    /// justification, a playbook run's context): system posts skip these checks.
+    /// </summary>
+    public async Task GuardTextAsync(Principal author, string channel, string? text, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        RefuseSecrets(text);
+        if (purview is not null) await purview.InspectPostAsync(author, new PostInput(channel, text), ct);
+    }
+
+    /// <summary>Spend one of the caller's post tokens for board messages posted at their request.</summary>
+    public async Task TakePostTokenAsync(Principal author, CancellationToken ct = default)
+    {
+        if (limiter is not null) await limiter.TakeAsync(author, "post", ct);
+    }
+
     public async Task<Message> PostAsync(Principal author, PostInput input, bool system = false, CancellationToken ct = default)
     {
         if (!system && limiter is not null) await limiter.TakeAsync(author, "post", ct);

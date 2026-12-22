@@ -15,6 +15,7 @@
 #   TI_SENTINEL_ENABLED, TI_EXPOSURE_ENABLED, TI_MSTI_ENABLED=false   threat intel sources (docs/THREAT_INTEL.md)
 #   NVD_API_KEY=…           optional, raises the NVD rate limit
 #   SENTINEL_WORKSPACE_ID=… resource id of the Sentinel workspace for publish_ti_indicator
+#                           (SENTINEL_WORKSPACE_RESOURCE_ID works too)
 #   ASSIGN_SENTINEL_CONTRIBUTOR=false   give the board Microsoft Sentinel Contributor on that workspace
 #   BB_RELEASE=vX.Y.Z       deploy that GitHub release's packages (checksums verified; build provenance too when the
 #                           GitHub CLI is signed in) instead of building from source. Needs only az, jq, curl and zip,
@@ -63,7 +64,7 @@
 # configuration (set one empty, e.g. NOTIFY_MAIL_TO=, to clear it). Not remembered: BROKER_EXECUTE (dry run unless
 # you pass it, so a redeploy never undoes an emergency BROKER_EXECUTE=false), BB_ALLOW_DIRTY, BB_YES, and the secure
 # values, which you pass on every run: if one was passed last time and not this time, deploy.sh warns that this
-# deploy clears it.
+# deploy clears it. A connector whose required secret is missing stops the deploy instead: the API can't start with it.
 #
 # Steps (each is safe to repeat):
 #   1. checks            5. sign-in: the web app's redirect URI on the app registration
@@ -200,6 +201,15 @@ if [[ -z "${APNS_AUTH_KEY:-}" && -n "${APNS_AUTH_KEY_FILE:-}" ]]; then
   # An empty key would deploy with push silently turned off.
   [[ -n "$APNS_AUTH_KEY" ]] || die "APNS_AUTH_KEY_FILE is empty"
 fi
+# A connector with its URL but not its secret stops the API at start-up (Core/ConnectorSettings.cs), and the URL may be
+# remembered while the secret never is: refuse before anything is deployed.
+need_secret() { # <url setting> <secret setting>
+  [[ -z "${!1:-}" || -n "${!2:-}" ]] ||
+    die "$1 is set (or remembered) but $2 isn't, and the API won't start that way. Pass $2 again (it is never stored), or set $1= to turn that connector off"
+}
+[[ "${OKTA_AUTH_MODE:-}" != "ssws" ]] || need_secret OKTA_ORG_URL OKTA_API_TOKEN
+need_secret SERVICENOW_INSTANCE_URL SERVICENOW_CLIENT_SECRET
+need_secret JIRA_BASE_URL JIRA_API_TOKEN
 passed=""
 for v in NOTIFY_TEAMS_WEBHOOK_URL NOTIFY_WEBHOOK_URL NOTIFY_WEBHOOK_SECRET NVD_API_KEY WEBHOOK_SIGNING_KEY \
   OKTA_API_TOKEN SERVICENOW_CLIENT_SECRET SERVICENOW_WEBHOOK_SECRET JIRA_API_TOKEN JIRA_WEBHOOK_SECRET APNS_AUTH_KEY; do
@@ -292,7 +302,11 @@ for v in LOCATION WEB_SKU PREFIX INGEST_ENABLED POLICY_FILE SENTINEL_WORKSPACE_I
   ALERT_EMAILS DB_RUNTIME_ROLE RETENTION_DAYS FRONT_DOOR WAF_MODE API_WAF_BODY_CHECK ALLOWED_COUNTRIES \
   TLS_MIN_VERSION PG_AUDIT_LOG SESSION_IDLE_MINUTES INACTIVE_DISABLE_DAYS \
   WEBHOOK_ALLOWED_HOSTS TI_PWNWATCH_ENABLED TI_KEV_ENABLED TI_EPSS_ENABLED TI_NVD_ENABLED TI_OSV_ENABLED \
-  TI_SENTINEL_ENABLED TI_EXPOSURE_ENABLED TI_MSTI_ENABLED; do
+  TI_SENTINEL_ENABLED TI_EXPOSURE_ENABLED TI_MSTI_ENABLED \
+  APNS_TEAM_ID APNS_KEY_ID APNS_BUNDLE_ID \
+  OKTA_ORG_URL OKTA_CUSTOM_DOMAIN OKTA_AUTH_MODE OKTA_CLIENT_ID OKTA_SIGNING_KEY_URL OKTA_JWK_KID \
+  SERVICENOW_INSTANCE_URL SERVICENOW_CLIENT_ID SERVICENOW_TABLE SERVICENOW_ASSIGNMENT_GROUP \
+  JIRA_BASE_URL JIRA_EMAIL JIRA_PROJECT_KEY TICKET_MIN_SEVERITY TICKET_ON_PLAYBOOK TICKET_ON_ACTION_APPROVED; do
   state_set "$v" "${!v:-}"
 done
 [[ -n "${DEPLOYER_IP_DETECTED:-}" ]] || state_set DEPLOYER_IP_RANGES "${DEPLOYER_IP_RANGES:-}"

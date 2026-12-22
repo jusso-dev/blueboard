@@ -17,6 +17,9 @@ struct SchedulesView: View {
     @State private var showCreate = false
     @State private var editingSchedule: ScheduleRow?
     @State private var historySchedule: ScheduleRow?
+    /// The revert whose target the board asked to have typed back, and what's typed so far.
+    @State private var confirmingRevert: String?
+    @State private var confirmText = ""
 
     enum Tab: String, CaseIterable, Identifiable {
         case recurring, upcoming, system
@@ -249,6 +252,12 @@ struct SchedulesView: View {
                             Text("Reverts \(rv.revertAt, format: .relative(presentation: .numeric, unitsStyle: .abbreviated)) · @\(rv.requestedBy)")
                                 .font(.caption).foregroundStyle(.secondary)
                             if ov.canApprove {
+                                if confirmingRevert == rv.actionId {
+                                    TextField("Type the target to confirm", text: $confirmText)
+                                        .font(.callout.monospaced())
+                                        .textInputAutocapitalization(.never)
+                                        .autocorrectionDisabled()
+                                }
                                 HStack(spacing: 10) {
                                     OperationPillButton(
                                         title: "Keep",
@@ -256,15 +265,16 @@ struct SchedulesView: View {
                                         style: .secondary,
                                         loading: busyId == "keep:\(rv.actionId)"
                                     ) {
-                                        Task { await revert(rv.actionId, op: "keep") }
+                                        Task { await revert(rv, op: .keep) }
                                     }
                                     OperationPillButton(
                                         title: "Revert now",
                                         systemImage: "arrow.uturn.backward",
                                         style: .destructive,
-                                        loading: busyId == "rev:\(rv.actionId)"
+                                        loading: busyId == "rev:\(rv.actionId)",
+                                        disabled: confirmingRevert == rv.actionId && confirmText.trimmingCharacters(in: .whitespaces).isEmpty
                                     ) {
-                                        Task { await revert(rv.actionId, op: "revert_now") }
+                                        Task { await revert(rv, op: .now) }
                                     }
                                 }
                                 .padding(.top, 2)
@@ -410,13 +420,28 @@ struct SchedulesView: View {
         }
     }
 
-    private func revert(_ actionId: String, op: String) async {
-        busyId = "\(op == "keep" ? "keep" : "rev"):\(actionId)"; actionError = nil
+    private func revert(_ rv: ScheduledRevertItem, op: BoardAPI.RevertOp) async {
+        guard busyId == nil else { return }
+        busyId = "\(op == .keep ? "keep" : "rev"):\(rv.actionId)"; actionError = nil
         defer { busyId = nil }
+        // Revert now is this person's approval of the reverse action, so it needs the device owner, as approving does.
+        if op == .now, await !AppLock.authenticate(reason: String(localized: "Revert \(ActionText.title(rv.kind))")) {
+            actionError = AppLock.hasPasscode
+                ? String(localized: "Reverting needs Face ID, Touch ID or your passcode.")
+                : String(localized: "Set a passcode on this iPhone to revert actions.")
+            return
+        }
         do {
-            _ = try await store.api.revertAction(id: actionId, op: op, note: "From Blueboard iOS Schedules")
+            _ = try await store.api.revertAction(id: rv.actionId, op: op, note: "From Blueboard iOS Schedules",
+                                                 confirm: op == .now && confirmingRevert == rv.actionId ? confirmText : nil)
+            confirmingRevert = nil
             await load()
         } catch {
+            // The reverse action is in policy's confirm_target: ask for the target, as the web does.
+            if op == .now, confirmingRevert != rv.actionId, error.localizedDescription.contains("to confirm Revert now") {
+                confirmingRevert = rv.actionId
+                confirmText = ""
+            }
             actionError = error.localizedDescription
         }
     }
@@ -473,6 +498,35 @@ private struct ScheduleHistorySheet: View {
     }
 }
 
+/// Starting points for a new schedule. The board runs a cron expression in the schedule's own time zone, so these are
+/// local times in `timezone`, the same as the web's templates.
+struct ScheduleTemplate: Identifiable, Sendable {
+    static let timezone = "Australia/Sydney"
+
+    let title: LocalizedStringResource
+    let name: String
+    let kind: String
+    let cronExpr: String
+    let channel: String
+    var prompt: String?
+    var playbookId: String?
+    var id: String { name }
+
+    static let all: [ScheduleTemplate] = [
+        .init(title: "Morning news & emerging threats (weekdays)", name: "Morning news & emerging threats sweep",
+              kind: "agent_prompt", cronExpr: "0 8 * * 1-5", channel: "intel",
+              prompt: "Check the last 24h of threat intel findings, CISA KEV additions, and our configured tech-stack watches. For any CVE or active campaign overlapping our environment, run exposure checks and post a concise morning brief."),
+        .init(title: "Midday environment & exposure check", name: "Midday environment & exposure check",
+              kind: "agent_prompt", cronExpr: "0 12 * * 1-5", channel: "triage",
+              prompt: "Review open incidents, check VIP/HighValueAssets watchlist overlaps, and sweep Defender/Sentinel for unusual sign-ins or exposure changes over the last 6 hours."),
+        .init(title: "End-of-day SOC handover", name: "End-of-day SOC handover",
+              kind: "agent_prompt", cronExpr: "0 17 * * 1-5", channel: "general",
+              prompt: "Post a concise end-of-day handover covering the last 12 hours: incidents triaged, open work, pending human approvals, and emerging threats to watch."),
+        .init(title: "Daily threat brief playbook", name: "Daily threat brief playbook",
+              kind: "playbook", cronExpr: "0 7 * * *", channel: "intel", playbookId: "scheduled-threat-brief"),
+    ]
+}
+
 private struct ScheduleEditorSheet: View {
     let existing: ScheduleRow?
     let playbooks: [PlaybookCatalogEntry]
@@ -510,8 +564,8 @@ private struct ScheduleEditorSheet: View {
         _name = State(initialValue: existing?.name ?? "Morning news & emerging threats sweep")
         _description = State(initialValue: existing?.description ?? "")
         _kind = State(initialValue: existing?.kind ?? "agent_prompt")
-        _cronExpr = State(initialValue: existing?.cronExpr ?? "0 22 * * 0-4")
-        _timezone = State(initialValue: existing?.timezone ?? "Australia/Sydney")
+        _cronExpr = State(initialValue: existing?.cronExpr ?? "0 8 * * 1-5")
+        _timezone = State(initialValue: existing?.timezone ?? ScheduleTemplate.timezone)
         _channel = State(initialValue: existing?.channel ?? "intel")
         _enabled = State(initialValue: existing?.enabled ?? true)
         _playbookId = State(initialValue: existing?.config?["playbook_id"]?.string ?? "scheduled-threat-brief")
@@ -530,36 +584,16 @@ private struct ScheduleEditorSheet: View {
             Form {
                 if existing == nil {
                     Section("Daytime SOC templates") {
-                        Button("Morning news & emerging threats (weekdays)") {
-                            name = "Morning news & emerging threats sweep"
-                            kind = "agent_prompt"
-                            cronExpr = "0 22 * * 0-4"
-                            channel = "intel"
-                            prompt = "Check the last 24h of threat intel findings, CISA KEV additions, and our configured tech-stack watches. For any CVE or active campaign overlapping our environment, run exposure checks and post a concise morning brief."
-                            mentions = "enrichment-agent"
-                        }
-                        Button("Midday environment & exposure check") {
-                            name = "Midday environment & exposure check"
-                            kind = "agent_prompt"
-                            cronExpr = "0 2 * * 1-5"
-                            channel = "triage"
-                            prompt = "Review open incidents, check VIP/HighValueAssets watchlist overlaps, and sweep Defender/Sentinel for unusual sign-ins or exposure changes over the last 6 hours."
-                            mentions = "enrichment-agent"
-                        }
-                        Button("End-of-day SOC handover") {
-                            name = "End-of-day SOC handover"
-                            kind = "agent_prompt"
-                            cronExpr = "0 7 * * 1-5"
-                            channel = "general"
-                            prompt = "Post a concise end-of-day handover covering the last 12 hours: incidents triaged, open work, pending human approvals, and emerging threats to watch."
-                            mentions = "enrichment-agent"
-                        }
-                        Button("Daily threat brief playbook") {
-                            name = "Daily threat brief playbook"
-                            kind = "playbook"
-                            cronExpr = "0 21 * * *"
-                            channel = "intel"
-                            playbookId = "scheduled-threat-brief"
+                        ForEach(ScheduleTemplate.all) { t in
+                            Button {
+                                name = t.name
+                                kind = t.kind
+                                cronExpr = t.cronExpr
+                                timezone = ScheduleTemplate.timezone
+                                channel = t.channel
+                                if let p = t.prompt { prompt = p; mentions = "enrichment-agent" }
+                                if let id = t.playbookId { playbookId = id }
+                            } label: { Text(t.title) }
                         }
                     }
                 }
@@ -573,10 +607,16 @@ private struct ScheduleEditorSheet: View {
                         Text("KQL hunt").tag("kql_hunt")
                         Text("Watchlist sync").tag("watchlist_sync")
                     }
-                    TextField("Cron (UTC, 5 fields)", text: $cronExpr)
+                    TextField("Cron (5 fields, in the time zone below)", text: $cronExpr)
                         .font(.callout.monospaced())
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                    LabeledContent("Time zone") {
+                        TextField("UTC or Australia/Sydney", text: $timezone)
+                            .multilineTextAlignment(.trailing)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
                     Picker("Channel", selection: $channel) {
                         let names = store.channels.isEmpty ? ["intel", "triage", "general", "incidents"] : store.channels.map(\.name)
                         ForEach(names, id: \.self) { Text("#\($0)").tag($0) }
@@ -658,7 +698,7 @@ private struct ScheduleEditorSheet: View {
             description: Optional(description).nonEmpty,
             kind: kind,
             cronExpr: cronExpr.trimmingCharacters(in: .whitespacesAndNewlines),
-            timezone: timezone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "UTC" : timezone,
+            timezone: Optional(timezone).nonEmpty ?? "UTC",
             channel: channel,
             config: cfg,
             enabled: enabled

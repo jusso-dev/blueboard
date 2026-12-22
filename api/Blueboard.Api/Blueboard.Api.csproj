@@ -18,7 +18,7 @@
     <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.25.0" />
     <!-- Security pin: Microsoft.IdentityModel.Tokens 8.25.0 pulls 10.0.2, affected by GHSA-jhxf-6qff-p2jg (NU1903). -->
     <PackageReference Include="Microsoft.Bcl.Cryptography" Version="11.0.1" />
-    <PackageReference Include="YamlDotNet" Version="18.1.1" />
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../Blueboard.Contracts/Blueboard.Contracts.csproj" />

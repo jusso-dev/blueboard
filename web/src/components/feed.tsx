@@ -20,25 +20,43 @@ import { IconArrowDown, IconAt, IconBack, IconClose, IconGif, IconSend, IconSmil
 export const POST_TYPES = ["chat", "question", "finding", "ioc", "verdict", "status"] as const;
 const NEW_IOC: IocDraft = { kind: "ip", value: "", verdict: "suspicious" };
 
+/** A verdict needs a classification: the incident summary, feedback and automation rules ignore one without it. */
+export type VerdictDraft = { classification: string; confidence: number };
+const NEW_VERDICT: VerdictDraft = { classification: "", confidence: 0.8 };
+const VERDICT_CLASSES = [
+  ["truePositive", "True positive"],
+  ["falsePositive", "False positive"],
+  ["informationalExpectedActivity", "Expected activity"],
+  ["unknown", "Unknown"],
+] as const;
+const CONFIDENCES = [
+  [0.95, "Very confident"],
+  [0.8, "Confident"],
+  [0.5, "Unsure"],
+] as const;
+
 export type PostPlan =
   | { kind: "gif"; query: string }
   | { kind: "invalid"; error: string }
   | { kind: "empty" }
-  | { kind: "post"; request: { channel: string; type: string; body: string; payload?: { indicators: IocDraft[] }; parent_id?: string; incident?: string } };
+  | { kind: "post"; request: { channel: string; type: string; body: string; payload?: { indicators: IocDraft[] } | VerdictDraft; parent_id?: string; incident?: string } };
 
 /**
  * What pressing Send does with the composer's contents: start a /gif search, refuse an invalid indicator, do nothing
  * for an empty message, or post this request. An IOC needs no prose: the body defaults to a one-line description.
  */
-export function planPost(d: { body: string; type: (typeof POST_TYPES)[number]; ioc: IocDraft; channel: string; parentId?: string; incident?: string | null }): PostPlan {
+export function planPost(d: { body: string; type: (typeof POST_TYPES)[number]; ioc: IocDraft; verdict?: VerdictDraft; channel: string; parentId?: string; incident?: string | null }): PostPlan {
   const isIoc = d.type === "ioc";
   if (!isIoc) {
     const cmd = parseGifCommand(d.body);
     if (cmd) return { kind: "gif", query: cmd.query };
   }
-  const payload = isIoc ? iocPayload(d.ioc) : undefined;
+  if (d.type === "verdict" && !d.verdict?.classification) return { kind: "invalid", error: "Choose a classification for the verdict" };
+  const payload = isIoc ? iocPayload(d.ioc) : d.type === "verdict" ? d.verdict : undefined;
   if (typeof payload === "string") return { kind: "invalid", error: payload };
-  const text = replaceShortcodes(d.body.trim()) || (isIoc ? `Indicator: ${d.ioc.kind} ${d.ioc.value.trim()} (${d.ioc.verdict})` : "");
+  const verdictLabel = d.type === "verdict" ? VERDICT_CLASSES.find(([v]) => v === d.verdict?.classification)?.[1] : undefined;
+  const text =
+    replaceShortcodes(d.body.trim()) || (isIoc ? `Indicator: ${d.ioc.kind} ${d.ioc.value.trim()} (${d.ioc.verdict})` : verdictLabel ? `Verdict: ${verdictLabel}` : "");
   if (!text) return { kind: "empty" };
   return { kind: "post", request: { channel: d.channel, type: d.type, body: text, payload, parent_id: d.parentId, incident: d.incident ?? undefined } };
 }
@@ -66,6 +84,7 @@ export function Composer({
   const [body, setBody] = useStoredState<string>(draftKey, "", "session");
   const [type, setType] = useState<(typeof POST_TYPES)[number]>("chat");
   const [ioc, setIoc] = useState<IocDraft>(NEW_IOC);
+  const [verdict, setVerdict] = useState<VerdictDraft>(NEW_VERDICT);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const own = useRef<HTMLTextAreaElement>(null);
@@ -82,7 +101,28 @@ export function Composer({
   const typing = useTyping(scope);
   const ping = useTypingPing(scope);
   const id = `composer-${parentId ?? channel}`;
-  const canSend = isIoc ? !!ioc.value.trim() : !!body.trim();
+  const isVerdict = type === "verdict";
+  const canSend = isIoc ? !!ioc.value.trim() : isVerdict ? !!verdict.classification : !!body.trim();
+  // The box stays editable while a post is in flight, and the person may move to another channel: clear only the draft
+  // that was sent, never what they typed since.
+  const latest = useRef({ draftKey, body, type, ioc, verdict });
+  latest.current = { draftKey, body, type, ioc, verdict };
+  /** Whether the type and its fields are still the sent draft's, so they can go back to the defaults with it. */
+  const fieldsSent = (sentBody: string) => {
+    const now = latest.current;
+    return now.type === type && now.ioc === ioc && now.verdict === verdict && (now.draftKey !== draftKey || now.body === sentBody);
+  };
+  const clearSent = (sentKey: string, sentBody: string) => {
+    if (latest.current.draftKey === sentKey) {
+      if (latest.current.body === sentBody) setBody("");
+      return;
+    }
+    try {
+      if (sessionStorage.getItem(sentKey) === sentBody) sessionStorage.removeItem(sentKey);
+    } catch {
+      /* memory only */
+    }
+  };
 
   // Auto-grow: one line at rest, up to 40% of the viewport, then the textarea scrolls.
   useLayoutEffect(() => {
@@ -104,18 +144,19 @@ export function Composer({
         method: "POST",
         body: JSON.stringify({
           channel,
-          type: type === "ioc" ? "chat" : type,
+          type: isIoc || isVerdict ? "chat" : type,
           body: text,
           payload: { gif },
           parent_id: parentId,
           incident: incident ?? undefined,
         }),
       });
-      setBody("");
+      // A shuffled GIF was sent without a caption, so any text in the box wasn't part of it.
+      if (fieldsSent(caption ?? "")) setType("chat");
+      if (caption !== undefined) clearSent(draftKey, caption);
       setShuffle(null);
       gifPicker.close();
       ping.reset();
-      setType("chat");
       onSent?.();
       refreshAll();
     } catch (e) {
@@ -143,7 +184,7 @@ export function Composer({
   };
 
   const submit = async () => {
-    const plan = planPost({ body, type, ioc, channel, parentId, incident });
+    const plan = planPost({ body, type, ioc, verdict, channel, parentId, incident });
     if (plan.kind === "gif") {
       setBody("");
       ping.reset();
@@ -156,10 +197,13 @@ export function Composer({
     setErr(null);
     try {
       await api("/messages", { method: "POST", body: JSON.stringify(plan.request) });
-      setBody("");
+      if (fieldsSent(body)) {
+        setType("chat");
+        setIoc(NEW_IOC);
+        setVerdict(NEW_VERDICT);
+      }
+      clearSent(draftKey, body);
       ping.reset();
-      setType("chat");
-      setIoc(NEW_IOC);
       onSent?.();
       refreshAll();
     } catch (e) {
@@ -228,8 +272,28 @@ export function Composer({
               </Select>
             </fieldset>
           )}
+          {isVerdict && (
+            <fieldset className="flex flex-wrap items-center gap-2 border-b border-rule px-2 py-2">
+              <legend className="sr-only">Verdict</legend>
+              <Select aria-label="Classification" value={verdict.classification} onChange={(e) => setVerdict({ ...verdict, classification: e.target.value })} className="text-ui">
+                <option value="">Choose a classification…</option>
+                {VERDICT_CLASSES.map(([v, label]) => (
+                  <option key={v} value={v}>
+                    {label}
+                  </option>
+                ))}
+              </Select>
+              <Select aria-label="Confidence" value={verdict.confidence} onChange={(e) => setVerdict({ ...verdict, confidence: Number(e.target.value) })} className="text-ui">
+                {CONFIDENCES.map(([v, label]) => (
+                  <option key={v} value={v}>
+                    {label} ({Math.round(v * 100)}%)
+                  </option>
+                ))}
+              </Select>
+            </fieldset>
+          )}
           <label className="sr-only" htmlFor={id}>
-            {isIoc ? "Note about the indicator (optional)" : placeholder}
+            {isIoc ? "Note about the indicator (optional)" : isVerdict ? "Reason for the verdict (optional)" : placeholder}
           </label>
           <textarea
             id={id}
@@ -253,7 +317,7 @@ export function Composer({
             }}
             rows={1}
             maxLength={20000}
-            placeholder={isIoc ? "Why it matters (optional)" : placeholder}
+            placeholder={isIoc ? "Why it matters (optional)" : isVerdict ? "What supports this verdict (optional)" : placeholder}
             className="composer-input block min-h-10 w-full resize-none bg-transparent px-3 py-2.5 text-message text-ink placeholder:text-faint focus:outline-none"
           />
           <div className="flex items-center gap-1 px-1.5 pb-1.5">
