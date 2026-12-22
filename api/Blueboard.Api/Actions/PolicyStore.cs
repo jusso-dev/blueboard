@@ -298,6 +298,7 @@ public sealed partial class PolicyStore(Db db, Audit audit, BoardService board, 
     private async Task<PolicyChange> ChangeAsync(Principal p, string target, string reason, JsonElement? after, Func<JsonElement?, JsonElement?, bool> isLooser, CancellationToken ct)
     {
         reason = reason.Trim();
+        if (reason.Length is < 5 or > 500) throw new BoardException("reason must be 5–500 characters");
         Guid id;
         bool loosening;
         await using (var conn = await db.OpenAsync(ct))

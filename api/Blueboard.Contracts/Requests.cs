@@ -263,7 +263,8 @@ public sealed record MemoryInput(
 
 public sealed record MemoryVerifyInput(
     [Description("true to mark human-verified, false to unverify")] bool? Verified = null,
-    [Description("true to pin at the top of shared memory")] bool? Pinned = null);
+    [Description("true to pin at the top of shared memory")] bool? Pinned = null,
+    [Description("updated_at of the entry as you read it: refused with 409 if it changed since (recommended when verifying)")] DateTimeOffset? UpdatedAt = null);
 
 public sealed record MemoryForgetInput(
     [Description("Memory id to archive (provide id or key)")] Guid? Id = null,

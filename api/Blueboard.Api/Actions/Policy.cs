@@ -273,6 +273,10 @@ public static class PolicyEngine
         foreach (var a in targets.AppList) names.AddRange(NamesFor(apps, a).OrderByDescending(n => !Guid.TryParse(n, out _)).Append(a));
         names.AddRange(targets.Other);
         if (names.Count == 0 && p["incident_id"] is { } inc) names.Add(inc.GetValue<string>());
+        // Kinds with no evidence target (unblock_indicator, detection rules) are confirmed by what they name themselves:
+        // an empty list would make every approval fail.
+        foreach (var key in (string[])["indicator_id", "rule_action_id", "name"])
+            if (names.Count == 0 && p[key] is JsonValue own && own.TryGetValue<string>(out var text)) names.Add(text);
         return names.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
 

@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Blueboard.Contracts;
 using Blueboard.Api.Core;
 using Blueboard.Api.Data;
@@ -11,8 +12,17 @@ public sealed record SearchResult(IReadOnlyList<Message> Hits, int Total);
 /// via the generated tsvector column + GIN index from migration 002. websearch_to_tsquery accepts what
 /// people type: "phrases", or, -exclusions.
 /// </summary>
-public sealed class Search(Db db, BoardService board)
+public sealed partial class Search(Db db, BoardService board)
 {
+    [GeneratedRegex("""(?<!\S)-("[^"]*"|[^\s"]+)""")] private static partial Regex Exclusion();
+
+    /// <summary>The -word and -"phrase" terms of a query as one websearch "or" list, or null when there are none.</summary>
+    internal static string? Exclusions(string text)
+    {
+        var terms = Exclusion().Matches(text).Select(m => m.Groups[1].Value).Where(t => t.Any(char.IsLetterOrDigit)).ToList();
+        return terms.Count == 0 ? null : string.Join(" or ", terms);
+    }
+
     public async Task<SearchResult> RunAsync(SearchQuery q, CancellationToken ct = default)
     {
         var text = string.IsNullOrWhiteSpace(q.Q) ? null : q.Q.Trim();
@@ -28,7 +38,18 @@ public sealed class Search(Db db, BoardService board)
         await using var cmd = db.Command("");
         var where = new List<string> { "true" };
         const string tsq = "(websearch_to_tsquery('english', @q) || websearch_to_tsquery('simple', @q))";
-        if (text is not null) { where.Add($"m.search @@ {tsq}"); cmd.With("q", text); }
+        if (text is not null)
+        {
+            where.Add($"m.search @@ {tsq}");
+            cmd.With("q", text);
+            // Each half of tsq excludes only its own form of a word ("close" stemmed, "closed" as typed), and a row passes
+            // on either half, so exclusions are applied again to the whole match, in both forms.
+            if (Exclusions(text) is { } not)
+            {
+                where.Add("not (m.search @@ websearch_to_tsquery('english', @not) or m.search @@ websearch_to_tsquery('simple', @not))");
+                cmd.With("not", not);
+            }
+        }
         if (q.Channel is { } ch) { where.Add("c.name = @ch"); cmd.With("ch", ch); }
         if (q.Types is { Length: > 0 } t) { where.Add("m.type = any(@types)"); cmd.With("types", t); }
         if (q.Author is { } au) { where.Add("a.handle = @au"); cmd.With("au", au); }

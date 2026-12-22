@@ -125,27 +125,41 @@ public sealed class PlaybookRunner(Db db, BoardService board, SystemPrincipal sy
         await board.ResolveChannelAsync(channel, ct);
         var runTitle = string.IsNullOrWhiteSpace(titleOverride) ? pb.Title : titleOverride.Trim();
         if (runTitle.Length > 200) runTitle = runTitle[..200];
+        if (caller is not null)
+        {
+            // The board posts the run, so the checks on the caller's own posts are made here.
+            await board.TakePostTokenAsync(caller, ct);
+            await board.GuardTextAsync(caller, channel, $"{titleOverride}\n{context}", ct);
+        }
 
-        Guid runId;
-        await using (var ins = db.Command("""
-            insert into playbook_runs (playbook_id, channel, title, started_by, schedule_id)
-            values (@p, @c, @t, @by, @sched) returning id
-            """).With("p", pb.Id).With("c", channel).With("t", runTitle).With("by", caller?.Id).With("sched", scheduleId))
-            runId = (Guid)(await ins.ExecuteScalarAsync(ct))!;
+        // The run and its root message commit together: the unlock timer must never see a run without its thread, or it
+        // would post the first steps outside it.
+        var sys = await system.GetAsync(ct);
+        Guid runId, rootId;
+        await using (var conn = await db.OpenAsync(ct))
+        await using (var tx = await conn.BeginTransactionAsync(ct))
+        {
+            await using (var ins = new NpgsqlCommand("""
+                insert into playbook_runs (playbook_id, channel, title, started_by, schedule_id)
+                values (@p, @c, @t, @by, @sched) returning id
+                """, conn, tx).With("p", pb.Id).With("c", channel).With("t", runTitle).With("by", caller?.Id).With("sched", scheduleId))
+                runId = (Guid)(await ins.ExecuteScalarAsync(ct))!;
 
-        var who = caller is not null ? $"@{caller.Handle}" : "a schedule";
-        var body = $"**{IncidentSummary.Md(runTitle)}** (`{pb.Id}`) started by {who}."
-                   + (!string.IsNullOrWhiteSpace(context) ? $"\n\n{context.Trim()}" : "")
-                   + "\n\nClaim each step below and mark it done. Playbook steps never run actions directly: any write action is requested and approved as usual.";
-        var root = await board.PostAsync(await system.GetAsync(ct), new PostInput(channel, body, "status",
-            Json.Element(new { state = "playbook_started", playbook = pb.Id, general_run = runId, schedule_id = scheduleId }), null, null), system: true, ct);
+            var who = caller is not null ? $"@{caller.Handle}" : "a schedule";
+            var body = $"**{IncidentSummary.Md(runTitle)}** (`{pb.Id}`) started by {who}."
+                       + (!string.IsNullOrWhiteSpace(context) ? $"\n\n{context.Trim()}" : "")
+                       + "\n\nClaim each step below and mark it done. Playbook steps never run actions directly: any write action is requested and approved as usual.";
+            rootId = await board.PostInTransactionAsync(conn, tx, sys, new PostInput(channel, body, "status",
+                Json.Element(new { state = "playbook_started", playbook = pb.Id, general_run = runId, schedule_id = scheduleId }), null, null), system: true, ct);
 
-        await using (var up = db.Command("update playbook_runs set root_message_id = @r where id = @id").With("r", root.Id).With("id", runId))
-            await up.ExecuteNonQueryAsync(ct);
+            await using (var up = new NpgsqlCommand("update playbook_runs set root_message_id = @r where id = @id", conn, tx).With("r", rootId).With("id", runId))
+                await up.ExecuteNonQueryAsync(ct);
+            await tx.CommitAsync(ct);
+        }
 
         await new Audit(db).WriteAsync(caller?.Id, "playbook.run_started", pb.Id, new { run_id = runId, channel, schedule_id = scheduleId }, ct);
         var posted = await UnlockGeneralRunAsync(runId, ct);
-        return (runId, root.Id, posted, pb.Steps.Count);
+        return (runId, rootId, posted, pb.Steps.Count);
     }
 
     /// <summary>Post every step of a general/scheduled playbook run whose prerequisites are done.</summary>
@@ -187,34 +201,43 @@ public sealed class PlaybookRunner(Db db, BoardService board, SystemPrincipal sy
             (title, severity, cves) = (fr.GetString(0), fr.GetString(1), fr.GetFieldValue<string[]>(2));
         }
 
+        // One transaction for the run and its root message, as in StartGeneralAsync. A second starter waits on the unique
+        // key until this commits, then reads the finished run.
+        var sys = await system.GetAsync(ct);
         Guid runId;
         bool existing;
-        await using (var ins = db.Command("""
-            insert into ti_playbook_runs (ti_finding_id, playbook_id, started_by) values (@f, @p, @by)
-            on conflict (ti_finding_id, playbook_id) do nothing returning id
-            """).With("f", tiFindingId).With("p", pb.Id).With("by", caller.Id))
+        await using (var conn = await db.OpenAsync(ct))
+        await using (var tx = await conn.BeginTransactionAsync(ct))
         {
-            var created = await ins.ExecuteScalarAsync(ct) as Guid?;
-            existing = created is null;
-            if (created is { } c) runId = c;
-            else
+            await using (var ins = new NpgsqlCommand("""
+                insert into ti_playbook_runs (ti_finding_id, playbook_id, started_by) values (@f, @p, @by)
+                on conflict (ti_finding_id, playbook_id) do nothing returning id
+                """, conn, tx).With("f", tiFindingId).With("p", pb.Id).With("by", caller.Id))
             {
-                await using var sel = db.Command("select id from ti_playbook_runs where ti_finding_id = @f and playbook_id = @p").With("f", tiFindingId).With("p", pb.Id);
-                runId = (Guid)(await sel.ExecuteScalarAsync(ct))!;
+                var created = await ins.ExecuteScalarAsync(ct) as Guid?;
+                existing = created is null;
+                if (created is { } c) runId = c;
+                else
+                {
+                    await using var sel = new NpgsqlCommand("select id from ti_playbook_runs where ti_finding_id = @f and playbook_id = @p", conn, tx).With("f", tiFindingId).With("p", pb.Id);
+                    runId = (Guid)(await sel.ExecuteScalarAsync(ct))!;
+                }
             }
-        }
 
-        if (!existing)
-        {
-            var body = $"**{pb.Title}** started by @{caller.Handle} for threat intel finding [{severity.ToUpperInvariant()}] {IncidentSummary.Md(title)}"
-                       + (cves.Length > 0 ? $" ({string.Join(", ", cves.Take(10))})" : "")
-                       + ".\n\nClaim each step below and mark it done. The steps never run an action: detections and blocks are requested and approved as usual.";
-            var root = await board.PostAsync(await system.GetAsync(ct), new PostInput("intel", body, "status",
-                Json.Element(new { state = "ti_playbook_started", ti_finding_id = tiFindingId, playbook = pb.Id, run = runId }), null, null), system: true, ct);
-            await using var up = db.Command("update ti_playbook_runs set root_message_id = @r where id = @id").With("r", root.Id).With("id", runId);
-            await up.ExecuteNonQueryAsync(ct);
-            await new Audit(db).WriteAsync(caller.Id, "ti.playbook_started", tiFindingId.ToString(), new { playbook = pb.Id, run = runId }, ct);
+            if (!existing)
+            {
+                var body = $"**{pb.Title}** started by @{caller.Handle} for threat intel finding [{severity.ToUpperInvariant()}] {IncidentSummary.Md(title)}"
+                           + (cves.Length > 0 ? $" ({string.Join(", ", cves.Take(10))})" : "")
+                           + ".\n\nClaim each step below and mark it done. The steps never run an action: detections and blocks are requested and approved as usual.";
+                var root = await board.PostInTransactionAsync(conn, tx, sys, new PostInput("intel", body, "status",
+                    Json.Element(new { state = "ti_playbook_started", ti_finding_id = tiFindingId, playbook = pb.Id, run = runId }), null, null), system: true, ct);
+                await using var up = new NpgsqlCommand("update ti_playbook_runs set root_message_id = @r where id = @id", conn, tx).With("r", root).With("id", runId);
+                await up.ExecuteNonQueryAsync(ct);
+            }
+            await tx.CommitAsync(ct);
         }
+        if (!existing)
+            await new Audit(db).WriteAsync(caller.Id, "ti.playbook_started", tiFindingId.ToString(), new { playbook = pb.Id, run = runId }, ct);
         var posted = await UnlockRunAsync(runId, ct);
         Guid? rootId;
         await using (var rc = db.Command("select root_message_id from ti_playbook_runs where id = @id").With("id", runId))

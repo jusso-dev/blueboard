@@ -90,7 +90,7 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
             default: where.Add("a.status = @s"); cmd.With("s", status); break;
         }
         if (incidentId is { } filterInc) { where.Add("a.incident_id = @inc"); cmd.With("inc", filterInc); }
-        cmd.CommandText = $"{Select}{(where.Count > 0 ? " where " + string.Join(" and ", where) : "")} order by a.created_at desc limit 100";
+        cmd.CommandText = $"{Select}{(where.Count > 0 ? " where " + string.Join(" and ", where) : "")} order by a.created_at desc limit {(status is "open" or "held" ? 500 : 100)}"; // open work must not fall off the list
         var list = new List<ActionRow>();
         await using (var r = await cmd.ExecuteReaderAsync(ct))
             while (await r.ReadAsync(ct)) list.Add(Read(r));
@@ -261,6 +261,7 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
         p.Require(Roles.Requester);
         if (limiter is not null) await limiter.TakeAsync(p, "action_request", ct);
         if (req.Justification is not { Length: >= 20 and <= 4000 }) throw new BoardException("justification must be 20–4000 characters, citing evidence");
+        await board.GuardTextAsync(p, "containment", req.Justification, ct); // the board posts it, so the post checks don't see the author
         var (def, prms, incidentId, incident, actionFacts) = await PrepareAsync(req.Kind, req.Params, req.Incident, req.ParentId, p.Handle, ct);
         var policy = await PolicyAsync(ct);
         CheckRevertRequest(def.Kind, req.RevertAfterMinutes, policy);
@@ -388,6 +389,7 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
             }
             else actionId = reused.Value.Id;
         }
+        ct = CancellationToken.None; // filed and committed: audit and run it even if the caller disconnects
         if (reused is { } r)
         {
             await audit.WriteAsync(p.Id, r.Mine ? "action.request_repeated" : "action.request_joined", r.Id.ToString(), new { kind = def.Kind }, ct);
@@ -492,9 +494,11 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
         if (!p.IsHuman || !p.Has(Roles.Approver)) throw BoardException.Forbidden("only human approvers can decide actions");
         if (decision is not ("approve" or "deny")) throw new BoardException("decision must be approve or deny");
         if (note is { Length: > 2000 }) throw new BoardException("note too long");
+        BoardService.RefuseSecrets(note);
 
         var a = await GetAsync(id, ct) ?? throw BoardException.NotFound("action");
         if (a.RequestedBy == p.Handle) throw BoardException.Forbidden("you cannot approve your own request");
+        await RefuseOwnRevertAsync(p, a, ct);
         if (!ActionStatus.Open.Contains(a.Status)) throw BoardException.Conflict($"action is {a.Status}");
         if (a.ExpiresAt is { } exp && exp <= DateTimeOffset.UtcNow)
         {
@@ -533,8 +537,9 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
         {
             // Lock the row: concurrent approvers queue here, so two people can't both be "1 of 2".
             await using (var lk = new NpgsqlCommand("""
-                select 1 from actions where id = @id and status = any(@open) and requested_by <> @p
-                  and (expires_at is null or expires_at > now()) for update
+                select 1 from actions a where a.id = @id and a.status = any(@open) and a.requested_by <> @p
+                  and not exists (select 1 from actions o where o.id = a.revert_of and o.requested_by = @p)
+                  and (a.expires_at is null or a.expires_at > now()) for update of a
                 """, conn, tx).With("id", id).With("open", ActionStatus.Open).With("p", p.Id))
                 if (await lk.ExecuteScalarAsync(ct) is null)
                 {
@@ -572,9 +577,22 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
                 "status", Json.Element(new { state = $"action_{status}", action_id = id }), a.RequestMessageId, a.IncidentId?.ToString()), system: true, ct);
             await tx.CommitAsync(ct);
         }
+        // Decided and committed: finish even if the approver's browser goes away, or the audit row would be lost and the
+        // action left running with an unknown outcome.
+        ct = CancellationToken.None;
         await audit.WriteAsync(p.Id, $"action.{status}", id.ToString(), new { note, approvals = count, approvals_required = required }, ct);
         if (status == "approved") await ExecuteAsync(id, ct);
         return (await GetAsync(id, ct))!;
+    }
+
+    /// <summary>
+    /// A revert is filed by the board, so its requested_by never matches a person. Whoever requested the original can't
+    /// decide it: the same rule as <see cref="RevertOpAsync"/>, which refuses them Keep and Revert now.
+    /// </summary>
+    private async Task RefuseOwnRevertAsync(Principal p, ActionRow a, CancellationToken ct)
+    {
+        if (a.RevertOf is { } original && (await GetAsync(original, ct))?.RequestedBy == p.Handle)
+            throw BoardException.Forbidden("you requested the action this reverts, so a different approver has to decide it");
     }
 
     /// <summary>Policy (or the evidence) changed since the request and now says no: close the request as rejected.</summary>
@@ -608,11 +626,11 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
         {
             await using (var up = new NpgsqlCommand("""
                 update actions set status = 'expired', held_at = null, updated_at = now()
-                where id = @id and (status = any(@open) or (status = 'approved' and held_at is not null)) and expires_at <= now() returning id
+                where id = @id and (status = any(@open) or status = 'approved') and expires_at <= now() returning id
                 """, conn, tx).With("id", id).With("open", ActionStatus.Open))
                 if (await up.ExecuteScalarAsync(ct) is null) return false;
             await board.PostInTransactionAsync(conn, tx, sys, new PostInput("containment",
-                $"**{Catalog.Get(a.Kind).Title}** **expired** without {(a.Approvals is { Length: > 0 } ? "a second approval" : "a decision")}. @{a.RequestedBy} can request it again if it's still needed.",
+                $"**{Catalog.Get(a.Kind).Title}** **expired** {(a.Status == "approved" ? "before it could run" : a.Approvals is { Length: > 0 } ? "without a second approval" : "without a decision")}. @{a.RequestedBy} can request it again if it's still needed.",
                 "status", Json.Element(new { state = "action_expired", action_id = id }), a.RequestMessageId, a.IncidentId?.ToString()), system: true, ct);
             await tx.CommitAsync(ct);
         }
@@ -624,7 +642,7 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
     public async Task<int> ExpireDueAsync(CancellationToken ct = default)
     {
         var due = new List<Guid>();
-        await using (var cmd = db.Command("select id from actions where (status = any(@open) or (status = 'approved' and held_at is not null)) and expires_at <= now() order by expires_at limit 100").With("open", ActionStatus.Open))
+        await using (var cmd = db.Command("select id from actions where (status = any(@open) or status = 'approved') and expires_at <= now() order by expires_at limit 100").With("open", ActionStatus.Open))
         await using (var r = await cmd.ExecuteReaderAsync(ct))
             while (await r.ReadAsync(ct)) due.Add(r.GetGuid(0));
         var n = 0;
@@ -669,6 +687,7 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
         if (pause.Paused) throw BoardException.Conflict($"broker paused by @{pause.By}");
         var a = await GetAsync(id, ct) ?? throw BoardException.NotFound("action");
         if (a.RequestedBy == p.Handle) throw BoardException.Forbidden("you cannot run your own request");
+        await RefuseOwnRevertAsync(p, a, ct);
         var policy = await PolicyAsync(ct);
         if (a.Status != "approved" || a.HeldAt is null) throw BoardException.Conflict(a.Status == "approved" ? "action is not held" : $"action is {a.Status}");
         if (a.ExpiresAt is { } exp && exp <= DateTimeOffset.UtcNow)
@@ -700,6 +719,7 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
                 if (latest.ExpiresAt is { } lexp && lexp <= DateTimeOffset.UtcNow) { await ExpireOneAsync(id, ct); throw BoardException.Conflict("action is expired"); }
                 throw BoardException.Conflict(latest.Status == "approved" ? "action is not held" : $"action is {latest.Status}");
             }
+        ct = CancellationToken.None; // released: see DecideAsync
         await audit.WriteAsync(p.Id, "action.released", id.ToString(), null, ct);
         await ExecuteAsync(id, ct);
         return (await GetAsync(id, ct))!;
@@ -713,12 +733,14 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
     {
         await using (var claim = db.Command($"""
             update actions set status = 'running', started_at = now(), updated_at = now()
-            where id = @id and status = 'approved' and held_at is null
+            where id = @id and status = 'approved' and held_at is null and (expires_at is null or expires_at > now())
               and not exists (select 1 from kv_state where key = '{KvState.BrokerPaused}' and (value ->> 'paused')::boolean)
             returning id
             """).With("id", id))
             if (await claim.ExecuteScalarAsync(ct) is null)
             {
+                // Approved, then stranded past its expiry (a long outage before recovery ran): too old to run.
+                if (await ExpireOneAsync(id, ct)) return;
                 await HoldIfPausedAsync(id, ct);
                 return;
             }
@@ -788,10 +810,11 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
                 (status, error) = MachineActionState(response);
             }
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        // A provider timeout is an OperationCanceledException too, but nobody cancelled this run.
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             status = "failed";
-            error = ex is HttpRequestException ? $"Provider outcome unknown; verify before retrying. {ex.Message}" : ex.Message;
+            error = ex is HttpRequestException or OperationCanceledException ? $"Provider outcome unknown; verify before retrying. {ex.Message}" : ex.Message;
         }
         await FinishAsync(a, def, prms, prepared, result, status, error, "running", settings.BrokerExecute, CancellationToken.None);
     }
@@ -962,6 +985,7 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
         if (string.Equals(a.RequestedBy, p.Handle, StringComparison.OrdinalIgnoreCase))
             throw BoardException.Forbidden("you cannot keep or revert your own action");
         if (!Reversal.IsReversible(a.Kind)) throw new BoardException($"{a.Kind} has no automatic revert");
+        BoardService.RefuseSecrets(input.Note);
         if (input.Op == "keep")
         {
             if (a.RevertState != "scheduled") throw BoardException.Conflict(a.RevertState is null ? "no revert is scheduled" : $"revert is {a.RevertState}");
@@ -1005,6 +1029,7 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
             returning id
             """).With("id", id).With("human", by is not null))
             if (await claim.ExecuteScalarAsync(ct) is null) return false;
+        ct = CancellationToken.None; // claimed: stopping half way would leave it "reverting" with nothing filed
         var a = (await GetAsync(id, ct))!;
         var sys = await system.GetAsync(ct);
         var (kind, prms, why) = Reversal.Build(a.Kind, Catalog.Get(a.Kind).Validate(a.Params), a.Result, a.Id);

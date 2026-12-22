@@ -44,6 +44,7 @@ public static class Payloads
         var output = new JsonArray();
         foreach (var i in list.EnumerateArray())
         {
+            if (i.ValueKind != JsonValueKind.Object) throw new BoardException("invalid ioc payload: each indicator must be an object with kind and value");
             var kind = Str(i, "kind");
             var value = Str(i, "value");
             if (kind is null || !IocKinds.Contains(kind)) throw new BoardException($"invalid ioc kind '{kind}'");
@@ -151,5 +152,5 @@ public static class Payloads
         || state.Equals("followup", StringComparison.OrdinalIgnoreCase);
 
     private static string? Str(JsonElement e, string name) =>
-        e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 }

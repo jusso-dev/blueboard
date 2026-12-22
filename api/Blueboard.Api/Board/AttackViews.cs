@@ -109,7 +109,7 @@ public sealed class AttackViews(Db db, BoardService board, Policy policy)
         };
         if (input.Confidence is { } c) payload["confidence"] = c;
         if (input.Query is { Length: > 0 } q) payload["evidence"] = q;
-        var span = $"{input.Events.Min(e => e.Ts):yyyy-MM-dd HH:mm} to {input.Events.Max(e => e.Ts):yyyy-MM-dd HH:mm} UTC";
+        var span = $"{input.Events.Min(e => e.Ts).ToUniversalTime():yyyy-MM-dd HH:mm} to {input.Events.Max(e => e.Ts).ToUniversalTime():yyyy-MM-dd HH:mm} UTC";
         var body = $"{input.Summary.Trim()}\n\nAdded {input.Events.Length} timeline event(s), {span}.";
         var posted = await board.PostAsync(me, new PostInput(channel, body, "finding", Json.Element(payload), parent, incidentId.ToString()), ct: ct);
         return new { message_id = posted.Id, incident_id = incidentId, events_added = input.Events.Length };
