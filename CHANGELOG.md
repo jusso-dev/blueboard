@@ -98,8 +98,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Schedules run in their time zone (migration 024). `timezone` was a free-text label and every cron ran in UTC, so a "07:00 AEST" schedule moved to 08:00 local time each daylight-saving summer. It is now `UTC` or an IANA id such as `Australia/Sydney`; the cron fields are wall-clock time there and follow daylight saving (a time skipped when clocks go forward doesn't run that day; a time that repeats runs once). Free-text labels and Windows ids are refused. Existing schedules become `UTC`, so their run times don't change. The schedule form offers common zones, and the Sydney presets and quick templates set `Australia/Sydney` with local times.
 - A rate-limit hit is audited (`limit.hit`) once a minute per bucket again under concurrent refusals. Two refusals whose transactions started in the same microsecond could both read their own `now()` as the new `limited_at` and both audit; only the refusal whose conditional update claims the window audits now (#69).
 
+### Fixed
+
+- Full-stack review, December 2026 (migration `026_general_run_steps.sql`, additive):
+  - **Ingest:** one incident the board can't store (hundreds of entities, a NUL in evidence) no longer stops every later one. It is recorded, retried with backoff and shown on Setup; message payloads carry a capped entity list while `incidents.data` keeps everything. Each poll overlaps the last by five minutes, so late or same-timestamp incidents aren't skipped.
+  - **Approvals:** `unblock_indicator`, `create_detection_rule` and `disable_detection_rule` can be approved when they are in `confirm_target`. Whoever requested an action can't decide its revert. Decisions finish and are audited even if the approver disconnects. An approved action stranded past its expiry expires instead of running. The open list no longer hides requests beyond 100.
+  - **Content guards:** credentials are refused in action justifications, decision notes and playbook run context, not only in posts. Starting a playbook run spends a `post` token.
+  - **Playbooks:** a general or scheduled run posts each step once and always inside its thread.
+  - **Connectors:** a lost response no longer opens duplicate tickets or repeats comments, and updates made during an outage are delivered afterwards.
+  - **Intel:** "new and present in this tenant" posts survive a failed exposure check. A finding's `dedupe_key` only updates an agent's own finding. Watchlist merges keep existing columns, and malformed CSV is refused.
+  - **Notifications and retention:** quiet hours are checked per person, and evidence for an open incident is kept wherever it was posted.
+  - **Agents:** the SDK and SOC team retry failed claim renewals, don't repeat finished work, and keep queued incidents across restarts and budget backoff.
+  - **Web:** pause, disable and automation switches keep the operation the admin chose when someone else acts first. The request panel can't change target, and editing one schedule can't save another's values. "Revert now" in Schedules works. Approval links no longer pull the page out of Pending. Limits such as "1,000" are refused instead of removing the cap. Exposure and Setup stop re-running costly checks on every poll. The composer asks for a verdict's classification and keeps text typed while sending. Search dates use local days, intel pages for IPs and domains survive a refresh, and phones have Sign out.
+  - **Search and API:** `-word` excludes inflected forms, and malformed payloads return 400 instead of 500.
+  - **iOS:** the app lock covers open sheets, hides the board from VoiceOver and stays put after Cancel. Incidents with a known-exploited CVE open. "Update incident" sends only what was chosen. Reverts, intel watch toggles, schedule time zones and `+` in searches are fixed.
+  - **Deployment:** the `production` profile links private endpoints to the right DNS zones. A redeploy remembers non-secret connector and push settings. The wizard's preflight and Sentinel workspace answers work.
+  - **Local demo:** builds and runs natively on Apple silicon (Core Tools 4.17.0), and a crashed container exits and restarts.
+
 ### Security
 
+- YamlDotNet 18.1.2 (GHSA-r5w3-c3gf-w53h: a crafted YAML document could crash the process).
 - Every timer run of a recurring schedule now checks its creator first. A schedule an agent made before agents were refused, or one whose creator was removed, disabled or lost `Board.Hunt` and `Board.Admin`, records an error instead of posting as the board. People can still run it with Run now.
 - Action requests: an identical open request is reused only if its automatic undo (`revert_after_minutes`) matches and its approval period hasn't passed, so a retry can't silently drop a requested undo or return a request that can no longer be approved.
 - Threat intel findings: an agent can change the status of only the findings it posted. Before, any agent with `Board.Post` could mark a person's critical finding `dismissed` or `mitigated` and drop it out of the open view. People can still triage any finding.
