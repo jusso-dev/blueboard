@@ -142,7 +142,7 @@ public sealed partial class Notifier(HttpClient http, Db db, Audit audit, MsClie
         var defaults = await DefaultsAsync(ct);
         var people = await PeopleAsync(defaults, ct);
         var now = DateTimeOffset.UtcNow;
-        var sent = await HeldAsync(sinks, defaults, people, ct);
+        var sent = await HeldAsync(sinks, defaults, people, now, ct) + await HeldAlertsAsync(ct);
         sent += await ApprovalsAsync(sinks, defaults, people, now, ct);
         sent += await MessagesAsync(sinks, defaults, people, now, ct);
         return sent;
@@ -342,10 +342,10 @@ public sealed partial class Notifier(HttpClient http, Db db, Audit audit, MsClie
     /// <summary>
     /// Notices held for quiet hours whose window has ended. Each is claimed (held → sending) by one instance, then
     /// re-checked: a person who has since turned that event or sink off, or been disabled, isn't sent it. For an
-    /// approval, only the newest held notice per action and sink goes out, and a request that has been decided in the
+    /// approval, it goes only to approvers who are awake now, only the newest held notice per action and sink goes out, and a request that has been decided in the
     /// meantime is dropped, so the end of quiet hours isn't a burst of stale reminders.
     /// </summary>
-    private async Task<int> HeldAsync(string[] sinks, NotificationSettings defaults, IReadOnlyList<Person> people, CancellationToken ct)
+    private async Task<int> HeldAsync(string[] sinks, NotificationSettings defaults, IReadOnlyList<Person> people, DateTimeOffset now, CancellationToken ct)
     {
         var due = new List<(long Id, Guid? MessageId, Guid? ActionId, string Event, string Sink, string? Recipient)>();
         await using (var cmd = db.Command("""
@@ -368,7 +368,15 @@ public sealed partial class Notifier(HttpClient http, Db db, Audit audit, MsClie
             if (d.ActionId is { } actionId && newest.Contains(d.Id) && sinks.Contains(d.Sink) && await BuildAsync(actionId, d.Event, ct) is { } n
                 && !(n.Event is "action.pending_approval" or "action.second_approval_needed" or "action.reminder" && n.Status is not ("pending_approval" or "approved_once")))
             {
-                var to = people.Where(p => p.IsApprover && p.Settings is { Enabled: true, Events.Approvals: true } && NotificationRules.SinkOn(p.Settings, d.Sink)).ToList();
+                // The window that ended is the first approver's: only those awake now get it, as for a new notice. If
+                // everyone who wants it is in quiet hours again (settings changed), it goes back to waiting.
+                var (_, to, hold) = NotificationRules.Approvals(people, defaults, d.Sink, n.IncidentSeverity, now);
+                if (hold is not null)
+                {
+                    await using var again = db.Command("update notifications set status = 'held', send_after = @after where id = @id").With("after", hold).With("id", d.Id);
+                    await again.ExecuteNonQueryAsync(ct);
+                    continue;
+                }
                 if (to.Count > 0) notice = Render(n with { Recipients = to.Select(p => p.Recipient).ToList() });
             }
             else if (d.MessageId is { } messageId && rows.TryGetValue(messageId, out var row) && d.Recipient is not null && byHandle.TryGetValue(d.Recipient, out var p)

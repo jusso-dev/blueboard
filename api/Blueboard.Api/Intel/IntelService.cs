@@ -103,15 +103,54 @@ public sealed partial class IntelService(
         }
     }
 
-    /// <summary>True when the body differs from the one parsed last time (a cache hit or 304 returns the same body).</summary>
-    private async Task<bool> ChangedAsync(string name, string body, CancellationToken ct)
+    private static string BodyHash(string body) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(body)));
+
+    /// <summary>
+    /// True when the body differs from the one handled last time (a cache hit or 304 returns the same body). Call
+    /// <see cref="MarkParsedAsync"/> once it has been stored and posted: a failure before that leaves it to the next run.
+    /// </summary>
+    private async Task<bool> ChangedAsync(string name, string body, CancellationToken ct) =>
+        await new KvState(db).GetAsync<string>($"ti.parsed.{name}", ct) != BodyHash(body);
+
+    private Task MarkParsedAsync(string name, string body, CancellationToken ct) => new KvState(db).SetAsync($"ti.parsed.{name}", BodyHash(body), ct);
+
+    /// <summary>
+    /// Remembers which of these keys the store doesn't have yet, before they are stored. Kept until their exposure check
+    /// has run, so a failed hunt (or a crash) delays "new, and present in this tenant" posts instead of losing them.
+    /// </summary>
+    private async Task RememberNewAsync(string source, IReadOnlyList<TiRecord> records, CancellationToken ct)
     {
-        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(body)));
-        await using var cmd = db.Command("""
-            insert into kv_state (key, value) values (@k, @v) on conflict (key) do update set value = excluded.value, updated_at = now()
-            where kv_state.value is distinct from excluded.value
-            """).With("k", $"ti.parsed.{name}").WithJson("v", hash);
-        return await cmd.ExecuteNonQueryAsync(ct) == 1;
+        if (!Ti.Exposure) return;
+        var have = (await store.GetManyAsync(source, records.Select(r => r.Key).ToList(), ct)).Select(r => r.Key).ToHashSet();
+        var fresh = records.Select(r => r.Key).Where(k => !have.Contains(k)).ToList();
+        if (fresh.Count == 0) return;
+        var kv = new KvState(db);
+        var pending = await kv.GetAsync<List<string>>(PendingKey(source), ct) ?? [];
+        await kv.SetAsync(PendingKey(source), pending.Union(fresh).ToList(), ct);
+    }
+
+    private static string PendingKey(string source) => $"ti.exposure_pending.{source}";
+
+    /// <summary>Exposure posts for the keys still waiting. A failure is shown on the exposure source and tried again next run.</summary>
+    private async Task<string?> PostPendingExposedAsync(string source, CancellationToken ct)
+    {
+        if (!Ti.Exposure) return null;
+        var kv = new KvState(db);
+        var pending = await kv.GetAsync<List<string>>(PendingKey(source), ct) ?? [];
+        if (pending.Count == 0) return null;
+        try
+        {
+            var (posted, done) = await PostExposedAsync(source, pending, ct);
+            await kv.SetAsync(PendingKey(source), pending.Except(done).ToList(), ct);
+            return $"{posted} exposure post(s)";
+        }
+        catch (Exception ex) when (ex is BoardException or HttpRequestException or JsonException or TaskCanceledException && !ct.IsCancellationRequested)
+        {
+            log.LogWarning(ex, "exposure check for new {Source} records failed; {Count} waiting", source, pending.Count);
+            var msg = ex is BoardException ? ex.Message : ex.GetType().Name;
+            await store.SetStatusAsync(Sources.Exposure, "error", $"check for {pending.Count} new {source} record(s) failed, retrying: {msg}", null, ct);
+            return $"exposure check failed, {pending.Count} waiting";
+        }
     }
 
     private async Task<bool> FlagAsync(string key, CancellationToken ct)
@@ -135,15 +174,16 @@ public sealed partial class IntelService(
         var tags = await fetcher.GetAsync(PwnSlowPolicy, PwnWatchParser.TagsUrl, "pwnwatch/tags.json", ct: ct);
         var skipped = 0;
         var notes = new List<string>();
-        IReadOnlySet<string> newIncidents = new HashSet<string>();
         var parsed = await ChangedAsync("pwnwatch.incidents", incidents.Body, ct);
         DateTimeOffset? asOf = null;
+        var baseline = !await FlagAsync("ti.pwnwatch.baseline", ct);
         if (parsed)
         {
             var r = PwnWatchParser.Incidents(incidents.Body, incidents.FetchedAt);
             skipped += r.Skipped;
             asOf = r.DataAsOf;
-            newIncidents = await store.UpsertManyAsync(r.Records, ct);
+            if (!baseline) await RememberNewAsync(Sources.PwnWatch, r.Records, ct);
+            await store.UpsertManyAsync(r.Records, ct);
             notes.Add($"{r.Records.Count} incidents");
         }
         if (await ChangedAsync("pwnwatch.tags", tags.Body, ct))
@@ -153,8 +193,8 @@ public sealed partial class IntelService(
             await using var cmd = db.Command("insert into kv_state (key, value) values ('ti.pwnwatch.tags', @v) on conflict (key) do update set value = excluded.value, updated_at = now()")
                 .WithJson("v", list.OrderByDescending(t => t.Incidents).Take(300).Select(t => new { id = t.Id, label = t.Label, incidents = t.Incidents }));
             await cmd.ExecuteNonQueryAsync(ct);
+            await MarkParsedAsync("pwnwatch.tags", tags.Body, ct);
         }
-        var baseline = !await FlagAsync("ti.pwnwatch.baseline", ct);
         if (await ChangedAsync("pwnwatch.changes", changes.Body, ct) || parsed)
         {
             var (list, sk) = PwnWatchParser.Changes(changes.Body);
@@ -168,9 +208,11 @@ public sealed partial class IntelService(
                 await forget.ExecuteNonQueryAsync(ct);
                 notes.Add("more next run");
             }
+            else await MarkParsedAsync("pwnwatch.changes", changes.Body, ct);
             if (baseline) await SetFlagAsync("ti.pwnwatch.baseline", ct);
         }
-        if (!baseline && newIncidents.Count > 0) notes.Add($"{await PostExposedAsync(Sources.PwnWatch, newIncidents, ct)} exposure post(s)");
+        if (parsed) await MarkParsedAsync("pwnwatch.incidents", incidents.Body, ct);
+        if (await PostPendingExposedAsync(Sources.PwnWatch, ct) is { } exposed) notes.Add(exposed);
         await store.SetStatusAsync(Sources.PwnWatch, "ok", skipped > 0 ? $"skipped {skipped} malformed item(s)" : null, asOf, ct);
         return notes.Count > 0 ? string.Join("; ", notes) : "up to date (cached)";
     }
@@ -253,35 +295,48 @@ public sealed partial class IntelService(
         var res = await fetcher.GetAsync(KevPolicy, KevParser.Url, "kev.json", ct: ct);
         if (!await ChangedAsync("kev", res.Body, ct))
         {
+            var waiting = await PostPendingExposedAsync(Sources.Kev, ct);
             await store.SetStatusAsync(Sources.Kev, "ok", null, null, ct);
-            return "up to date (cached)";
+            return waiting is null ? "up to date (cached)" : $"up to date (cached); {waiting}";
         }
         var baseline = await store.CountAsync(Sources.Kev, ct) == 0;
         var r = KevParser.Parse(res.Body, res.FetchedAt);
+        if (!baseline) await RememberNewAsync(Sources.Kev, r.Records, ct);
         var created = await store.UpsertManyAsync(r.Records, ct);
+        await MarkParsedAsync("kev", res.Body, ct);
         var note = $"{r.Records.Count} CVEs, {created.Count} new";
-        if (!baseline && created.Count > 0) note += $"; {await PostExposedAsync(Sources.Kev, created, ct)} exposure post(s)";
+        if (await PostPendingExposedAsync(Sources.Kev, ct) is { } exposed) note += $"; {exposed}";
         await store.SetStatusAsync(Sources.Kev, "ok", r.Skipped > 0 ? $"skipped {r.Skipped} malformed item(s)" : null, r.DataAsOf, ct);
         return note;
     }
 
     /// <summary>
     /// New KEV CVEs or new pwn.watch incidents that are present in Defender inventory: one #intel finding each
-    /// (issues #17, #18), with counts and a link, mentioning nobody. Needs TI_EXPOSURE_ENABLED.
+    /// (issues #17, #18), with counts and a link, mentioning nobody. Needs TI_EXPOSURE_ENABLED. Checks as many as one
+    /// query holds and returns the keys it finished with; the caller keeps the rest for the next run.
     /// </summary>
-    private async Task<int> PostExposedAsync(string source, IReadOnlySet<string> keys, CancellationToken ct)
+    private async Task<(int Posted, IReadOnlyCollection<string> Done)> PostExposedAsync(string source, IReadOnlyList<string> keys, CancellationToken ct)
     {
-        if (!Ti.Exposure || keys.Count == 0) return 0;
-        var records = await store.GetManyAsync(source, keys.Take(200).ToList(), ct);
-        var cvesOf = records.ToDictionary(r => r.Key, r => source == Sources.Kev ? [r.Key] : Watchable(r).Cves.ToList());
-        var all = cvesOf.Values.SelectMany(x => x).Distinct().Take(Kql.MaxValues).ToList();
-        if (all.Count == 0) return 0;
+        var batch = keys.Take(200).ToList();
+        var stored = await store.GetManyAsync(source, batch, ct);
+        var cvesOf = stored.ToDictionary(r => r.Key, r => source == Sources.Kev ? [r.Key] : Watchable(r).Cves.Take(Kql.MaxValues).ToList());
+        var all = new HashSet<string>();
+        var records = new List<StoredRecord>();
+        foreach (var r in stored)
+        {
+            if (all.Union(cvesOf[r.Key]).Count() > Kql.MaxValues) continue;
+            all.UnionWith(cvesOf[r.Key]);
+            records.Add(r);
+        }
+        var done = batch.Except(stored.Select(r => r.Key)).Concat(records.Select(r => r.Key)).ToHashSet();
+        if (all.Count == 0) return (0, done);
         var exposure = (await ExposureAsync(null, all, ct)).ToDictionary(e => e.Cve);
         var posted = 0;
         foreach (var r in records)
         {
             var hits = cvesOf[r.Key].Select(c => exposure.GetValueOrDefault(c)).OfType<CveExposure>().Where(e => e.Devices > 0).ToList();
-            if (hits.Count == 0 || posted >= MaxPostsPerRun) continue;
+            if (hits.Count == 0) continue;
+            if (posted >= MaxPostsPerRun) { done.Remove(r.Key); continue; } // left for the next run
             var label = source == Sources.Kev ? "Newly added to CISA KEV" : "New on pwn.watch";
             var body = new StringBuilder($"**{label} and present in this tenant:** {Clean(r.Title ?? r.Key)}\n\n");
             foreach (var e in hits)
@@ -295,7 +350,7 @@ public sealed partial class IntelService(
                     ["cve_ids"] = J.Array(hits.Select(h => h.Cve)), ["devices"] = hits.Sum(h => h.Devices),
                 }, ct)) posted++;
         }
-        return posted;
+        return (posted, done);
     }
 
     /// <summary>Posts a board finding in #intel at most once per hash, replying to the thread for threadKey if one exists.</summary>

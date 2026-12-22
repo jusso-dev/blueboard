@@ -239,7 +239,9 @@ public sealed class AgentObservabilityTests(TestBoard t) : IClassFixture<TestBoa
             A1.El(new { classification = "truePositive", confidence = 0.9 }), Incident: graphId), ct: Ct);
         var right = await t.Board.PostAsync(other, new PostInput("incidents", "Benign.", "verdict",
             A1.El(new { classification = "falsePositive", confidence = 0.8 }), Incident: graphId), ct: Ct);
-        var resolvedAt = DateTimeOffset.UtcNow;
+        // The database's clock, which stamps created_at: the test host's can differ by more than the gap between these posts.
+        await Task.Delay(20, Ct);
+        var resolvedAt = DateTimeOffset.FromUnixTimeMilliseconds(await t.ScalarAsync("select floor(extract(epoch from clock_timestamp()) * 1000)::bigint"));
         await Task.Delay(20, Ct);
         // Seeing the resolution coming, the first agent posts a matching verdict; it's after the cut-off, so it is ignored.
         var late = await t.Board.PostAsync(agent, new PostInput("incidents", "Actually benign.", "verdict",

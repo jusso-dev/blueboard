@@ -58,7 +58,7 @@ public sealed class McpObserver(AgentBudgets budgets, AgentTrace trace, Audit au
     {
         try
         {
-            await budgets.MeterAsync(e.Principal.Id, e.Tool, e.Status != "ok", ct);
+            await budgets.MeterAsync(e.Principal.Id, e.Tool, e.Status != "ok", ct, charge: e.Status != "budget_blocked");
             if (e.Status == "secret_blocked" && e.Principal.Kind == "agent")
                 await audit.WriteAsync(e.Principal.Id, "agent.secret_blocked", e.Tool, null, ct);
         }

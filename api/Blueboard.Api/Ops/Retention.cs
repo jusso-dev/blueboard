@@ -17,7 +17,7 @@ public sealed record RetentionResult(
 /// Data retention (RETENTION_DAYS, off by default). Removes board records older than the retention period:
 ///  - resolved or redirected incidents not updated since the cutoff, with every message, action and delivery record
 ///    that belongs to them;
-///  - channel threads with no incident whose last post is older than the cutoff;
+///  - channel threads with no incident (the root, or a reply filed under one that stays) whose last post is older than the cutoff;
 ///  - finished actions (denied, succeeded, failed, rejected, expired) with no incident, last changed before the cutoff;
 ///  - sent, failed or skipped notification and webhook delivery records, and fired follow-ups, older than the cutoff.
 /// Never removed: anything tied to an action still pending, approved or running; threads with a follow-up still due;
@@ -103,6 +103,9 @@ public sealed class Retention(Db db, Audit audit, SystemPrincipal system, Settin
             where r.parent_id is null and r.incident_id is null and r.created_at < @cutoff
               and not exists (select 1 from messages x where x.parent_id = r.id and x.created_at >= @cutoff)
               and r.id not in (select root from rt_pinned)
+              -- A reply can be filed under an incident its thread isn't: that evidence stays as long as the incident does.
+              and not exists (select 1 from messages x where x.parent_id = r.id and x.incident_id is not null
+                              and x.incident_id not in (select id from rt_incidents))
             order by r.seq limit @batch
             """);
         await Exec("insert into rt_roots select r.id from messages r where r.parent_id is null and r.incident_id in (select id from rt_incidents)");
@@ -136,6 +139,7 @@ public sealed class Retention(Db db, Audit audit, SystemPrincipal system, Settin
         // Sentinel auto-enrichment markers name a board incident (sentinel-auto:<id>, thread incident:<id>): they go
         // with the incident, so no incident-linked row outlives it.
         await Exec("delete from ti_posts where thread_key in (select 'incident:' || id::text from rt_incidents)");
+        await Exec("delete from kv_state where key in (select 'connectors.ticket_attempt:' || s || ':' || id::text from rt_incidents, unnest(array['servicenow', 'jira']) s)");
         await Exec("delete from typing where root_id in (select id from rt_messages) or incident_id in (select id from rt_incidents)");
         await Exec("delete from incident_playbooks where incident_id in (select id from rt_incidents)");
         await Exec("update incident_playbooks set root_message_id = null where root_message_id in (select id from rt_messages)");

@@ -131,10 +131,12 @@ public sealed class Setup(Db db, Settings settings, Policy policy, MsClient ms, 
         const string name = "Incident ingest";
         var kv = new KvState(db);
         IngestRun? ok = null, err = null;
+        List<IngestFailure> stuck = [];
         try
         {
             ok = await kv.GetAsync<IngestRun>(KvState.IngestLastSuccess, ct);
             err = await kv.GetAsync<IngestRun>(KvState.IngestLastError, ct);
+            stuck = await kv.GetAsync<List<IngestFailure>>(Ingest.FailedKey, ct) ?? [];
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested) { /* the database check reports it */ }
         if (!settings.IngestEnabled)
@@ -143,6 +145,10 @@ public sealed class Setup(Db db, Settings settings, Policy policy, MsClient ms, 
         if (err is not null && (ok is null || err.At > ok.At))
             return new("ingest", name, CheckStatus.Failed, $"Last run failed {Ago(err.At)}: {err.Error}",
                 "Check SecurityIncident.Read.All and SecurityAlert.Read.All on the board identity (./infra/grant-permissions.sh).");
+        if (stuck.Count > 0)
+            return new("ingest", name, CheckStatus.Failed, $"{stuck.Count} incident(s) could not be stored and are not on the board: {string.Join(", ", stuck.Take(10).Select(f => f.GraphId))}. Other incidents are still ingested.",
+                "Work these in the Defender portal for now. The board tries each again at least hourly; the reason is below and in Application Insights (ingest-incidents).",
+                stuck.Take(20).Select(f => $"Incident {f.GraphId}: {f.Error} (first {Ago(f.FirstAt)}, {f.Attempts} attempt(s))").ToList());
         if (ok is null)
             return new("ingest", name, CheckStatus.Warning, "On, but no successful run yet (it runs every minute).", "Wait a minute and reload; if it stays empty, check Application Insights for the ingest-incidents function.");
         if (DateTimeOffset.UtcNow - ok.At > TimeSpan.FromMinutes(10))

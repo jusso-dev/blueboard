@@ -221,6 +221,8 @@ public static partial class WatchlistCsv
             field.Append(ch);
             i++;
         }
+        // The rest of the file was read as one cell: importing it would silently drop every row after the quote.
+        if (inQuotes) throw new BoardException($"CSV has an opening quote that is never closed (in or after row {records.Count + 1})");
         if (field.Length > 0 || row.Count > 0)
         {
             row.Add(field.ToString());

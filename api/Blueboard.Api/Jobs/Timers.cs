@@ -44,6 +44,8 @@ public sealed class Timers(Db db, Ingest ingest, Broker broker, WebhookService h
             {
                 var r = await ingest.RunOnceAsync(ct);
                 await kv.SetAsync(KvState.IngestLastSuccess, new Setup.IngestRun(DateTimeOffset.UtcNow, r.Fetched), ct);
+                foreach (var f in r.Failed ?? [])
+                    log.LogError("incident {GraphId} could not be stored (attempt {Attempt}): {Error}", Notifier.OneLine(f.GraphId, 60), f.Attempts, f.Error);
                 log.LogInformation("ingest {@Result}", r);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -121,7 +123,8 @@ public sealed class Timers(Db db, Ingest ingest, Broker broker, WebhookService h
     {
         await WithLock(LockKey, async () =>
         {
-            await ingest.RepairFirstSightAsync(ct);
+            foreach (var (graphId, error) in await ingest.RepairFirstSightAsync(ct))
+                log.LogError("incident {GraphId} could not be repaired: {Error}", Notifier.OneLine(graphId, 60), error);
             var posted = await playbooks.UnlockPendingAsync(ct);
             if (posted > 0) log.LogInformation("posted {Count} unlocked playbook steps", posted);
         }, ct);
