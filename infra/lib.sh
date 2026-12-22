@@ -100,7 +100,7 @@ state_load() {
     [[ -n "${!key+x}" ]] && continue
     printf -v "$key" '%s' "$value"
     export "${key?}"
-  done < <(jq -r 'to_entries[] | select(.key != "steps") | [.key, (.value | tostring)] | @tsv' "$file")
+  done < <(jq -r 'to_entries[] | select(.key != "steps") | "\(.key)\t\(.value)"' "$file") # raw: @tsv would double every backslash on each run
   return 0
 }
 

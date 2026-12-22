@@ -227,7 +227,7 @@ depstate="$BB_STATE_DIR/deploytest/state.json"
 check "deploy with connectors and push" deploy OKTA_ORG_URL=https://contoso.okta.com OKTA_CLIENT_ID=oc1 \
   OKTA_SIGNING_KEY_URL=https://kv.vault.azure.net/keys/okta SERVICENOW_INSTANCE_URL=https://contoso.service-now.com \
   SERVICENOW_CLIENT_ID=sn1 SERVICENOW_CLIENT_SECRET=hush-snow JIRA_BASE_URL=https://contoso.atlassian.net JIRA_EMAIL=bot@contoso.com \
-  JIRA_PROJECT_KEY=SOC JIRA_API_TOKEN=hush-jira TICKET_ON_PLAYBOOK=true APNS_TEAM_ID=TEAM123456 APNS_KEY_ID=KEYID12345 \
+  'SERVICENOW_ASSIGNMENT_GROUP=SOC\Tier 2' JIRA_PROJECT_KEY=SOC JIRA_API_TOKEN=hush-jira TICKET_ON_PLAYBOOK=true APNS_TEAM_ID=TEAM123456 APNS_KEY_ID=KEYID12345 \
   APNS_BUNDLE_ID=com.contoso.bb APNS_AUTH_KEY=hush-apns SENTINEL_WORKSPACE_RESOURCE_ID=/subscriptions/s/ws
 check "SENTINEL_WORKSPACE_RESOURCE_ID reaches the template" passed_param sentinelWorkspaceResourceId=/subscriptions/s/ws
 check "no secret value in state" bash -c 'test -f "$1" && ! grep -q hush "$1"' _ "$depstate"
@@ -235,6 +235,8 @@ if deploy BB_YES=1; then fail "a remembered connector without its secret should 
 check "the refusal names the secret to pass" grep -q "SERVICENOW_CLIENT_SECRET isn't" "$dep/log"
 check "nothing was deployed" test ! -f "$dep/args"
 check "re-run with only the secrets" deploy SERVICENOW_CLIENT_SECRET=hush-snow JIRA_API_TOKEN=hush-jira APNS_AUTH_KEY=hush-apns
+check "re-run again" deploy SERVICENOW_CLIENT_SECRET=hush-snow JIRA_API_TOKEN=hush-jira APNS_AUTH_KEY=hush-apns
+check "a backslash survives every re-run" passed_param 'serviceNowAssignmentGroup=SOC\Tier 2'
 for p in oktaOrgUrl=https://contoso.okta.com oktaClientId=oc1 oktaSigningKeyUrl=https://kv.vault.azure.net/keys/okta \
   serviceNowInstanceUrl=https://contoso.service-now.com serviceNowClientId=sn1 jiraBaseUrl=https://contoso.atlassian.net \
   jiraEmail=bot@contoso.com jiraProjectKey=SOC ticketOnPlaybook=true apnsTeamId=TEAM123456 apnsKeyId=KEYID12345 \
