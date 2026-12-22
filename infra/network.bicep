@@ -162,10 +162,11 @@ output vnetId string = vnet.id
 output functionsSubnetId string = vnet.properties.subnets[0].id
 output endpointsSubnetId string = vnet.properties.subnets[1].id
 output natPublicIp string = natIp.properties.ipAddress
+// By name, never by index into zones: items() sorts by key, so the loop's order isn't the order written above.
 output dnsZoneIds object = {
-  postgres: zones[0].id
-  blob: zones[1].id
-  queue: zones[2].id
-  table: zones[3].id
-  vault: zones[4].id
+  postgres: resourceId('Microsoft.Network/privateDnsZones', zoneNames.postgres)
+  blob: resourceId('Microsoft.Network/privateDnsZones', zoneNames.blob)
+  queue: resourceId('Microsoft.Network/privateDnsZones', zoneNames.queue)
+  table: resourceId('Microsoft.Network/privateDnsZones', zoneNames.table)
+  vault: resourceId('Microsoft.Network/privateDnsZones', zoneNames.vault)
 }

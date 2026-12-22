@@ -164,7 +164,8 @@ else
 fi
 rm -rf "$BB_STATE_DIR/releases"
 if fetch v9.9.9; then fail "tampered release package accepted"; else pass "tampered release package refused"; fi
-check "tampered package deleted" test ! -f "$BB_STATE_DIR/releases/v9.9.9/blueboard-web-v9.9.9.zip"
+# The checksum list beside it proves this looks in the right folder.
+check "tampered package deleted" bash -c 'ls "$1"/releases/*/v9.9.9/blueboard-v9.9.9.sha256 >/dev/null && ! ls "$1"/releases/*/v9.9.9/blueboard-web-v9.9.9.zip 2>/dev/null' _ "$BB_STATE_DIR"
 if fetch "v1;rm -rf /"; then fail "malformed release tag accepted"; else pass "malformed release tag refused"; fi
 
 # The operator CLI is unpacked fresh from the verified archive on every run: a binary planted in the cache by an
@@ -185,6 +186,70 @@ check "stale tool binary replaced from the verified archive" test "$("$dir3/tool
 rm -f "$dir3/blueboard-tools-v9.9.8-$rid.tar.gz" "$rel3/blueboard-tools-v9.9.8-$rid.tar.gz"
 dir3="$(fetch3)"
 check "no verified archive, no tool" test ! -e "$dir3/tools/blueboard"
+
+# 5c. The real deploy.sh with every outside command stubbed: the connector, ticket and iOS push settings survive a bare
+# re-run, no secret is written to state, and a connector without its secret is refused before anything is deployed.
+dep="$WORK/deploy"
+mkdir -p "$dep/bin" "$dep/mirror/v9.9.7"
+cat >"$dep/bin/az" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  "deployment group create"*) printf '%s\n' "$@" >"$WORK/deploy/args"
+    echo '{"webName":{"value":"web"},"webHostname":{"value":"web.example.net"},"apiName":{"value":"api"},"apiHostname":{"value":"api.example.net"},"apiIdentityPrincipalId":{"value":"mi"}}' ;;
+  "account show"*) echo stub ;;
+  "provider show"*) echo Registered ;;
+  "ad "* | *get-access-token*) exit 1 ;;
+esac
+EOF
+# Only file:// downloads (the release mirror) are real.
+cat >"$dep/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in *file://*) exec "$REAL_CURL" "$@" ;; esac
+exit 0
+EOF
+chmod +x "$dep/bin/az" "$dep/bin/curl"
+REAL_CURL="$(command -v curl)"
+export REAL_CURL
+rel7="$dep/mirror/v9.9.7"
+printf '#!/bin/sh\nexit 0\n' >"$WORK/toolsrc/blueboard"
+tar -czf "$rel7/blueboard-tools-v9.9.7-$rid.tar.gz" -C "$WORK/toolsrc" blueboard
+echo api >"$rel7/blueboard-api-v9.9.7.zip"
+echo web >"$rel7/blueboard-web-v9.9.7.zip"
+(cd "$rel7" && (sha256sum blueboard-* 2>/dev/null || shasum -a 256 blueboard-*) >blueboard-v9.9.7.sha256)
+deploy() { # [NAME=value...]
+  rm -f "$dep/args"
+  env PATH="$dep/bin:$PATH" BB_ENV=deploytest RESOURCE_GROUP=rg-test BB_ALLOW_DIRTY=1 BB_RELEASE=v9.9.7 \
+    BB_RELEASE_URL="file://$dep/mirror" BB_RELEASE_SKIP_ATTESTATION=1 BOARD_API_CLIENT_ID=app BOARD_API_AUDIENCE=api://bb \
+    "$@" "$REAL_INFRA/deploy.sh" >"$dep/log" 2>&1
+}
+passed_param() { grep -qxF -- "$1" "$dep/args"; }
+depstate="$BB_STATE_DIR/deploytest/state.json"
+check "deploy with connectors and push" deploy OKTA_ORG_URL=https://contoso.okta.com OKTA_CLIENT_ID=oc1 \
+  OKTA_SIGNING_KEY_URL=https://kv.vault.azure.net/keys/okta SERVICENOW_INSTANCE_URL=https://contoso.service-now.com \
+  SERVICENOW_CLIENT_ID=sn1 SERVICENOW_CLIENT_SECRET=hush-snow JIRA_BASE_URL=https://contoso.atlassian.net JIRA_EMAIL=bot@contoso.com \
+  JIRA_PROJECT_KEY=SOC JIRA_API_TOKEN=hush-jira TICKET_ON_PLAYBOOK=true APNS_TEAM_ID=TEAM123456 APNS_KEY_ID=KEYID12345 \
+  APNS_BUNDLE_ID=com.contoso.bb APNS_AUTH_KEY=hush-apns SENTINEL_WORKSPACE_RESOURCE_ID=/subscriptions/s/ws
+check "SENTINEL_WORKSPACE_RESOURCE_ID reaches the template" passed_param sentinelWorkspaceResourceId=/subscriptions/s/ws
+check "no secret value in state" bash -c 'test -f "$1" && ! grep -q hush "$1"' _ "$depstate"
+if deploy BB_YES=1; then fail "a remembered connector without its secret should be refused"; else pass "a remembered connector without its secret is refused"; fi
+check "the refusal names the secret to pass" grep -q "SERVICENOW_CLIENT_SECRET isn't" "$dep/log"
+check "nothing was deployed" test ! -f "$dep/args"
+check "re-run with only the secrets" deploy SERVICENOW_CLIENT_SECRET=hush-snow JIRA_API_TOKEN=hush-jira APNS_AUTH_KEY=hush-apns
+for p in oktaOrgUrl=https://contoso.okta.com oktaClientId=oc1 oktaSigningKeyUrl=https://kv.vault.azure.net/keys/okta \
+  serviceNowInstanceUrl=https://contoso.service-now.com serviceNowClientId=sn1 jiraBaseUrl=https://contoso.atlassian.net \
+  jiraEmail=bot@contoso.com jiraProjectKey=SOC ticketOnPlaybook=true apnsTeamId=TEAM123456 apnsKeyId=KEYID12345 \
+  apnsBundleId=com.contoso.bb sentinelWorkspaceResourceId=/subscriptions/s/ws; do
+  check "remembered: $p" passed_param "$p"
+done
+check "connectors set empty are turned off" deploy SERVICENOW_INSTANCE_URL='' JIRA_BASE_URL=''
+check "the empty value reaches the template" passed_param serviceNowInstanceUrl=
+
+# 5d. The wizard's default choice (preflight first) names the resource group. The answers never write policy.json: the
+# existing file is used, or a custom path is given.
+if [[ -f "$REAL_INFRA/../policy.json" ]]; then policy_answer=1; else policy_answer=$'4\npolicy.example.json'; fi
+printf 'wiztest\n\n2\n2\n%s\nn\nn\n\n\n' "$policy_answer" | "$REAL_INFRA/wizard.sh" >"$WORK/wizard.log" 2>&1 || true
+check "wizard passes the default resource group" grep -q "RESOURCE_GROUP=rg-blueboard-wiztest" "$WORK/wizard.log"
+check "wizard's preflight runs to its verdict" grep -qE "preflight (passed|found problems)" "$WORK/wizard.log"
 
 # 6. Australia only.
 if LOCATION=westus2 "$REAL_INFRA/up.sh" >/dev/null 2>&1; then fail "non-Australian region accepted"; else pass "non-Australian region refused"; fi
