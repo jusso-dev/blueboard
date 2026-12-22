@@ -2,6 +2,11 @@ import SwiftUI
 
 struct RootView: View {
     @Environment(SessionStore.self) private var session
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var lock = AppLock.shared
+
+    /// Only a signed-in board has anything to hide.
+    private var cover: AppLock.Cover? { session.phase == .signedIn ? lock.cover : nil }
 
     var body: some View {
         Group {
@@ -20,6 +25,11 @@ struct RootView: View {
             }
         }
         .animation(.default, value: session.phase)
+        // The lock and the app-switcher cover live in their own window above every presentation: a cover presented from a
+        // view can't show while that view already has a sheet open, and an approval is a sheet.
+        .onChange(of: cover, initial: true) { _, c in PrivacyCoverWindow.shared.set(c) }
+        // Asserted again as the scene changes: at launch it may not have been ready to take a window.
+        .onChange(of: scenePhase) { PrivacyCoverWindow.shared.set(cover) }
     }
 }
 
@@ -81,12 +91,6 @@ struct MainView: View {
             }
             return .systemAction
         })
-        // Above everything, including sheets: the lock, and the app-switcher privacy cover.
-        .fullScreenCover(isPresented: Binding(get: { lock.isLocked }, set: { _ in })) {
-            LockScreen().interactiveDismissDisabled()
-        }
-        // The app-switcher cover lives in its own window above every presentation, so an open sheet is covered too.
-        .onChange(of: lock.isObscured && !lock.isLocked, initial: true) { _, cover in PrivacyCoverWindow.shared.set(cover) }
         .task {
             if IdleSignOut.shared.check() { return }
             store.startPolling()
@@ -126,31 +130,47 @@ struct MainView: View {
     }
 }
 
-/// Hides board content in the app switcher snapshot.
-/// Shows the privacy cover in a separate window at alert level on the active scene. A view overlay sits under any
+/// Hides board content in the app switcher snapshot and while the app is locked.
+/// Shows the cover in a separate window at alert level on the active scene. A view overlay sits under any
 /// sheet the view presents; a window above the app's own windows covers every presentation.
 @MainActor
 final class PrivacyCoverWindow {
     static let shared = PrivacyCoverWindow()
     private var window: UIWindow?
+    private var showing: AppLock.Cover?
 
     /// The window level the cover uses: above the app's normal windows and their presentations.
     static let level = UIWindow.Level.alert + 1
 
-    func set(_ covered: Bool) {
-        if covered {
-            guard window == nil,
-                  let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where: { $0.activationState != .unattached })
-            else { return }
-            let w = UIWindow(windowScene: scene)
-            w.windowLevel = Self.level
-            w.rootViewController = UIHostingController(rootView: PrivacyCover())
-            w.isHidden = false
-            window = w
-        } else {
+    func set(_ cover: AppLock.Cover?) {
+        guard let cover else {
+            hideFromAssistiveTech(false)
             window?.isHidden = true
             window = nil
+            showing = nil
+            return
         }
+        guard cover != showing else { return }
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        guard let scene = window?.windowScene ?? scenes.first(where: { $0.activationState != .unattached }) ?? scenes.first else { return }
+        let w = window ?? UIWindow(windowScene: scene)
+        w.windowLevel = Self.level
+        switch cover {
+        case .privacy: w.rootViewController = UIHostingController(rootView: PrivacyCover())
+        case .lock:
+            // The keyboard sits above every app window, so typing would still reach a field under the lock.
+            scene.windows.forEach { $0.endEditing(true) }
+            w.rootViewController = UIHostingController(rootView: LockScreen())
+        }
+        w.isHidden = false
+        window = w
+        showing = cover
+        hideFromAssistiveTech(cover == .lock)
+    }
+
+    /// VoiceOver must not read the windows underneath a lock (accessibilityViewIsModal only covers views in one window).
+    private func hideFromAssistiveTech(_ hidden: Bool) {
+        window?.windowScene?.windows.filter { $0 !== window }.forEach { $0.accessibilityElementsHidden = hidden }
     }
 
     var isShowing: Bool { window != nil }
@@ -172,12 +192,17 @@ extension View {
     /// Every stack resolves the same routes, so a deep link can land in any tab.
     func routes() -> some View {
         navigationDestination(for: AppRoute.self) { route in
-            switch route {
-            case .incident(let id): IncidentView(incidentId: id)
-            case .channel(let name): ChannelView(channel: name)
-            case .thread(let id): ThreadView(rootId: id)
-            case .action(let id): ActionDetailView(actionId: id)
+            Group {
+                switch route {
+                case .incident(let id): IncidentView(incidentId: id)
+                case .channel(let name): ChannelView(channel: name)
+                case .thread(let id): ThreadView(rootId: id)
+                case .action(let id): ActionDetailView(actionId: id)
+                }
             }
+            // Replacing one route with another of the same kind (a push while reading a thread, the iPad sidebar) must
+            // start fresh: otherwise the last conversation's messages and half-typed text stay on under the new one.
+            .id(route)
         }
         .navigationDestination(for: HomeDestination.self) { d in
             switch d {

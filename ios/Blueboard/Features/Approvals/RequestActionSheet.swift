@@ -213,10 +213,12 @@ struct RequestActionSheet: View {
     private func paramField(key: String, schema: ActionParamSchema, required: Bool) -> some View {
         let label = JSONValue.label(key) + (required ? " *" : "")
         if let options = schema.enumValues, !options.isEmpty {
+            let canLeaveUnset = !required && schema.defaultValue == nil
             Picker(label, selection: Binding(
-                get: { paramStrings[key] ?? options[0] },
+                get: { paramStrings[key] ?? (canLeaveUnset ? "" : options[0]) },
                 set: { paramStrings[key] = $0 }
             )) {
+                if canLeaveUnset { Text("Leave unchanged").tag("") }
                 ForEach(options, id: \.self) { opt in Text(opt).tag(opt) }
             }
         } else if schema.type == "boolean" {
@@ -263,6 +265,12 @@ struct RequestActionSheet: View {
 
     private func applySchemaDefaults() {
         guard let entry = currentEntry, let target = currentTarget else { return }
+        (paramStrings, paramBools) = Self.initialParams(for: entry, target: target)
+    }
+
+    /// Form values for an action: the target's, then the schema's defaults. A required choice starts on its first option;
+    /// an optional one with no default stays unset, so a request never carries a change nobody chose.
+    static func initialParams(for entry: ActionCatalogEntry, target: ActionTarget) -> (strings: [String: String], bools: [String: Bool]) {
         var nextStrings: [String: String] = [:]
         var nextBools: [String: Bool] = [:]
 
@@ -272,12 +280,11 @@ struct RequestActionSheet: View {
                 if case .bool(let b)? = prefill { nextBools[prop.key] = b } else { nextBools[prop.key] = false }
             } else if let str = prefill?.string {
                 nextStrings[prop.key] = str
-            } else if let firstEnum = prop.schema.enumValues?.first {
+            } else if prop.required, let firstEnum = prop.schema.enumValues?.first {
                 nextStrings[prop.key] = firstEnum
             }
         }
-        paramStrings = nextStrings
-        paramBools = nextBools
+        return (nextStrings, nextBools)
     }
 
     private func builtParams(for entry: ActionCatalogEntry) -> [String: JSONValue] {

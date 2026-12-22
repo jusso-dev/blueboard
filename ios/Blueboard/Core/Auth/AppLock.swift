@@ -19,6 +19,10 @@ final class AppLock {
     }
     private var backgroundedAt: Date?
 
+    /// What hides the board right now. The lock wins over the app-switcher cover.
+    enum Cover { case privacy, lock }
+    var cover: Cover? { isLocked ? .lock : isObscured ? .privacy : nil }
+
     init() {
         let d = UserDefaults.standard
         let on = d.object(forKey: "lock.enabled") == nil ? true : d.bool(forKey: "lock.enabled")
@@ -56,7 +60,9 @@ final class AppLock {
     func didBecomeActive() {
         defer { isObscured = false; backgroundedAt = nil }
         if enabled, let at = backgroundedAt, Date.now.timeIntervalSince(at) >= graceSeconds { isLocked = true }
-        if isLocked { Task { await unlock() } }
+        // Only on the way back from the background. The passcode sheet itself makes the app inactive and then active again,
+        // so asking on every activation would answer Cancel with another prompt, for ever.
+        if isLocked, backgroundedAt != nil { Task { await unlock() } }
     }
 
     private var unlocking = false

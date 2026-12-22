@@ -274,7 +274,7 @@ struct IncidentSummaryView: View {
                     .contextMenu {
                         Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = ioc.value }
                         Button("Open thread", systemImage: "bubble.left.and.bubble.right") {
-                            router.homePath.append(AppRoute.thread(ioc.threadId))
+                            router.push(.thread(ioc.threadId))
                         }
                     }
                 }

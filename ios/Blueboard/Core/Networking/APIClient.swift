@@ -59,10 +59,18 @@ struct APIClient: Sendable {
         let _: Empty = try await send(path, method: "DELETE", body: Optional<Empty>.none)
     }
 
-    func send<T: Decodable, B: Encodable>(_ path: String, method: String, query: [URLQueryItem] = [], body: B?) async throws -> T {
+    /// URLComponents leaves "+" as it is in a query, and the board reads it as a space: escape it.
+    func url(_ path: String, query: [URLQueryItem] = []) -> URL {
         var components = URLComponents(url: baseURL.appending(path: path), resolvingAgainstBaseURL: false)!
-        if !query.isEmpty { components.queryItems = query }
-        var req = URLRequest(url: components.url!)
+        if !query.isEmpty {
+            components.queryItems = query
+            components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        }
+        return components.url!
+    }
+
+    func send<T: Decodable, B: Encodable>(_ path: String, method: String, query: [URLQueryItem] = [], body: B?) async throws -> T {
+        var req = URLRequest(url: url(path, query: query))
         req.httpMethod = method
         req.timeoutInterval = 20
         req.setValue("application/json", forHTTPHeaderField: "accept")

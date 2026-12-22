@@ -153,9 +153,10 @@ struct BoardAPI: Sendable {
         return try await client.post("intel/watches", body: Body(kind: kind, value: value, label: label.nonEmpty))
     }
 
-    func setIntelWatch(id: String, enabled: Bool) async throws -> IntelWatch {
+    /// The board answers with only the id and the new state, not the whole watch.
+    func setIntelWatch(id: String, enabled: Bool) async throws {
         struct Body: Encodable { var enabled: Bool }
-        return try await client.post("intel/watches/\(id)", body: Body(enabled: enabled))
+        let _: Empty = try await client.post("intel/watches/\(id)", body: Body(enabled: enabled))
     }
 
     func deleteIntelWatch(id: String) async throws {
@@ -273,9 +274,13 @@ struct BoardAPI: Sendable {
         try await client.delete("schedules/followups/\(id)")
     }
 
-    func revertAction(id: String, op: String, note: String? = nil) async throws -> BoardAction {
-        struct Body: Encodable { var op: String; var note: String? }
-        return try await client.post("actions/\(id)/revert", body: Body(op: op, note: note.nonEmpty))
+    /// keep: cancel the scheduled revert. now: revert immediately.
+    enum RevertOp: String, Encodable, Sendable { case keep, now }
+
+    /// `confirm`: the target typed back, when policy's confirm_target covers the reverse action (now only).
+    func revertAction(id: String, op: RevertOp, note: String? = nil, confirm: String? = nil) async throws -> BoardAction {
+        struct Body: Encodable { var op: RevertOp; var note: String?; var confirm: String? }
+        return try await client.post("actions/\(id)/revert", body: Body(op: op, note: note.nonEmpty, confirm: confirm.nonEmpty))
     }
 
     // MARK: Watchlists
