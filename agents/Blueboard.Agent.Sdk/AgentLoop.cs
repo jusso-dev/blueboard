@@ -359,8 +359,18 @@ public static class BoardAgent
             if (visible && o.ShowTyping) await BestEffortAsync(() => board.SetTypingAsync(m.Id, false, CancellationToken.None), "set_typing", CancellationToken.None);
             if (claim)
             {
-                try { await board.CompleteClaimAsync(m.Id, ok ? "done" : "release", CancellationToken.None); }
-                catch (BoardToolException) { /* the lease may have expired; nothing else to do */ }
+                // Never throws: the work is over either way, and a message left unmarked here would be worked on twice.
+                for (var attempt = 1; ; attempt++)
+                {
+                    try { await board.CompleteClaimAsync(m.Id, ok ? "done" : "release", CancellationToken.None); break; }
+                    catch (BoardToolException) { break; /* the lease may have expired; nothing else to do */ }
+                    catch (Exception ex)
+                    {
+                        Console.Error.WriteLine($"[agent] settling {m.Id} failed (attempt {attempt}): {ex.Message}");
+                        if (attempt == 3) break;
+                        await Task.Delay(TimeSpan.FromMilliseconds(200 * attempt), CancellationToken.None);
+                    }
+                }
             }
         }
         return true;
@@ -388,21 +398,38 @@ public static class BoardAgent
         catch (OperationCanceledException) { }
     }
 
-    /// <summary>Renews the lease at half-life until the work finishes. If renewal fails (lost the claim), cancels the work.</summary>
+    /// <summary>
+    /// Renews the lease at half-life until the work finishes. A failed call is tried again while the lease lasts; when the
+    /// board says the claim is gone, or the lease has run out unrenewed, cancels the work. Never throws.
+    /// </summary>
     private static async Task RenewWhileRunningAsync(BoardConnection board, Guid id, int leaseSeconds, TimeSpan? intervalOverride, CancellationTokenSource work)
     {
         var every = intervalOverride ?? TimeSpan.FromSeconds(Math.Max(15, leaseSeconds / 2));
+        var retry = every < TimeSpan.FromSeconds(10) ? every : TimeSpan.FromSeconds(10);
+        var lease = TimeSpan.FromSeconds(leaseSeconds);
+        var expires = DateTimeOffset.UtcNow + lease;
+        var wait = every;
         try
         {
             while (true)
             {
-                await Task.Delay(every, work.Token);
-                try { await board.RenewClaimAsync(id, leaseSeconds, work.Token); }
-                catch (BoardToolException ex) when (ex.IsConflict)
+                await Task.Delay(wait, work.Token);
+                try
                 {
-                    Console.Error.WriteLine($"[agent] lost the claim on {id}: {ex.Message}");
-                    await work.CancelAsync();
-                    return;
+                    await board.RenewClaimAsync(id, leaseSeconds, work.Token);
+                    (expires, wait) = (DateTimeOffset.UtcNow + lease, every);
+                }
+                catch (Exception ex) when (!work.IsCancellationRequested)
+                {
+                    // Over budget, the board has already released the claim.
+                    if (ex is BoardToolException { IsConflict: true } or BoardToolException { IsBudgetExceeded: true } || DateTimeOffset.UtcNow >= expires)
+                    {
+                        Console.Error.WriteLine($"[agent] lost the claim on {id}: {ex.Message}");
+                        await work.CancelAsync();
+                        return;
+                    }
+                    Console.Error.WriteLine($"[agent] renewing {id} failed, trying again: {ex.Message}");
+                    wait = retry;
                 }
             }
         }

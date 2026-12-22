@@ -24,6 +24,9 @@ public sealed class SharedFeedDispatcher(
             SaveCursor(cursor);
         }
 
+        // What is saved is how far every agent has finished, not how far the feed was read: queued work lives in memory
+        // only, so a restart reads it again (each agent's handled set stops it repeating what it did finish).
+        var saved = long.Parse(cursor);
         var pollDelay = TimeSpan.FromSeconds(Math.Clamp(cfg.PollSeconds, 2, 30));
         var nextRescan = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(60);
         Console.WriteLine($"[dispatcher] shared fast feed poller active (every {pollDelay.TotalSeconds:0}s, cursor={cursor}, agents={agents.Count})");
@@ -47,8 +50,14 @@ public sealed class SharedFeedDispatcher(
                         cursor = m.Seq;
                     }
 
-                    SaveCursor(cursor);
                     if (feed.Messages.Count < 100) break;
+                }
+
+                var finished = agents.Min(a => a.ProcessedSeq);
+                if (finished > saved)
+                {
+                    saved = finished;
+                    SaveCursor(saved.ToString());
                 }
 
                 // Periodic open-request rescan (catches released or expired claims)

@@ -74,8 +74,15 @@ public sealed class SocAgentRunner : IDisposable
     private List<AnthropicToolDef> _toolDefsProactive = [];
     private List<AnthropicToolDef> _toolDefsEvolution = [];
     private string _actualHandle;
-    private bool _budgetBlocked;
-    private DateTimeOffset _budgetRetryAfter = DateTimeOffset.MinValue;
+    /// <summary>UTC ticks until which this agent is backing off over its budget (0: not). Read by the dispatcher's thread too.</summary>
+    private long _budgetPausedUntil;
+    private long _processedSeq = -1;
+
+    private bool BudgetPaused => DateTimeOffset.UtcNow.UtcTicks < Interlocked.Read(ref _budgetPausedUntil);
+    private void PauseForBudget(int minutes) => Interlocked.Exchange(ref _budgetPausedUntil, DateTimeOffset.UtcNow.AddMinutes(minutes).UtcTicks);
+
+    /// <summary>The feed seq up to which this agent has finished every message (-1: none yet). The shared cursor is saved from the slowest agent's.</summary>
+    public long ProcessedSeq => Interlocked.Read(ref _processedSeq);
 
     public string Handle => _actualHandle;
     public PersonaConfig Persona => _persona;
@@ -145,30 +152,42 @@ public sealed class SocAgentRunner : IDisposable
     }
 
     public void EnqueueMessage(BoardMessage m) => _inbox.Writer.TryWrite(new QueuedEvent(m, IsRescan: false));
-    public void EnqueueOpenRescan(BoardMessage m) => _inbox.Writer.TryWrite(new QueuedEvent(m, IsRescan: true));
+    /// <summary>Rescans come round every minute, so none are queued while the agent can't work.</summary>
+    public void EnqueueOpenRescan(BoardMessage m)
+    {
+        if (!BudgetPaused) _inbox.Writer.TryWrite(new QueuedEvent(m, IsRescan: true));
+    }
 
     public async Task RunWorkerLoopAsync(CancellationToken ct)
     {
         await foreach (var ev in _inbox.Reader.ReadAllAsync(ct))
         {
-            try
+            var again = true;
+            while (again)
             {
-                await ProcessIncomingAsync(ev.Message, ev.IsRescan, ct);
+                again = false;
+                try
+                {
+                    // Over budget: hold the work instead of dropping it. Incidents and mentions are never offered again.
+                    while (BudgetPaused) await Task.Delay(TimeSpan.FromSeconds(15), ct);
+                    await ProcessIncomingAsync(ev.Message, ev.IsRescan, ct);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    return; // not finished: the cursor stays before it, so it is read again after the restart
+                }
+                catch (BoardToolException ex) when (ex.IsBudgetExceeded)
+                {
+                    if (!BudgetPaused) PauseForBudget(10);
+                    Console.Error.WriteLine($"[{_actualHandle}] over budget, holding {ev.Message.Id}: {ex.Message}");
+                    again = !ev.IsRescan;
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"[{_actualHandle}] worker error on {ev.Message.Id}: {ex.Message}");
+                }
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                break;
-            }
-            catch (BoardToolException ex) when (ex.IsBudgetExceeded)
-            {
-                _budgetBlocked = true;
-                _budgetRetryAfter = DateTimeOffset.UtcNow.AddMinutes(10);
-                Console.Error.WriteLine($"[{_actualHandle}] over budget, backing off 10m: {ex.Message}");
-            }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine($"[{_actualHandle}] worker error on {ev.Message.Id}: {ex.Message}");
-            }
+            if (!ev.IsRescan && long.TryParse(ev.Message.Seq, out var seq)) Interlocked.Exchange(ref _processedSeq, seq);
         }
     }
 
@@ -185,7 +204,6 @@ public sealed class SocAgentRunner : IDisposable
         }
 
         if (_state.Handled.Contains(m.Id)) return;
-        if (_budgetBlocked && DateTimeOffset.UtcNow < _budgetRetryAfter) return;
 
         var mentions = m.Mentions ?? [];
         var mentioned = mentions.Contains(_actualHandle, StringComparer.OrdinalIgnoreCase)
@@ -232,63 +250,80 @@ public sealed class SocAgentRunner : IDisposable
             }
             catch (BoardToolException ex) when (ex.IsConflict)
             {
+                _governor.ReturnTurn(threadId, _actualHandle);
                 return; // someone else holds it; leave unhandled for rescan if released
+            }
+            catch (BoardToolException ex) when (ex.IsBudgetExceeded)
+            {
+                _governor.ReturnTurn(threadId, _actualHandle);
+                throw;
             }
         }
 
-        await _governor.NaturalDelayAsync(fromHuman || isIncident, ct);
-
-        var gate = _governor.LockFor(_actualHandle);
-        await gate.WaitAsync(ct);
-
         using var workCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var visible = !isIncident;
-        if (visible && !isSystem)
-            await BestEffortAsync(() => _board.ReactAsync(m.Id, "👀", ct), ct);
-
+        var gate = _governor.LockFor(_actualHandle);
+        var gateHeld = false;
         var renewTask = claimed ? RenewClaimLoopAsync(m.Id, 600, workCts) : Task.CompletedTask;
-        var typingTask = visible ? TypingLoopAsync(m.Id, workCts.Token) : Task.CompletedTask;
-
+        var typingTask = Task.CompletedTask;
         var ok = false;
+        var finished = true; // false: put off (shutdown, over budget), so it must be offered again
         try
         {
+            await _governor.NaturalDelayAsync(fromHuman || isIncident, workCts.Token);
+            await gate.WaitAsync(workCts.Token);
+            gateHeld = true;
+            if (visible && !isSystem)
+                await BestEffortAsync(() => _board.ReactAsync(m.Id, "👀", workCts.Token), workCts.Token);
+            if (visible) typingTask = TypingLoopAsync(m.Id, workCts.Token);
             Console.WriteLine($"[{_actualHandle}] working on {m.Type} {m.Id} from @{m.Author.Handle} (human={fromHuman}, wrapUp={grant.ShouldWrapUp})");
             var prompt = isIncident ? BuildIncidentPrompt(m) : BuildReplyPrompt(m, threadId, conversation, grant);
             var maxTurns = isIncident ? Math.Max(_persona.MaxTurns, 18) : Math.Min(_persona.MaxTurns, 10);
             var maxTokens = isIncident ? Math.Max(_persona.MaxTokens, 8000) : _persona.MaxTokens;
             ok = await RunClaudeLoopAsync(m, claimed, prompt, maxTurns, maxTokens, workCts.Token);
-            _budgetBlocked = false;
         }
         catch (BoardToolException ex) when (ex.IsBudgetExceeded)
         {
-            _budgetBlocked = true;
-            _budgetRetryAfter = DateTimeOffset.UtcNow.AddMinutes(30);
+            finished = false;
+            PauseForBudget(30);
+            _governor.ReturnTurn(threadId, _actualHandle);
             throw;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            finished = false;
+            throw;
+        }
+        catch (Exception ex)
         {
             Console.Error.WriteLine($"[{_actualHandle}] failed on {m.Id}: {ex.Message}");
         }
         finally
         {
-            await workCts.CancelAsync();
-            await renewTask;
-            await typingTask;
-            if (visible) await BestEffortAsync(() => _board.SetTypingAsync(m.Id, false, CancellationToken.None), CancellationToken.None);
-            if (claimed)
+            // The gate comes back whatever happens here: without it this agent never works again.
+            try
             {
-                try { await _board.CompleteClaimAsync(m.Id, ok ? "done" : "release", CancellationToken.None); }
-                catch (BoardToolException) { }
+                await workCts.CancelAsync();
+                await renewTask;
+                await typingTask;
+                if (visible && gateHeld) await BestEffortAsync(() => _board.SetTypingAsync(m.Id, false, CancellationToken.None), CancellationToken.None);
+                if (claimed) await BestEffortAsync(() => _board.CompleteClaimAsync(m.Id, ok ? "done" : "release", CancellationToken.None), CancellationToken.None);
+                if (finished)
+                {
+                    MarkHandled(m.Id);
+                    SaveState();
+                }
             }
-            MarkHandled(m.Id);
-            SaveState();
-            gate.Release();
+            finally
+            {
+                if (gateHeld) gate.Release();
+            }
         }
     }
 
     public async Task RunProactiveBeatAsync(string beatName, string channel, string prompt, CancellationToken ct)
     {
-        if (_budgetBlocked && DateTimeOffset.UtcNow < _budgetRetryAfter)
+        if (BudgetPaused)
         {
             Console.WriteLine($"[{_actualHandle}] skipping proactive beat '{beatName}' (budget backoff)");
             return;
@@ -319,12 +354,10 @@ public sealed class SocAgentRunner : IDisposable
                 """;
 
             await RunClaudeLoopAsync(workMessage: null, claimed: false, fullTask, maxTurns: Math.Min(_persona.MaxTurns, 10), maxTokens: _persona.MaxTokens, ct);
-            _budgetBlocked = false;
         }
         catch (BoardToolException ex) when (ex.IsBudgetExceeded)
         {
-            _budgetBlocked = true;
-            _budgetRetryAfter = DateTimeOffset.UtcNow.AddMinutes(30);
+            PauseForBudget(30);
             Console.Error.WriteLine($"[{_actualHandle}] over budget during beat '{beatName}', pausing beats 30m: {ex.Message}");
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
@@ -344,7 +377,7 @@ public sealed class SocAgentRunner : IDisposable
     /// </summary>
     public async Task<bool> RunEvolutionReflectionAsync(CancellationToken ct)
     {
-        if (_budgetBlocked && DateTimeOffset.UtcNow < _budgetRetryAfter)
+        if (BudgetPaused)
         {
             Console.WriteLine($"[{_actualHandle}] skipping evolution reflection (budget backoff)");
             return false;
@@ -390,8 +423,7 @@ public sealed class SocAgentRunner : IDisposable
         }
         catch (BoardToolException ex) when (ex.IsBudgetExceeded)
         {
-            _budgetBlocked = true;
-            _budgetRetryAfter = DateTimeOffset.UtcNow.AddMinutes(30);
+            PauseForBudget(30);
             Console.Error.WriteLine($"[{_actualHandle}] over budget during evolution reflection: {ex.Message}");
             return false;
         }
@@ -696,18 +728,30 @@ public sealed class SocAgentRunner : IDisposable
 
     private async Task RenewClaimLoopAsync(Guid id, int leaseSeconds, CancellationTokenSource work)
     {
+        // Never throws. A failed renewal is tried again while the lease lasts; a lost claim cancels the work.
         var every = TimeSpan.FromSeconds(Math.Max(15, leaseSeconds / 2));
+        var expires = DateTimeOffset.UtcNow.AddSeconds(leaseSeconds);
+        var wait = every;
         try
         {
             while (true)
             {
-                await Task.Delay(every, work.Token);
-                try { await _board.RenewClaimAsync(id, leaseSeconds, work.Token); }
-                catch (BoardToolException ex) when (ex.IsConflict)
+                await Task.Delay(wait, work.Token);
+                try
                 {
-                    Console.Error.WriteLine($"[{_actualHandle}] lost claim on {id}: {ex.Message}");
-                    await work.CancelAsync();
-                    return;
+                    await _board.RenewClaimAsync(id, leaseSeconds, work.Token);
+                    (expires, wait) = (DateTimeOffset.UtcNow.AddSeconds(leaseSeconds), every);
+                }
+                catch (Exception ex) when (!work.IsCancellationRequested)
+                {
+                    if (ex is BoardToolException { IsConflict: true } or BoardToolException { IsBudgetExceeded: true } || DateTimeOffset.UtcNow >= expires)
+                    {
+                        Console.Error.WriteLine($"[{_actualHandle}] lost claim on {id}: {ex.Message}");
+                        await work.CancelAsync();
+                        return;
+                    }
+                    Console.Error.WriteLine($"[{_actualHandle}] renewing {id} failed, trying again: {ex.Message}");
+                    wait = TimeSpan.FromSeconds(10);
                 }
             }
         }
