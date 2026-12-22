@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router";
 import { PageHeader, useMe } from "../components/shell";
-import { api, ApiError, useLiveQuery } from "../lib/api";
+import { api, ApiError, refreshAll, useLiveQuery } from "../lib/api";
 import { Button, cx, Empty, ErrorLine, Tag, Time } from "../components/ui";
 import { stageStates, type StageState } from "../lib/readiness";
 
@@ -97,8 +97,9 @@ function StageCard({ n, s }: { n: number; s: StageState }) {
 export default function SetupPage() {
   const me = useMe();
   const isAdmin = me?.roles.includes("admin");
-  const [fresh, setFresh] = useState(0);
-  const { data: r, error, loading } = useLiveQuery<Report>(isAdmin ? `/setup${fresh ? `?fresh=true&n=${fresh}` : ""}` : null);
+  const [rechecking, setRechecking] = useState(false);
+  const [recheckErr, setRecheckErr] = useState<string | null>(null);
+  const { data: r, error } = useLiveQuery<Report>(isAdmin ? "/setup" : null);
   const [test, setTest] = useState<TestResult[] | null>(null);
   const [testing, setTesting] = useState(false);
   const [testErr, setTestErr] = useState<string | null>(null);
@@ -111,6 +112,20 @@ export default function SetupPage() {
       </>
     );
   }
+
+  // One fresh run, which also refills the 60-second cache the poll reads. Polling fresh=true would rerun every check.
+  const recheck = async () => {
+    setRechecking(true);
+    setRecheckErr(null);
+    try {
+      await api<Report>("/setup?fresh=true");
+      refreshAll();
+    } catch (e) {
+      setRecheckErr(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setRechecking(false);
+    }
+  };
 
   const sendTest = async () => {
     setTesting(true);
@@ -140,11 +155,12 @@ export default function SetupPage() {
           )
         }
       >
-        <Button onClick={() => setFresh(Date.now())} loading={loading && fresh > 0} title="Results are cached for 60 seconds">
+        <Button onClick={() => void recheck()} loading={rechecking} title="Results are cached for 60 seconds">
           Run checks again
         </Button>
       </PageHeader>
       <div className="min-h-0 flex-1 overflow-y-auto">
+        {recheckErr && <ErrorLine>{recheckErr}</ErrorLine>}
         {error && <Empty title="Couldn't run the checks">{error.message}</Empty>}
         {!r && !error && <Empty title="Running checks…" />}
         {r && <Stages checks={r.checks} />}

@@ -31,7 +31,7 @@ describe("filterTimeline", () => {
 describe("refLink", () => {
   it("opens message threads in place and actions in Approvals", () => {
     expect(refLink({ type: "message", id: "m1", label: null }, "root")).toEqual({ thread: "root", label: "message" });
-    expect(refLink({ type: "action", id: "a1", label: "Isolate" }, null)).toEqual({ to: "/approvals#action-a1", label: "Isolate" });
+    expect(refLink({ type: "action", id: "a1", label: "Isolate" }, null)).toEqual({ to: "/approvals#a1", label: "Isolate" });
     expect(refLink({ type: "ref", id: "x", label: null }, null)).toBeNull();
   });
 });

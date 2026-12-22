@@ -65,6 +65,12 @@ function KillSwitch({ v }: { v: AutomationView }) {
   const [reason, setReason] = useState("");
   const { busy, err, run } = useAction();
   const paused = v.pause.paused;
+  // The state changed under a half-typed reason (another admin acted): that reason was for the other operation.
+  const [typedFor, setTypedFor] = useState(paused);
+  if (typedFor !== paused) {
+    setTypedFor(paused);
+    setReason("");
+  }
   return (
     <section
       aria-labelledby={`${id}-h`}

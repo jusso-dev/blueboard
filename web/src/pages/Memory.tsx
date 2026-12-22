@@ -224,7 +224,7 @@ export default function MemoryPage() {
                         size="sm"
                         variant={m.verified ? "ghost" : "secondary"}
                         disabled={busyId === m.id}
-                        onClick={() => void mutate(m.id, () => api(`/memories/${m.id}/verify`, { method: "POST", body: JSON.stringify({ verified: !m.verified }) }))}
+                        onClick={() => void mutate(m.id, () => api(`/memories/${m.id}/verify`, { method: "POST", body: JSON.stringify({ verified: !m.verified, updated_at: m.updated_at }) }))}
                       >
                         {m.verified ? "Unverify" : "Verify"}
                       </Button>

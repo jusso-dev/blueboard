@@ -150,6 +150,9 @@ function MobileBar() {
       >
         <IconBell />
       </Link>
+      <button type="button" onClick={() => void signOut()} className="label min-h-9 shrink-0 hover:text-accent">
+        Sign out
+      </button>
     </nav>
   );
 }

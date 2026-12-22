@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router";
 import { PageHeader, useMe } from "../components/shell";
 import { useListNav, type NavRowProps } from "../components/shortcuts";
@@ -6,7 +6,7 @@ import { api, refreshAll, useLiveQuery, type Action, type BoardStatus } from "..
 import { actionTitle } from "../lib/actions";
 import { ActionStatusTag, AutoExecutedTag } from "../components/request-action";
 import { revertWords } from "../lib/automation";
-import { DecisionForm, useCanDecide } from "../components/approval";
+import { DecisionForm, RevertControls, useCanDecide } from "../components/approval";
 import { Button, cx, Empty, ErrorLine, Input, Segmented, Tag, Time, fmtDuration } from "../components/ui";
 
 /** "expires in 3.2h" / "expired": time left is a word, not a colour. */
@@ -23,17 +23,20 @@ function Expiry({ iso }: { iso: string }) {
  * Deep links from notifications: /approvals#<action-id> scrolls to that action and highlights it until the next
  * navigation. Returns the id being targeted.
  */
-function useTargetAction(ready: boolean) {
-  const { hash } = useLocation();
+function useTargetAction(ready: boolean, view: string) {
+  const { hash, key } = useLocation();
   const id = /^#[0-9a-f-]{36}$/i.test(hash) ? hash.slice(1) : null;
+  const shown = useRef<string | null>(null);
   useEffect(() => {
-    if (!id || !ready) return;
+    if (!id || !ready || shown.current === key) return;
+    // Not in this view: runs again when the page switches to History.
     const el = document.getElementById(`action-${id}`);
     if (!el) return;
+    shown.current = key;
     el.scrollIntoView({ block: "center", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
     el.focus({ preventScroll: true });
-  }, [id, ready]);
-  return id;
+  }, [id, ready, key, view]);
+  return { id, key };
 }
 
 /** Approved while the broker was paused: an approver (not the requester) sends it with Run now once resumed. */
@@ -109,25 +112,6 @@ function Held({ a, canRun, mine, paused, target }: { a: Action; canRun: boolean;
  * see each one, and can Keep it (cancel the revert) or Revert now.
  */
 function Automatic({ a, canAct, target }: { a: Action; canAct: boolean; target: boolean }) {
-  const [busy, setBusy] = useState<"keep" | "now" | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  // The reverse kind may be in confirm_target: the server then asks for the target typed back before Revert now.
-  const [askConfirm, setAskConfirm] = useState(false);
-  const [confirm, setConfirm] = useState("");
-  const op = async (o: "keep" | "now") => {
-    setBusy(o);
-    setErr(null);
-    try {
-      await api(`/actions/${a.id}/revert`, { method: "POST", body: JSON.stringify({ op: o, confirm: o === "now" && confirm.trim() ? confirm.trim() : undefined }) });
-      refreshAll();
-    } catch (e) {
-      const message = (e as Error).message;
-      if (o === "now" && message.includes("to confirm Revert now")) setAskConfirm(true);
-      setErr(message);
-    } finally {
-      setBusy(null);
-    }
-  };
   const revert = revertWords(a.revert_state, a.revert_at);
   const canRevert = a.status === "succeeded" && !a.result?.dry_run &&
     (a.kind !== "disable_user" || a.result?.previously_enabled === true) && (a.revert_state == null || a.revert_state === "scheduled" || a.revert_state === "kept" || a.revert_state === "failed");
@@ -153,39 +137,7 @@ function Automatic({ a, canAct, target }: { a: Action; canAct: boolean; target: 
           <Time iso={a.created_at} />
         </span>
       </header>
-      {canAct && canRevert && (
-        <div className="mt-2 flex flex-wrap gap-2">
-          {a.revert_state === "scheduled" && (
-            <Button size="sm" loading={busy === "keep"} disabled={!!busy} onClick={() => void op("keep")}>
-              Keep
-            </Button>
-          )}
-          {askConfirm && (
-            <>
-              <label className="sr-only" htmlFor={`revert-confirm-${a.id}`}>
-                Type the target to confirm Revert now
-              </label>
-              <Input
-                id={`revert-confirm-${a.id}`}
-                value={confirm}
-                onChange={(e) => setConfirm(e.target.value)}
-                placeholder="Type the target to confirm"
-                autoComplete="off"
-                spellCheck={false}
-                className="min-w-64 font-mono"
-              />
-            </>
-          )}
-          <Button size="sm" variant="danger" loading={busy === "now"} disabled={!!busy || (askConfirm && !confirm.trim())} onClick={() => void op("now")}>
-            Revert now
-          </Button>
-        </div>
-      )}
-      {err && (
-        <div className="mt-1.5">
-          <ErrorLine>{err}</ErrorLine>
-        </div>
-      )}
+      {canAct && canRevert && <RevertControls actionId={a.id} scheduled={a.revert_state === "scheduled"} />}
     </article>
   );
 }
@@ -260,11 +212,15 @@ export default function ApprovalsPage() {
   );
   const canDecide = useCanDecide();
   const history = all?.filter((a) => a.status !== "pending_approval" && a.status !== "approved_once" && !a.held_at);
-  const target = useTargetAction(pending !== undefined && held !== undefined && all !== undefined);
-  // A link to an action that's already decided opens History with that row highlighted.
+  const { id: target, key: visit } = useTargetAction(pending !== undefined && held !== undefined && all !== undefined, view);
+  // A link to an action that's already decided opens History with that row highlighted. Decided once per navigation:
+  // the hash stays in the URL, and deciding that action (or any later poll) must not pull the approver out of Pending.
+  const routed = useRef<string | null>(null);
   useEffect(() => {
-    if (target && pending && held && automatic && ![...pending, ...held, ...automatic].some((a) => a.id === target)) setView("history");
-  }, [target, pending, held, automatic]);
+    if (!target || !pending || !held || !automatic || routed.current === visit) return;
+    routed.current = visit;
+    setView([...pending, ...held, ...automatic].some((a) => a.id === target) ? "pending" : "history");
+  }, [target, visit, pending, held, automatic]);
   const nav = useListNav(view === "pending" ? pending : undefined, (a) => a.id);
 
   return (

@@ -62,11 +62,14 @@ function ReasonForm({ label, verb, danger, onSubmit, onCancel }: { label: string
 
 function BrokerCard() {
   const { data: pause } = useLiveQuery<Pause>("/manage/broker");
-  const [open, setOpen] = useState(false);
+  // What the admin chose when they opened the form (true: pause). The state is polled, so submitting "the opposite of
+  // now" would resume the broker if another admin paused it first.
+  const [intent, setIntent] = useState<boolean | null>(null);
   if (!pause) return null;
+  if (intent !== null && intent === pause.paused) setIntent(null); // already done, by someone else
   const set = async (paused: boolean, reason: string) => {
     await api("/manage/broker", { method: "POST", body: JSON.stringify({ paused, reason }) });
-    setOpen(false);
+    setIntent(null);
     refreshAll();
   };
   return (
@@ -87,14 +90,14 @@ function BrokerCard() {
           ? `Nothing runs in the tenant. Approvals are still recorded; approved actions are held until an approver chooses Run now after you resume.${pause.reason ? ` Reason: ${pause.reason}` : ""}`
           : "Pausing stops every brokered write on every instance at once, without touching Azure settings. BROKER_EXECUTE=false still turns execution off for good."}
       </p>
-      {!open && (
+      {intent === null && (
         <div className="mt-2">
-          <Button variant={pause.paused ? "primary" : "danger"} onClick={() => setOpen(true)}>
+          <Button variant={pause.paused ? "primary" : "danger"} onClick={() => setIntent(!pause.paused)}>
             {pause.paused ? "Resume broker" : "Pause broker"}
           </Button>
         </div>
       )}
-      {open && <ReasonForm label="broker" verb={pause.paused ? "Resume broker" : "Pause broker"} danger={!pause.paused} onSubmit={(r) => set(!pause.paused, r)} onCancel={() => setOpen(false)} />}
+      {intent !== null && <ReasonForm label="broker" verb={intent ? "Pause broker" : "Resume broker"} danger={intent} onSubmit={(r) => set(intent, r)} onCancel={() => setIntent(null)} />}
     </section>
   );
 }
@@ -152,10 +155,12 @@ function Risk({ r }: { r: AgentRiskScore | undefined }) {
 }
 
 function ParticipantRow({ p, self, risk }: { p: Participant; self: boolean; risk?: AgentRiskScore }) {
-  const [open, setOpen] = useState(false);
-  const toggle = async (reason: string) => {
-    await api(`/manage/participants/${encodeURIComponent(p.handle)}`, { method: "POST", body: JSON.stringify({ enabled: !p.enabled, reason }) });
-    setOpen(false);
+  // Fixed when the form opens, like the broker pause: another admin's change must not turn "Disable" into "Enable".
+  const [intent, setIntent] = useState<boolean | null>(null);
+  if (intent !== null && intent === p.enabled) setIntent(null);
+  const toggle = async (enabled: boolean, reason: string) => {
+    await api(`/manage/participants/${encodeURIComponent(p.handle)}`, { method: "POST", body: JSON.stringify({ enabled, reason }) });
+    setIntent(null);
     refreshAll();
   };
   return (
@@ -179,8 +184,8 @@ function ParticipantRow({ p, self, risk }: { p: Participant; self: boolean; risk
         <td className="py-2 pr-6 max-sm:pr-4">
           <div className="flex items-center justify-end gap-2">
             {p.enabled ? <Tag tone="good">enabled</Tag> : <Tag tone="critical">disabled</Tag>}
-            {!self && !open && (
-              <Button size="sm" variant={p.enabled ? "danger" : "secondary"} onClick={() => setOpen(true)} aria-label={`${p.enabled ? "Disable" : "Enable"} @${p.handle}`}>
+            {!self && intent === null && (
+              <Button size="sm" variant={p.enabled ? "danger" : "secondary"} onClick={() => setIntent(!p.enabled)} aria-label={`${p.enabled ? "Disable" : "Enable"} @${p.handle}`}>
                 {p.enabled ? "Disable" : "Enable"}
               </Button>
             )}
@@ -192,10 +197,10 @@ function ParticipantRow({ p, self, risk }: { p: Participant; self: boolean; risk
           )}
         </td>
       </tr>
-      {open && (
+      {intent !== null && (
         <tr className="border-b border-rule">
           <td colSpan={9} className="px-6 max-sm:px-4 pb-3">
-            <ReasonForm label={p.handle} verb={p.enabled ? `Disable @${p.handle}` : `Enable @${p.handle}`} danger={p.enabled} onSubmit={toggle} onCancel={() => setOpen(false)} />
+            <ReasonForm label={p.handle} verb={intent ? `Enable @${p.handle}` : `Disable @${p.handle}`} danger={!intent} onSubmit={(r) => toggle(intent, r)} onCancel={() => setIntent(null)} />
           </td>
         </tr>
       )}

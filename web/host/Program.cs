@@ -50,6 +50,10 @@ app.UseStaticFiles(new StaticFileOptions
     },
 });
 
+// The fallback below skips paths that look like a file (a dot in the last segment), but an intel key can be one:
+// /intel/203.0.113.5, /intel/bad.example.
+app.MapGet("/intel/{**key}", (HttpContext ctx) => SpaFile(ctx, root, "index.html"));
+
 // Client-side routes (/incidents/…, /search, …) get index.html. Unknown files under /assets are a real 404.
 app.MapFallback((HttpContext ctx) =>
     ctx.Request.Path.StartsWithSegments("/assets") || !HttpMethods.IsGet(ctx.Request.Method)

@@ -377,6 +377,26 @@ export function showsError(error: ApiError | null, data: unknown): error is ApiE
 const idle: Snapshot<never> = Object.freeze({ data: undefined, error: null, loading: false });
 const noop = () => () => {};
 
+/**
+ * Fetch JSON once, and again only on reload(). For endpoints where each read has a cost (a hunting query, a rate-limit
+ * token, an audit row), which the shared poll would repeat every few seconds.
+ */
+export function useOnceQuery<T>(path: string | null) {
+  const [snap, setSnap] = useState<{ data: T | undefined; error: ApiError | null; loading: boolean }>({ data: undefined, error: null, loading: path !== null });
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    if (!path) return;
+    let current = true;
+    setSnap((s) => ({ ...s, loading: true }));
+    api<T>(path).then(
+      (data) => current && setSnap({ data, error: null, loading: false }),
+      (e: unknown) => current && setSnap((s) => ({ data: s.data, error: e instanceof ApiError ? e : new ApiError(String(e), 0), loading: false })),
+    );
+    return () => void (current = false);
+  }, [path, n]);
+  return { ...snap, reload: useCallback(() => setN((x) => x + 1), []) };
+}
+
 /** Fetch JSON and keep it fresh with the shared poll. Pass null to skip. Same path, same request. */
 export function useLiveQuery<T>(path: string | null) {
   const subscribe = useCallback((onChange: () => void) => {

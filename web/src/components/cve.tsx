@@ -12,25 +12,26 @@ export type Badge = { cve: string; known_exploited: boolean; due_date: string | 
 const cache = new Map<string, Badge | null>();
 const waiting = new Map<string, Set<(b: Badge | null) => void>>();
 let timer: ReturnType<typeof setTimeout> | undefined;
+const RETRY_MS = 15_000;
 
 function flush() {
   timer = undefined;
+  for (const [id, callbacks] of waiting) if (callbacks.size === 0) waiting.delete(id);
   const ids = [...waiting.keys()].filter((id) => !cache.has(id)).slice(0, 100);
   if (ids.length === 0) return;
   const qs = ids.map((id) => `cve=${encodeURIComponent(id)}`).join("&");
   api<Badge[]>(`/intel/badges?${qs}`)
     .then((list) => {
       const byId = new Map(list.map((b) => [b.cve, b]));
-      for (const id of ids) cache.set(id, byId.get(id) ?? null);
-    })
-    .catch(() => ids.forEach((id) => cache.set(id, null)))
-    .finally(() => {
       for (const id of ids) {
+        cache.set(id, byId.get(id) ?? null);
         waiting.get(id)?.forEach((cb) => cb(cache.get(id) ?? null));
         waiting.delete(id);
       }
-      if (waiting.size > 0) timer = setTimeout(flush, 50);
-    });
+      if (waiting.size > 0) timer ??= setTimeout(flush, 50);
+    })
+    // Not cached: "no badge" would hide a known-exploited CVE until the page reloads. The ids stay queued.
+    .catch(() => void (timer ??= setTimeout(flush, RETRY_MS)));
 }
 
 export function useCveBadge(cve: string) {

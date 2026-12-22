@@ -27,6 +27,13 @@ describe("composer: what Send does", () => {
     expect(planPost({ ...base, type: "ioc", body: "/gif x", ioc: { ...ioc, value: "203.0.113.50" } }).kind).toBe("post");
   });
 
+  it("needs a classification for a verdict, and sends it as the payload", () => {
+    expect(planPost({ ...base, type: "verdict", body: "True positive" })).toEqual({ kind: "invalid", error: "Choose a classification for the verdict" });
+    const verdict = { classification: "truePositive", confidence: 0.8 };
+    expect(planPost({ ...base, type: "verdict", body: "Beaconing", verdict })).toMatchObject({ kind: "post", request: { type: "verdict", body: "Beaconing", payload: verdict } });
+    expect(planPost({ ...base, type: "verdict", verdict })).toMatchObject({ kind: "post", request: { body: "Verdict: True positive" } });
+  });
+
   it("refuses an IOC without a value, and describes one posted without a note", () => {
     expect(planPost({ ...base, type: "ioc" })).toEqual({ kind: "invalid", error: "Enter the indicator value" });
     const p = planPost({ ...base, type: "ioc", ioc: { kind: "domain", value: " bad.example ", verdict: "malicious" } });

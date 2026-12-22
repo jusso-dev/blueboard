@@ -81,7 +81,10 @@ export function FeedbackBar({ m }: { m: Message }) {
   }, [m.id]);
   const [form, setForm] = useState(false);
   const [reason, setReason] = useState("");
-  const [corrected, setCorrected] = useState("falsePositive");
+  const corrections = CLASSIFICATIONS.filter((c) => c.value !== m.payload?.classification);
+  const [picked, setCorrected] = useState<string | null>(null);
+  // The first option on offer: a fixed default could be the very classification being marked wrong.
+  const corrected = picked ?? corrections[0]!.value;
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const isVerdict = m.type === "verdict";
@@ -147,7 +150,7 @@ export function FeedbackBar({ m }: { m: Message }) {
             <label className="flex items-center gap-1 text-muted">
               Should be
               <Select aria-label="Corrected classification" value={corrected} onChange={(e) => setCorrected(e.target.value)}>
-                {CLASSIFICATIONS.filter((c) => c.value !== m.payload?.classification).map((c) => (
+                {corrections.map((c) => (
                   <option key={c.value} value={c.value}>
                     {c.label}
                   </option>

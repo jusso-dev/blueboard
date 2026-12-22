@@ -64,7 +64,7 @@ export function refLink(r: TimelineRef, threadId: string | null): { to: string; 
     case "message":
       return { thread: threadId ?? r.id, label: r.label ?? "message" };
     case "action":
-      return { to: `/approvals#action-${r.id}`, label: r.label ?? "action" };
+      return { to: `/approvals#${r.id}`, label: r.label ?? "action" };
     case "alert":
       return { to: `/search?q=${encodeURIComponent(r.id)}`, label: `alert ${r.id}` };
     default:

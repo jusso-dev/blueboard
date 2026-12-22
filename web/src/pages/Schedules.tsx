@@ -1,3 +1,4 @@
+import { RevertControls } from "../components/approval";
 import { useEffect, useId, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { PageHeader } from "../components/shell";
@@ -128,6 +129,8 @@ export default function SchedulesPage() {
 
             {showForm && data.can_edit && (
               <ScheduleForm
+                // Remount per schedule: the fields initialise once, so without a key B would be saved with A's values.
+                key={editing?.id ?? "new"}
                 initial={editing}
                 presetPlaybook={presetPlaybook}
                 presetWatchlist={presetWatchlist}
@@ -304,34 +307,7 @@ export default function SchedulesPage() {
                               )}
                             </p>
                           </div>
-                          {data.can_approve && (
-                            <div className="flex items-center gap-1.5">
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                loading={busyId === `keep:${rv.action_id}`}
-                                onClick={() =>
-                                  void act(`keep:${rv.action_id}`, () =>
-                                    api(`/actions/${rv.action_id}/revert`, { method: "POST", body: JSON.stringify({ op: "keep", note: "Kept from Schedules hub" }) }),
-                                  )
-                                }
-                              >
-                                Keep
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="danger"
-                                loading={busyId === `rev:${rv.action_id}`}
-                                onClick={() =>
-                                  void act(`rev:${rv.action_id}`, () =>
-                                    api(`/actions/${rv.action_id}/revert`, { method: "POST", body: JSON.stringify({ op: "revert_now", note: "Reverted from Schedules hub" }) }),
-                                  )
-                                }
-                              >
-                                Revert now
-                              </Button>
-                            </div>
-                          )}
+                          {data.can_approve && <div><RevertControls actionId={rv.action_id} scheduled /></div>}
                         </li>
                       ))}
                     </ul>

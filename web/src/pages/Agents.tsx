@@ -1,3 +1,4 @@
+import { parseLimit } from "../lib/forms";
 import { Link } from "react-router";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { PageHeader, useMe } from "../components/shell";
@@ -118,7 +119,6 @@ function BudgetForm({ b, onDone }: { b: AgentBudgetRow; onDone: () => void }) {
   const [topHours, setTopHours] = useState("24");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const num = (s: string) => (s.trim() === "" ? null : Number(s));
   const run = async (fn: () => Promise<unknown>) => {
     setBusy(true);
     setErr(null);
@@ -127,7 +127,7 @@ function BudgetForm({ b, onDone }: { b: AgentBudgetRow; onDone: () => void }) {
       refreshAll();
       onDone();
     } catch (e) {
-      setErr(e instanceof ApiError ? e.message : String(e));
+      setErr(e instanceof Error ? e.message : String(e));
       setBusy(false);
     }
   };
@@ -141,7 +141,14 @@ function BudgetForm({ b, onDone }: { b: AgentBudgetRow; onDone: () => void }) {
           void run(() =>
             api(`${path}/budget`, {
               method: "PUT",
-              body: JSON.stringify({ daily_usd: num(daily), monthly_usd: num(monthly), daily_tokens: num(dailyTok), monthly_tokens: num(monthlyTok), soft_pct: Number(soft) || 80, reason }),
+              body: JSON.stringify({
+                daily_usd: parseLimit("Daily USD", daily),
+                monthly_usd: parseLimit("Monthly USD", monthly),
+                daily_tokens: parseLimit("Daily tokens", dailyTok),
+                monthly_tokens: parseLimit("Monthly tokens", monthlyTok),
+                soft_pct: parseLimit("Alert at %", soft) ?? 80,
+                reason,
+              }),
             }),
           );
         }}
@@ -173,7 +180,7 @@ function BudgetForm({ b, onDone }: { b: AgentBudgetRow; onDone: () => void }) {
           className="flex flex-wrap items-end gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            void run(() => api(`${path}/topup`, { method: "POST", body: JSON.stringify({ usd: Number(topUsd) || 0, hours: Number(topHours) || 24, reason }) }));
+            void run(() => api(`${path}/topup`, { method: "POST", body: JSON.stringify({ usd: parseLimit("Top-up USD", topUsd) ?? 0, hours: parseLimit("For hours", topHours) ?? 24, reason }) }));
           }}
         >
           <label className="grid gap-0.5 text-xs text-muted">
@@ -304,7 +311,6 @@ function SettingsSection() {
     setQuarantine(s.risk_quarantine_threshold?.toString() ?? "");
   }, [s]);
   if (!s) return null;
-  const num = (x: string) => (x.trim() === "" ? null : Number(x));
   return (
     <section aria-labelledby="obs-settings" className="border-b border-rule px-6 max-sm:px-4 py-5">
       <h2 id="obs-settings" className="text-sm font-semibold">
@@ -324,13 +330,18 @@ function SettingsSection() {
           try {
             await api("/manage/agents/settings", {
               method: "PUT",
-              body: JSON.stringify({ trace_retention_days: Number(retention), risk_alert_threshold: num(alert), risk_quarantine_threshold: num(quarantine), reason }),
+              body: JSON.stringify({
+                trace_retention_days: parseLimit("Keep traces", retention),
+                risk_alert_threshold: parseLimit("Alert at risk", alert),
+                risk_quarantine_threshold: parseLimit("Quarantine at risk", quarantine),
+                reason,
+              }),
             });
             setReason("");
             setSaved(true);
             refreshAll();
           } catch (x) {
-            setErr(x instanceof ApiError ? x.message : String(x));
+            setErr(x instanceof Error ? x.message : String(x));
           } finally {
             setBusy(false);
           }
