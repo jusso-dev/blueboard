@@ -624,13 +624,19 @@ public sealed class Broker(Db db, Audit audit, BoardService board, MsClient ms, 
         await using (var conn = await db.OpenAsync(ct))
         await using (var tx = await conn.BeginTransactionAsync(ct))
         {
+            // The status it had, read under the row lock: an approval may have landed since the read above.
+            string was;
             await using (var up = new NpgsqlCommand("""
-                update actions set status = 'expired', held_at = null, updated_at = now()
-                where id = @id and (status = any(@open) or status = 'approved') and expires_at <= now() returning id
+                update actions a set status = 'expired', held_at = null, updated_at = now()
+                from (select id, status from actions where id = @id for update) o
+                where a.id = o.id and (o.status = any(@open) or o.status = 'approved') and a.expires_at <= now() returning o.status
                 """, conn, tx).With("id", id).With("open", ActionStatus.Open))
-                if (await up.ExecuteScalarAsync(ct) is null) return false;
+            {
+                if (await up.ExecuteScalarAsync(ct) is not string previous) return false;
+                was = previous;
+            }
             await board.PostInTransactionAsync(conn, tx, sys, new PostInput("containment",
-                $"**{Catalog.Get(a.Kind).Title}** **expired** {(a.Status == "approved" ? "before it could run" : a.Approvals is { Length: > 0 } ? "without a second approval" : "without a decision")}. @{a.RequestedBy} can request it again if it's still needed.",
+                $"**{Catalog.Get(a.Kind).Title}** **expired** {(was == "approved" ? "before it could run" : was == "approved_once" ? "without a second approval" : "without a decision")}. @{a.RequestedBy} can request it again if it's still needed.",
                 "status", Json.Element(new { state = "action_expired", action_id = id }), a.RequestMessageId, a.IncidentId?.ToString()), system: true, ct);
             await tx.CommitAsync(ct);
         }

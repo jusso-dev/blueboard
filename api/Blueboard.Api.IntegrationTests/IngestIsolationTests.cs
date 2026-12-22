@@ -22,10 +22,14 @@ public sealed class IngestIsolationTests(TestBoard t) : IClassFixture<TestBoard>
     {
         public readonly List<JsonNode> Incidents = [];
         public string? LastFilter;
+        /// <summary>Ids Graph answers 500 for when asked for one by one.</summary>
+        public readonly HashSet<string> Refused = [];
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
         {
             var path = req.RequestUri!.AbsolutePath;
             object? body;
+            if (Refused.Any(id => path.EndsWith("/" + id, StringComparison.Ordinal)))
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent("{}", Encoding.UTF8, "application/json") });
             if (path == "/v1.0/security/incidents")
             {
                 var q = System.Web.HttpUtility.ParseQueryString(req.RequestUri.Query);
@@ -209,5 +213,42 @@ public sealed class IngestIsolationTests(TestBoard t) : IClassFixture<TestBoard>
         await New(g).RunOnceAsync(Ct);
         await New(g).RunOnceAsync(Ct);
         Assert.Equal(620, await t.ScalarAsync("select count(*) from incidents where graph_id like '82___'"));
+    }
+
+    [DbFact]
+    public async Task Incidents_graph_keeps_refusing_do_not_take_every_retry_place()
+    {
+        await StartAsync(DateTimeOffset.UtcNow.AddMinutes(-1));
+        var g = new FakeGraph();
+        var old = DateTimeOffset.UtcNow.AddHours(-3);
+        IngestFailure Waiting(string id, int minutesAgo) => new(id, old, "refused", 1, old, DateTimeOffset.UtcNow.AddMinutes(-minutesAgo));
+        for (var i = 0; i < 5; i++) g.Refused.Add($"9950{i}");
+        g.Incidents.Add(Incident("99510", old));
+        await new KvState(t.Db).SetAsync(Ingest.FailedKey, g.Refused.Select(id => Waiting(id, 30)).Append(Waiting("99510", 5)).ToList(), Ct);
+        await New(g).RunOnceAsync(Ct); // the five refused ones are the oldest
+        await New(g).RunOnceAsync(Ct);
+        Assert.Equal(1, await t.ScalarAsync("select count(*) from incidents where graph_id = '99510'"));
+        Assert.Equal(5, (await new KvState(t.Db).GetAsync<List<IngestFailure>>(Ingest.FailedKey, Ct))!.Count(f => f.Attempts == 2 && f.NextAttemptAt > DateTimeOffset.UtcNow));
+    }
+
+    [DbFact]
+    public async Task Verdict_feedback_missed_by_a_crash_after_the_commit_is_recorded_next_run()
+    {
+        var at = DateTimeOffset.UtcNow;
+        await StartAsync(at.AddMinutes(-2));
+        var g = new FakeGraph();
+        await New(g).UpsertAsync(JsonSerializer.SerializeToElement(Incident("99520", at.AddMinutes(-1))), Ct);
+        var verdict = await t.Board.PostAsync(await t.As("agent"), new PostInput("incidents", "Malicious.", "verdict", A1.El(new { classification = "truePositive", confidence = 0.9 }), Incident: "99520"), ct: Ct);
+        var resolved = Incident("99520", at.AddMinutes(1));
+        (resolved["status"], resolved["classification"]) = ("resolved", "falsePositive");
+        g.Incidents.Add(resolved);
+        await New(g).UpsertAsync(JsonSerializer.SerializeToElement(resolved), Ct); // no feedback service: stored, then "crashed"
+        Task<long> Recorded() => t.ScalarAsync("select count(*) from agent_feedback where message_id = @m and verdict = 'incorrect'", ("m", verdict.Id));
+        Assert.Equal(0, await Recorded());
+        var ms = new MsClient(new HttpClient(g), origins: new MsOrigins("http://graph.test", "http://mde.test", Mocked: true));
+        var ingest = new Ingest(t.Db, t.Board, ms, t.System, t.Settings, t.Runner, new Blueboard.Api.Agents.AgentFeedback(t.Db, t.Audit));
+        Assert.Equal(1, (await ingest.RunOnceAsync(Ct)).Fetched);
+        Assert.Equal(1, await Recorded());
+        Assert.Equal(0, (await ingest.RunOnceAsync(Ct)).Fetched); // and it is finished with
     }
 }

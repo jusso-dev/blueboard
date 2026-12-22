@@ -142,9 +142,10 @@ public sealed partial class Notifier(HttpClient http, Db db, Audit audit, MsClie
         var defaults = await DefaultsAsync(ct);
         var people = await PeopleAsync(defaults, ct);
         var now = DateTimeOffset.UtcNow;
-        var sent = await HeldAsync(sinks, defaults, people, now, ct) + await HeldAlertsAsync(ct);
+        var sent = await HeldAsync(sinks, defaults, people, now, ct);
         sent += await ApprovalsAsync(sinks, defaults, people, now, ct);
         sent += await MessagesAsync(sinks, defaults, people, now, ct);
+        sent += await HeldAlertsAsync(ct); // last and time-limited: old nudges never hold up new notices
         return sent;
     }
 

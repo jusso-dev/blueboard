@@ -133,7 +133,11 @@ public static class Contract
     {
         if (json.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null) json = EmptyObject;
         if (json.ValueKind != JsonValueKind.Object) throw new ContractException("expected a JSON object");
-        if (json.GetRawText().Contains("\\u0000", StringComparison.Ordinal) && HasNul(json)) throw new ContractException("text must not contain NUL characters");
+        try
+        {
+            if (json.GetRawText().Contains("\\u0000", StringComparison.Ordinal) && HasNul(json)) throw new ContractException("text must not contain NUL characters");
+        }
+        catch (InvalidOperationException) { throw new ContractException("text is not valid Unicode"); } // half a surrogate pair
         T value;
         try
         {

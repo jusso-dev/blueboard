@@ -14,13 +14,46 @@ public sealed record SearchResult(IReadOnlyList<Message> Hits, int Total);
 /// </summary>
 public sealed partial class Search(Db db, BoardService board)
 {
-    [GeneratedRegex("""(?<!\S)-("[^"]*"|[^\s"]+)""")] private static partial Regex Exclusion();
+    /// <summary>What websearch_to_tsquery sees as one term: a quoted phrase or a run of other characters, "-" in front to exclude.</summary>
+    [GeneratedRegex("""((?<!\S)-)?("[^"]*"?|[^\s"]+)""")] private static partial Regex Term();
 
-    /// <summary>The -word and -"phrase" terms of a query as one websearch "or" list, or null when there are none.</summary>
-    internal static string? Exclusions(string text)
+    /// <summary>
+    /// A query with exclusions as its "or" alternatives, each with the words it wants and the words it excludes; null
+    /// without exclusions. Alternatives matter: in <c>foo or bar -baz</c>, baz is excluded only next to bar.
+    /// </summary>
+    internal static IReadOnlyList<(string Want, string Not)>? Alternatives(string text)
     {
-        var terms = Exclusion().Matches(text).Select(m => m.Groups[1].Value).Where(t => t.Any(char.IsLetterOrDigit)).ToList();
-        return terms.Count == 0 ? null : string.Join(" or ", terms);
+        var all = new List<(List<string> Want, List<string> Not)> { ([], []) };
+        foreach (Match m in Term().Matches(text))
+        {
+            var term = m.Groups[2].Value;
+            if (m.Groups[1].Success) { if (term.Any(char.IsLetterOrDigit)) all[^1].Not.Add(term); }
+            else if (term.Equals("or", StringComparison.OrdinalIgnoreCase)) all.Add(([], []));
+            else all[^1].Want.Add(term);
+        }
+        return all.Any(x => x.Not.Count > 0)
+            ? all.Where(x => x.Want.Count + x.Not.Count > 0).Select(x => (string.Join(' ', x.Want), string.Join(" or ", x.Not))).ToList() : null;
+    }
+
+    /// <summary>
+    /// The tsquery for the text, in both configurations: stemmed English, and as typed (IOC values). OR-ing whole queries
+    /// would let a row pass on either half, and each half excludes only its own form ("close", "closed"), so an alternative
+    /// with exclusions must miss them in both forms.
+    /// </summary>
+    private static string TsQuery(string text, Npgsql.NpgsqlCommand cmd)
+    {
+        static string Both(string p) => $"websearch_to_tsquery('english', @{p}) || websearch_to_tsquery('simple', @{p})";
+        if (Alternatives(text) is not { } alternatives) return $"({Both("q")})";
+        var parts = new List<string>();
+        foreach (var (want, not) in alternatives)
+        {
+            var i = parts.Count;
+            var and = new List<string>();
+            if (want.Length > 0) { cmd.With($"w{i}", want); and.Add($"({Both($"w{i}")})"); }
+            if (not.Length > 0) { cmd.With($"n{i}", not); and.Add($"(!!websearch_to_tsquery('english', @n{i}) && !!websearch_to_tsquery('simple', @n{i}))"); }
+            parts.Add($"({string.Join(" && ", and)})");
+        }
+        return $"({string.Join(" || ", parts)})";
     }
 
     public async Task<SearchResult> RunAsync(SearchQuery q, CancellationToken ct = default)
@@ -37,19 +70,8 @@ public sealed partial class Search(Db db, BoardService board)
 
         await using var cmd = db.Command("");
         var where = new List<string> { "true" };
-        const string tsq = "(websearch_to_tsquery('english', @q) || websearch_to_tsquery('simple', @q))";
-        if (text is not null)
-        {
-            where.Add($"m.search @@ {tsq}");
-            cmd.With("q", text);
-            // Each half of tsq excludes only its own form of a word ("close" stemmed, "closed" as typed), and a row passes
-            // on either half, so exclusions are applied again to the whole match, in both forms.
-            if (Exclusions(text) is { } not)
-            {
-                where.Add("not (m.search @@ websearch_to_tsquery('english', @not) or m.search @@ websearch_to_tsquery('simple', @not))");
-                cmd.With("not", not);
-            }
-        }
+        var tsq = text is null ? "" : TsQuery(text, cmd);
+        if (text is not null) { where.Add($"m.search @@ {tsq}"); cmd.With("q", text); }
         if (q.Channel is { } ch) { where.Add("c.name = @ch"); cmd.With("ch", ch); }
         if (q.Types is { Length: > 0 } t) { where.Add("m.type = any(@types)"); cmd.With("types", t); }
         if (q.Author is { } au) { where.Add("a.handle = @au"); cmd.With("au", au); }

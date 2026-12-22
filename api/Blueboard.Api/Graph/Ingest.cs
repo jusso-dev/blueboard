@@ -105,19 +105,24 @@ public sealed class Ingest(Db db, BoardService board, MsClient ms, SystemPrincip
         }
         foreach (var f in failed.Values.Where(f => !seen.Contains(f.GraphId) && f.NextAttemptAt <= DateTimeOffset.UtcNow).OrderBy(f => f.NextAttemptAt).Take(5).ToList())
         {
+            // The version being tried: what a failure below is about.
+            var version = f.SourceUpdatedAt;
             try
             {
                 var inc = await ms.SendAsync(MsApi.Graph, $"/v1.0/security/incidents/{Uri.EscapeDataString(f.GraphId)}?$expand=alerts", ct: ct);
-                if (inc is not { } found) continue;
+                if (inc is not { } found) { failed[f.GraphId] = Later(f); continue; }
+                version = Time(found, "lastUpdateDateTime") ?? version;
                 Count(await UpsertAsync(found, ct));
                 failed.Remove(f.GraphId);
             }
             catch (BoardException ex) when (ex.UpstreamStatus is not null)
             {
-                // Deleted or merged in Defender: there is nothing left to store. Any other answer: ask again next run.
+                // Deleted or merged in Defender: there is nothing left to store. Any other answer: ask again later, so a few
+                // that Graph keeps refusing don't take every run's places.
                 if (ex.UpstreamStatus == 404) failed.Remove(f.GraphId);
+                else failed[f.GraphId] = Later(f);
             }
-            catch (Exception ex) when (IsDataError(ex)) { failedNow.Add(failed[f.GraphId] = Failure(f, f.GraphId, f.SourceUpdatedAt, ex)); }
+            catch (Exception ex) when (IsDataError(ex)) { failedNow.Add(failed[f.GraphId] = Failure(f, f.GraphId, version, ex)); }
         }
         // Before the cursor moves: a crash between the two reads the incident again rather than forgetting it.
         if (failed.Count > 0 || before.Count > 0) await kv.SetAsync(FailedKey, failed.Values.OrderBy(f => f.FirstAt).ToList(), ct);
@@ -131,6 +136,9 @@ public sealed class Ingest(Db db, BoardService board, MsClient ms, SystemPrincip
         var now = DateTimeOffset.UtcNow;
         return new IngestFailure(graphId, sourceUpdated?.ToUniversalTime(), ErrorText.Safe(ex), attempts, prev?.FirstAt ?? now, now.AddMinutes(Math.Min(60, Math.Pow(2, attempts))));
     }
+
+    private static IngestFailure Later(IngestFailure f) =>
+        f with { Attempts = f.Attempts + 1, NextAttemptAt = DateTimeOffset.UtcNow.AddMinutes(Math.Min(60, Math.Pow(2, f.Attempts + 1))) };
 
     /// <summary>
     /// The incident itself can't be stored: refused by validation, an unexpected shape, or a value PostgreSQL rejects (data
@@ -146,23 +154,34 @@ public sealed class Ingest(Db db, BoardService board, MsClient ms, SystemPrincip
     /// <summary>The rows that aren't stored yet at this lastUpdateDateTime (PostgreSQL keeps microseconds, Graph sends 100 ns).</summary>
     private async Task<List<JsonElement>> NotStoredAsync(List<JsonElement> rows, CancellationToken ct)
     {
-        var stored = await StoredAsync(rows.Select(r => Str(r, "id")).OfType<string>(), ct);
+        var stored = await StoredAsync(rows.Select(r => Str(r, "id")).OfType<string>(), feedback is not null, ct);
         return rows.Where(r => !(Str(r, "id") is { } id && Time(r, "lastUpdateDateTime") is { } at && stored.TryGetValue(id, out var have) && have.UtcTicks / 10 == at.UtcTicks / 10)).ToList();
     }
 
     /// <summary>Failures still worth keeping: one stored since (a later update, or an on-demand sync) is dropped.</summary>
     private async Task<Dictionary<string, IngestFailure>> StillFailedAsync(List<IngestFailure> failures, CancellationToken ct)
     {
-        var stored = await StoredAsync(failures.Select(f => f.GraphId), ct);
+        var stored = await StoredAsync(failures.Select(f => f.GraphId), false, ct);
         return failures.Where(f => !(stored.TryGetValue(f.GraphId, out var have) && (f.SourceUpdatedAt is not { } at || have.UtcTicks / 10 >= at.UtcTicks / 10))).ToDictionary(f => f.GraphId);
     }
 
-    private async Task<Dictionary<string, DateTimeOffset>> StoredAsync(IEnumerable<string> graphIds, CancellationToken ct)
+    /// <summary>
+    /// When each stored incident was last updated at the source. <paramref name="withFeedback"/> leaves out a resolved
+    /// incident whose agent verdicts haven't been compared with the outcome: that runs after the incident commits, so a
+    /// crash in between must bring it back.
+    /// </summary>
+    private async Task<Dictionary<string, DateTimeOffset>> StoredAsync(IEnumerable<string> graphIds, bool withFeedback, CancellationToken ct)
     {
         var ids = graphIds.Where(i => !i.Contains('\0')).Distinct().ToArray();
         var map = new Dictionary<string, DateTimeOffset>();
         if (ids.Length == 0) return map;
-        await using var cmd = db.Command("select graph_id, updated_at_src from incidents where graph_id = any(@ids) and updated_at_src is not null and ingest_initialized").With("ids", ids);
+        await using var cmd = db.Command("""
+            select graph_id, updated_at_src from incidents i
+            where graph_id = any(@ids) and updated_at_src is not null and ingest_initialized
+              and not (@fb and status = 'resolved' and classification in ('truePositive', 'falsePositive', 'informationalExpectedActivity')
+                       and exists (select 1 from messages m where m.incident_id = i.id and m.type = 'verdict' and m.created_at < i.updated_at_src)
+                       and not exists (select 1 from agent_resolution_checks c where c.incident_id = i.id and c.classification = i.classification))
+            """).With("ids", ids).With("fb", withFeedback);
         await using var r = await cmd.ExecuteReaderAsync(ct);
         while (await r.ReadAsync(ct)) map[r.GetString(0)] = r.GetFieldValue<DateTimeOffset>(1);
         return map;

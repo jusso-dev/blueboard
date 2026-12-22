@@ -1,3 +1,4 @@
+using Blueboard.Api.Connectors;
 using Blueboard.Api.Actions;
 using Blueboard.Api.Core;
 using Blueboard.Api.Data;
@@ -63,6 +64,9 @@ public sealed class Retention(Db db, Audit audit, SystemPrincipal system, Settin
         return result;
     }
 
+    /// <summary>SQL: the outbox entry x is for a ticket of an incident being removed.</summary>
+    private const string Purged = "exists (select 1 from ticket_links l where l.incident_id in (select id from rt_incidents) and l.system = x->>'system' and l.external_id = x->>'ticket_id')";
+
     private async Task<(int Incidents, int Messages, int Actions, int Deliveries, bool More)> BatchAsync(DateTimeOffset cutoff, bool dryRun, CancellationToken ct)
     {
         await using var conn = await db.OpenAsync(ct);
@@ -97,6 +101,18 @@ public sealed class Retention(Db db, Audit audit, SystemPrincipal system, Settin
               and i.id not in (select incident_id from rt_pinned where incident_id is not null)
             order by i.first_seen_at limit @batch
             """);
+        // Ticket updates still queued for these incidents name them too. Under the sync's lock, or a sync already running
+        // would write them back; taken before anything is deleted, so neither waits on the other's rows.
+        await using (var queued = new NpgsqlCommand($"select 1 from kv_state, jsonb_array_elements(value) x where key = '{ConnectorHub.OutboxKey}' and {Purged} limit 1", conn, tx))
+            if (await queued.ExecuteScalarAsync(ct) is not null)
+            {
+                await Exec($"select pg_advisory_xact_lock({ConnectorHub.SyncLockKey})");
+                await Exec($"""
+                    update kv_state set updated_at = now(),
+                      value = (select coalesce(jsonb_agg(x order by n), '[]') from jsonb_array_elements(value) with ordinality e(x, n) where not {Purged})
+                    where key = '{ConnectorHub.OutboxKey}'
+                    """);
+            }
         var roots = await Exec("""
             create temp table rt_roots on commit drop as
             select r.id from messages r

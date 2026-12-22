@@ -61,7 +61,11 @@ public sealed class TicketDeliveryTests(TestBoard t) : IClassFixture<TestBoard>
             object result;
             if (path.EndsWith("/comment", StringComparison.Ordinal))
             {
-                if (get) return Answer(HttpStatusCode.OK, new { comments = ticket.Notes.Select(n => new { body = JiraClient.Adf(n) }) });
+                if (get) return Answer(HttpStatusCode.OK, new
+                {
+                    total = ticket.Notes.Count,
+                    comments = Enumerable.Reverse(ticket.Notes).Skip(int.Parse(System.Web.HttpUtility.ParseQueryString(req.RequestUri.Query)["startAt"] ?? "0")).Take(100).Select(n => new { body = JiraClient.Adf(n) }),
+                });
                 ticket.Notes.Add(JiraClient.TextOf(JsonSerializer.SerializeToElement(body!["body"]))!);
                 result = new { id = "1" };
             }
@@ -262,5 +266,60 @@ public sealed class TicketDeliveryTests(TestBoard t) : IClassFixture<TestBoard>
         await hub.SyncOnceAsync(Ct);
         Assert.Equal(1, await t.ScalarAsync("select count(*) from ticket_links where incident_id = @i and resolved_synced_at is not null", ("i", incident)));
         Assert.Single(v.Tickets[0].Notes);
+    }
+
+    [DbFact]
+    public async Task A_resolution_waiting_for_an_incident_that_was_reopened_is_dropped_and_sent_when_it_resolves_again()
+    {
+        var (hub, v, _) = await StartAsync("jira", "83040");
+        await hub.SyncOnceAsync(Ct);
+        await ResolveAsync("83040");
+        v.Down = true;
+        await hub.SyncOnceAsync(Ct);
+        Assert.Equal(1, await Waiting());
+        await t.Db.Command("update incidents set status = 'active' where graph_id = '83040'").ExecuteNonQueryAsync(Ct);
+        v.Down = false;
+        await RetryNowAsync();
+        await hub.SyncOnceAsync(Ct);
+        Assert.Equal((0, 0, 0L), (v.Transitions, v.Tickets[0].Notes.Count, await Waiting()));
+        Assert.Equal(1, await t.ScalarAsync("select count(*) from ticket_links where resolved_synced_at is null"));
+        await ResolveAsync("83040");
+        await hub.SyncOnceAsync(Ct);
+        Assert.Equal((1, 1), (v.Transitions, v.Tickets[0].Notes.Count));
+    }
+
+    [DbFact]
+    public async Task A_jira_comment_already_there_is_recognised_behind_many_newer_ones()
+    {
+        var (hub, v, _) = await StartAsync("jira", "83041");
+        await hub.SyncOnceAsync(Ct);
+        var verdict = await VerdictAsync("83041");
+        v.LoseWrite = true;
+        await hub.SyncOnceAsync(Ct);
+        v.LoseWrite = false;
+        for (var i = 0; i < 230; i++) v.Tickets[0].Notes.Add($"note {i} from a person");
+        await RetryNowAsync();
+        await hub.SyncOnceAsync(Ct);
+        Assert.Single(v.Tickets[0].Notes, n => n.Contains(verdict.Id.ToString()));
+        Assert.Equal(0, await Waiting());
+    }
+
+    [DbFact]
+    public async Task Retention_removes_updates_waiting_for_a_purged_incident_and_keeps_the_others()
+    {
+        var (hub, v, purged) = await StartAsync("jira", "83042");
+        await t.Ingest.UpsertAsync(TestBoard.SampleIncident("83043"), Ct);
+        await hub.SyncOnceAsync(Ct);
+        await VerdictAsync("83042");
+        await VerdictAsync("83043");
+        v.Down = true;
+        await hub.SyncOnceAsync(Ct);
+        Assert.Equal(2, await Waiting());
+        var kept = await t.ScalarAsync("select external_id::bigint from ticket_links where incident_id <> @i", ("i", purged));
+        await t.OwnerExecAsync($"update incidents set status = 'resolved', updated_at_src = now() - interval '90 days', first_seen_at = now() - interval '90 days', last_synced_at = now() - interval '90 days' where id = '{purged}'; update messages set created_at = now() - interval '90 days' where incident_id = '{purged}'");
+        await new Blueboard.Api.Ops.Retention(t.Db, t.Audit, t.System, t.Settings).RunAsync(dryRun: false, days: 30, ct: Ct);
+        Assert.Equal(0, await t.ScalarAsync("select count(*) from incidents where id = @i", ("i", purged)));
+        Assert.Equal(1, await Waiting());
+        Assert.Equal(kept, await t.ScalarAsync("select (value->0->>'ticket_id')::bigint from kv_state where key = @k", ("k", ConnectorHub.OutboxKey)));
     }
 }

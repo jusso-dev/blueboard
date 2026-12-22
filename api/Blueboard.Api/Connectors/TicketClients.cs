@@ -190,9 +190,15 @@ public sealed class JiraClient(JiraSettings s, HttpClient http, bool mocked) : I
     public async Task CommentAsync(string ticketId, string text, string marker, CancellationToken ct)
     {
         var path = $"/rest/api/3/issue/{Uri.EscapeDataString(ticketId)}/comment";
-        var (_, json, _) = await _http.SendAsync(HttpMethod.Get, path + "?orderBy=-created&maxResults=100", Auth(), null, ct);
-        if (json?.TryGetProperty("comments", out var comments) != true || comments.ValueKind != JsonValueKind.Array) throw new BoardException("Jira comment list gave no comments", 502);
-        if (comments.EnumerateArray().Any(c => c.TryGetProperty("body", out var b) && TextOf(b)?.Contains(marker, StringComparison.Ordinal) == true)) return;
+        // Every page: people may have added any number of comments since an attempt whose answer was lost.
+        for (var at = 0; ;)
+        {
+            var (_, json, _) = await _http.SendAsync(HttpMethod.Get, $"{path}?orderBy=-created&startAt={at}&maxResults=100", Auth(), null, ct);
+            if (json?.TryGetProperty("comments", out var comments) != true || comments.ValueKind != JsonValueKind.Array) throw new BoardException("Jira comment list gave no comments", 502);
+            if (comments.EnumerateArray().Any(c => c.TryGetProperty("body", out var b) && TextOf(b)?.Contains(marker, StringComparison.Ordinal) == true)) return;
+            at += comments.GetArrayLength();
+            if (comments.GetArrayLength() == 0 || !json.Value.TryGetProperty("total", out var total) || !total.TryGetInt32(out var all) || at >= all) break;
+        }
         await _http.SendAsync(HttpMethod.Post, path, Auth(), ConnectorHttp.JsonBody(new { body = Adf(ServiceNowClient.Clip(text, 8000)) }), ct);
     }
 

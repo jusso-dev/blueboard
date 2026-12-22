@@ -29,6 +29,8 @@ public sealed partial class ConnectorHub
     private const string OktaEnrichKey = "connectors.okta_enrich.first_seen";
     /// <summary>kv_state: ticket comments and resolutions still to deliver, oldest first. Only the sync pass writes it, under its lock.</summary>
     public const string OutboxKey = "connectors.ticket_outbox";
+    /// <summary>Advisory lock held by whoever changes the outbox: the sync timer, and retention when it removes entries.</summary>
+    public const long SyncLockKey = 7_340_019;
     /// <summary>The outbox stops taking events here (the cursor waits), so a long outage can't grow it without end.</summary>
     internal const int MaxOutbox = 1000;
     /// <summary>With the backoff below, about a day.</summary>
@@ -535,6 +537,14 @@ public sealed partial class ConnectorHub
             if (!Tickets.TryGetValue(o.System, out var client)) { outbox.Remove(o); await _kv.SetAsync(OutboxKey, outbox, ct); continue; } // turned off since
             if (down.Contains(o.System) || blocked.Contains((o.System, o.TicketId))) continue;
             if (o.NextAt is { } at && at > DateTimeOffset.UtcNow) { blocked.Add((o.System, o.TicketId)); continue; }
+            // The incident may have been reopened, or removed by retention, while this waited. Dropped, not marked as synced:
+            // a reopened incident queues its resolution again when it is resolved again.
+            if (await IncidentStatusAsync(o, ct) is not { } status || (o.Kind == "resolve" && status != "resolved"))
+            {
+                outbox.Remove(o);
+                await _kv.SetAsync(OutboxKey, outbox, ct);
+                continue;
+            }
             var i = outbox.IndexOf(o);
             try
             {
@@ -573,6 +583,14 @@ public sealed partial class ConnectorHub
             await _kv.SetAsync(OutboxKey, outbox, CancellationToken.None);
         }
         return (events, resolved);
+    }
+
+    /// <summary>The status of the incident the ticket is linked to, or null when there is no link any more.</summary>
+    private async Task<string?> IncidentStatusAsync(Outgoing o, CancellationToken ct)
+    {
+        await using var cmd = _db.Command("select i.status from ticket_links t join incidents i on i.id = t.incident_id where t.system = @s and t.external_id = @id")
+            .With("s", o.System).With("id", o.TicketId);
+        return await cmd.ExecuteScalarAsync(ct) as string;
     }
 
     /// <summary>Marks the link's resolution as dealt with; <paramref name="leftOpen"/> says why the ticket itself stayed open.</summary>

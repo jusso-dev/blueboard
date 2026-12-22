@@ -53,19 +53,34 @@ public sealed partial class Notifier
         }
     }
 
-    /// <summary>Agent alerts whose quiet hours are over. Each is claimed by deleting its row, then decided afresh.</summary>
+    /// <summary>
+    /// Agent alerts whose quiet hours are over, for at most 20 seconds a sweep. Each is claimed by deleting its row just
+    /// before it is decided afresh, so stopping part way leaves the rest waiting.
+    /// </summary>
     private async Task<int> HeldAlertsAsync(CancellationToken ct)
     {
-        List<HeldAlert> due;
-        await using (var cmd = db.Command("""
-            delete from kv_state where key in (select key from kv_state where starts_with(key, @p) and (value->>'until')::timestamptz <= now()
-                                               order by key limit 50 for update skip locked)
-            returning value::text
-            """).With("p", HeldAlertPrefix))
-            due = await cmd.QueryAsync(r => JsonSerializer.Deserialize<HeldAlert>(r.GetString(0), Json.Options)!, ct);
         var sent = 0;
-        foreach (var a in due)
-            if (ReadySinks().Contains(a.Sink) && await AlertSinkAsync(a.Event, a.Headline, a.Agent, a.Detail, a.Path, a.Sink, ct)) sent++;
+        for (var started = System.Diagnostics.Stopwatch.StartNew(); started.Elapsed < TimeSpan.FromSeconds(20);)
+        {
+            string key, json;
+            await using (var cmd = db.Command("""
+                delete from kv_state where key = (select key from kv_state where starts_with(key, @p) and (value->>'until')::timestamptz <= now()
+                                                  order by key limit 1 for update skip locked)
+                returning key, value::text
+                """).With("p", HeldAlertPrefix))
+            await using (var r = await cmd.ExecuteReaderAsync(ct))
+            {
+                if (!await r.ReadAsync(ct)) break;
+                (key, json) = (r.GetString(0), r.GetString(1));
+            }
+            var a = JsonSerializer.Deserialize<HeldAlert>(json, Json.Options)!;
+            try { if (ReadySinks().Contains(a.Sink) && await AlertSinkAsync(a.Event, a.Headline, a.Agent, a.Detail, a.Path, a.Sink, ct)) sent++; }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                await new KvState(db).SetAsync(key, a, CancellationToken.None); // shutting down: not decided, so put it back
+                throw;
+            }
+        }
         return sent;
     }
 }

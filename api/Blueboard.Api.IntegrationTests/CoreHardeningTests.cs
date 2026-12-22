@@ -84,6 +84,7 @@ public sealed class CoreHardeningTests(TestBoard t) : IClassFixture<TestBoard>
         var a = await app.Broker.RequestAsync(await t.As("agent"), A1.Isolate(), Ct);
         await Sql("update actions set status = 'approved', updated_at = now() - interval '5 hours', expires_at = now() - interval '1 hour' where id = @id", ("id", a.Id));
         await app.Broker.RecoverAsync(Ct);
+        await app.Broker.ExpireDueAsync(Ct); // already expired: said once
         var after = (await app.Broker.GetAsync(a.Id, Ct))!;
         Assert.Equal("expired", after.Status);
         Assert.Null(after.Result);
@@ -152,6 +153,10 @@ public sealed class CoreHardeningTests(TestBoard t) : IClassFixture<TestBoard>
         Assert.Equal(400, status);
     }
 
+    [Fact]
+    public void Half_a_surrogate_pair_is_a_contract_error() =>
+        Assert.Throws<ContractException>(() => Contract.Read<PostInput>(JsonDocument.Parse("""{"channel":"triage","body":"x","extra":"\uDC00","ignored":"\u0000"}""").RootElement));
+
     [DbTheory]
     [InlineData("isolate_device", """{"machine_id":"4b1d7e2c9f0a3b6d8e5c1a7f2e9d0c3b6a8f1e4d","isolation_type":5}""")]
     [InlineData("purge_email", "[]")]
@@ -175,6 +180,10 @@ public sealed class CoreHardeningTests(TestBoard t) : IClassFixture<TestBoard>
         Assert.Equal(["quokka alert still open"], await Hits("quokka alert -closed"));
         Assert.Equal(["quokka alert closed by triage", "quokka alert still open"], await Hits("quokka -\"known host\""));
         Assert.Equal(3, (await Hits("quokka")).Length);
+        // An exclusion belongs to its own alternative, and a minus inside a phrase excludes nothing.
+        Assert.Equal(["quokka alert closed by triage", "quokka alert still open"], await Hits("quokka alert or beacon -host"));
+        Assert.Equal(["quokka alert closed by triage"], await Hits("\"alert -closed\" quokka"));
+        Assert.Equal(["quokka alert still open", "quokka beacon to a known host"], await Hits("the quokka -closed"));
         Assert.Empty(await Hits("well-known-quokka")); // a hyphen inside a word excludes nothing and matches nothing here
     }
 
