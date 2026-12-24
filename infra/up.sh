@@ -67,6 +67,10 @@ state_set BB_RELEASE "${BB_RELEASE:-}"
 state_set BB_RELEASE_REPO "${BB_RELEASE_REPO:-}"
 state_set BB_RELEASE_URL "${BB_RELEASE_URL:-}"
 [[ -n "${BB_REDO:-}" ]] && step_clear "$BB_REDO"
+# Preflight verifies the release before the app registration and groups are created. Its result is for that release
+# only, so a retry with another one (or a state file from before preflight verified releases) runs it again.
+preflight_for="${BB_RELEASE:+$BB_RELEASE ${BB_RELEASE_REPO:-} ${BB_RELEASE_URL:-} ${BB_RELEASE_SKIP_ATTESTATION:-}}"
+[[ "$preflight_for" == "${PREFLIGHT_RELEASE:-}" ]] || step_clear preflight
 
 run_step() { # <name> <description> <command...>
   local name="$1" what="$2"
@@ -92,6 +96,7 @@ else
 fi
 
 run_step preflight "read-only checks" "$BB_INFRA/preflight.sh"
+state_set PREFLIGHT_RELEASE "$preflight_for"
 run_step entra-app "app registration" "$BB_INFRA/entra-app.sh"
 state_load
 # Groups are the recommended way to give people roles. Creating them needs a directory role the deployer may not hold,

@@ -155,6 +155,7 @@ public class PolicyTests
     [InlineData("2001:db8::/129")]
     [InlineData("2001:db8/32")] // no ::, so not an address
     [InlineData("2001:0/16")]
+    [InlineData("fd00:1234/32")] // could be host:port/path, but read that way it would protect nothing useful
     [InlineData("[2001:db8]/32")]
     public void A_mistyped_protected_range_is_refused_rather_than_protecting_nothing(string entry) =>
         Assert.Contains($"protected_indicators: {entry} is not a valid address range",

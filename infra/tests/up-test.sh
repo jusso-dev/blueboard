@@ -39,6 +39,8 @@ case "$*" in
   *directoryRole*) [[ -n "${STUB_ROLES:-}" ]] && echo "$STUB_ROLES"; exit 0 ;;
   *appRoleAssignments*) echo "${STUB_GRANTED:-0}"; exit 0 ;;
   *get-access-token*) exit 1 ;;
+  *list-flexconsumption-locations*) echo 1; exit 0 ;;
+  *authorizationPolicy*) echo true; exit 0 ;;
 esac
 exit 0
 EOF
@@ -131,7 +133,9 @@ up
 check "bare retry ran deploy exactly once" test "$(grep -c '^deploy ' "$WORK/calls")" = 1
 check "bare retry keeps the release and its source" jqok '.BB_RELEASE == "v9.9.9" and .BB_RELEASE_REPO == "acme/blueboard"' "$state"
 check "bare retry passes the release to deploy" grep -q "^deploy .*BB_RELEASE=v9.9.9 URL=https://mirror.example.net/bb" "$WORK/calls"
+check "a retry with the same release doesn't repeat preflight" test "$(ran preflight.sh)" = 0
 BB_RELEASE=v9.9.10 up
+check "another release is checked by preflight again" test "$(ran preflight.sh)" = 1
 check "a non-empty BB_RELEASE overrides the remembered one" test "$(jq -r .BB_RELEASE "$state")" = v9.9.10
 BB_RELEASE='' up
 check "BB_RELEASE= clears it" test "$(jq -r .BB_RELEASE "$state")" = ""
@@ -201,18 +205,25 @@ check "the refusal shows why" grep -q "no matching attestation" "$WORK/fetch.log
 check "BB_RELEASE_SKIP_ATTESTATION=1 accepts checksums only" fetchp STUB_NO_GH=1 BB_RELEASE_SKIP_ATTESTATION=1
 check "and says so" grep -q "build provenance NOT verified" "$WORK/fetch.log"
 
-# Preflight does the same check, so up.sh stops before the app registration and groups are created.
-preflightp() { # [NAME=value...]
-  rm -rf "$BB_STATE_DIR/releases"
-  env PATH="$WORK/ghbin:$PATH" BB_ENV=uptest RESOURCE_GROUP=rg-test BB_RELEASE=v9.9.6 BB_RELEASE_URL="file://$WORK/mirrorp" "$@" \
-    "$REAL_INFRA/preflight.sh" >"$WORK/preflight.log" 2>&1 || true
+# Preflight does the same check, so up.sh stops before the app registration and groups are created. Every other check
+# passes here, so its exit status is the release's.
+relr="$WORK/mirrorr/v9.9.5"
+mkdir -p "$relr"
+for f in "blueboard-api-v9.9.5.zip" "blueboard-web-v9.9.5.zip" "blueboard-tools-v9.9.5-$(source "$REAL_INFRA/lib.sh" && release_rid).tar.gz"; do echo x >"$relr/$f"; done
+(cd "$relr" && (sha256sum blueboard-* 2>/dev/null || shasum -a 256 blueboard-*) >blueboard-v9.9.5.sha256)
+echo '{}' >"$relr/blueboard-v9.9.5.provenance.jsonl"
+preflightr() { # [NAME=value...]
+  env PATH="$WORK/ghbin:$PATH" RESOURCE_GROUP=rg-test BB_RELEASE=v9.9.5 BB_RELEASE_URL="file://$WORK/mirrorr" "$@" \
+    "$REAL_INFRA/preflight.sh" >"$WORK/preflight.log" 2>&1
 }
-preflightp
-check "preflight verifies the release" grep -q "release v9.9.6 is downloaded and verified" "$WORK/preflight.log"
-preflightp STUB_GH_VERIFY=bad
-check "preflight refuses bad provenance" grep -q "release v9.9.6 can't be deployed" "$WORK/preflight.log"
+rm -rf "$BB_STATE_DIR/releases"
+check "preflight passes with a verified release" preflightr
+unpacked="$(ls -d "$BB_STATE_DIR"/releases/*/v9.9.5)/tools"
+mkdir -p "$unpacked" && touch "$unpacked/in-use"
+if preflightr STUB_GH_VERIFY=bad; then fail "preflight passed with bad provenance"; else pass "preflight fails with bad provenance"; fi
 check "and says why" grep -q "no matching attestation" "$WORK/preflight.log"
-check "and ends in failure" grep -q "preflight found problems" "$WORK/preflight.log"
+check "preflight passes again" preflightr
+check "preflight leaves a deploy's unpacked tool alone" test -f "$unpacked/in-use"
 
 # The operator CLI is unpacked fresh from the verified archive on every run: a binary planted in the cache by an
 # earlier run is removed, never executed.
@@ -273,7 +284,7 @@ depstate="$BB_STATE_DIR/deploytest/state.json"
 check "deploy with connectors and push" deploy OKTA_ORG_URL=https://contoso.okta.com OKTA_CLIENT_ID=oc1 \
   OKTA_SIGNING_KEY_URL=https://kv.vault.azure.net/keys/okta SERVICENOW_INSTANCE_URL=https://contoso.service-now.com \
   SERVICENOW_CLIENT_ID=sn1 SERVICENOW_CLIENT_SECRET=hush-snow JIRA_BASE_URL=https://contoso.atlassian.net JIRA_EMAIL=bot@contoso.com \
-  'SERVICENOW_ASSIGNMENT_GROUP=SOC\Tier 2' JIRA_PROJECT_KEY=SOC JIRA_API_TOKEN=hush-jira TICKET_ON_PLAYBOOK=true APNS_TEAM_ID=TEAM123456 APNS_KEY_ID=KEYID12345 \
+  NOTIFY_NTFY_URL=https://ntfy.example.com/hush-topic NOTIFY_NTFY_TOKEN=tk_hush 'SERVICENOW_ASSIGNMENT_GROUP=SOC\Tier 2' JIRA_PROJECT_KEY=SOC JIRA_API_TOKEN=hush-jira TICKET_ON_PLAYBOOK=true APNS_TEAM_ID=TEAM123456 APNS_KEY_ID=KEYID12345 \
   APNS_BUNDLE_ID=com.contoso.bb APNS_AUTH_KEY=hush-apns SENTINEL_WORKSPACE_RESOURCE_ID=/subscriptions/s/ws
 check "SENTINEL_WORKSPACE_RESOURCE_ID reaches the template" passed_param sentinelWorkspaceResourceId=/subscriptions/s/ws
 check "webhook delivery interval has a default" passed_param agentWakeupSeconds=5
@@ -283,6 +294,7 @@ if deploy BB_YES=1; then fail "a remembered connector without its secret should 
 check "the refusal names the secret to pass" grep -q "SERVICENOW_CLIENT_SECRET isn't" "$dep/log"
 check "nothing was deployed" test ! -f "$dep/args"
 check "re-run with only the secrets" deploy SERVICENOW_CLIENT_SECRET=hush-snow JIRA_API_TOKEN=hush-jira APNS_AUTH_KEY=hush-apns
+check "a cleared ntfy URL is warned about" grep -q "NOTIFY_NTFY_URL was set on the last deploy but not now" "$dep/log"
 check "re-run again" deploy SERVICENOW_CLIENT_SECRET=hush-snow JIRA_API_TOKEN=hush-jira APNS_AUTH_KEY=hush-apns
 check "a backslash survives every re-run" passed_param 'serviceNowAssignmentGroup=SOC\Tier 2'
 for p in oktaOrgUrl=https://contoso.okta.com oktaClientId=oc1 oktaSigningKeyUrl=https://kv.vault.azure.net/keys/okta \

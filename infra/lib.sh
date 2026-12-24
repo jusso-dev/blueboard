@@ -211,7 +211,7 @@ release_verify_provenance() { # <dir> <tag>
 # Downloads (once) and verifies the release's packages into infra/out/releases/<source>/<tag>; prints that folder.
 # <source> is a hash of where the packages come from (repository or mirror URL), so the same tag from a fork or a
 # mirror never reuses another source's cached files.
-release_fetch() { # <tag>
+release_fetch() { # <tag> [verify-only: leave the unpacked tool alone, a deploy may be using it]
   local tag="$1" dir base f want have tools source
   [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || die "BB_RELEASE must be a release tag like v1.2.0"
   base="$(release_base "$tag")"
@@ -235,6 +235,10 @@ release_fetch() { # <tag>
     [[ "$want" == "$have" ]] || { rm -f "$f"; die "checksum mismatch for $(basename "$f"): deleted, re-run to download again"; }
   done
   release_verify_provenance "$dir" "$tag"
+  if [[ "${2:-}" == verify-only ]]; then
+    echo "$dir"
+    return 0
+  fi
   # Unpacked fresh from the archive verified above on every run, never reused: a binary left by an earlier run is
   # removed, and without a verified archive there is no tool (deploy.sh then falls back to the .NET SDK).
   rm -rf "$dir/tools"

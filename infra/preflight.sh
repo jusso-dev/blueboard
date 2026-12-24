@@ -35,10 +35,10 @@ if [[ -n "${BB_RELEASE:-}" ]]; then
   ok "BB_RELEASE=$BB_RELEASE: deploys the release's packages, so the .NET SDK and pnpm aren't needed"
   # The real download and checks, not just whether the files exist: up.sh creates the app registration and groups
   # before deploy.sh gets to them. The verified files are kept for deploy.sh, which checks them again.
-  if release_dir="$(release_fetch "$BB_RELEASE")"; then
+  if release_dir="$(release_fetch "$BB_RELEASE" verify-only)"; then
     ok "release $BB_RELEASE is downloaded and verified"
     # deploy.sh checks policy.json with the release's own tool, or the .NET SDK for a release without one.
-    if [[ -x "$release_dir/tools/blueboard" ]]; then
+    if [[ -s "$release_dir/blueboard-tools-$BB_RELEASE-$(release_rid).tar.gz" ]]; then
       ok "policy-check tool for $(release_rid)"
     elif dotnet --list-sdks 2>/dev/null | grep -q "^10\."; then
       ok "policy check runs with the .NET 10 SDK (the release has no tool for $(release_rid))"

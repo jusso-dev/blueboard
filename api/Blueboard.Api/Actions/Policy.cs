@@ -131,7 +131,7 @@ public sealed record Policy
         // A mistyped entry would otherwise protect little or nothing without anyone noticing.
         foreach (var e in ProtectedIndicators.Where(e => !string.IsNullOrWhiteSpace(e)))
             if (PolicyEngine.IsMalformedRange(e))
-                errors.Add($"protected_indicators: {e} is not a valid address range (write it like 203.0.113.0/24 or 2001:db8::/32)");
+                errors.Add($"protected_indicators: {e} is not a valid address range (write it like 203.0.113.0/24 or 2001:db8::/32; for a host with a port and path, write the whole URL)");
             else if (PolicyEngine.ProtectsNothing(e))
                 errors.Add($"protected_indicators: {e} is not a domain, address, range or URL, so it would protect nothing (for a domain and its subdomains write contoso.com)");
         errors.AddRange(Limits.Validate());
