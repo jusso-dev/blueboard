@@ -104,7 +104,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - A release download that was cut off is fetched again on the next run. Before, the partial file was reused and had to be deleted by hand.
 - `deploy.sh` now sets up ntfy (`NOTIFY_NTFY_URL`, `NOTIFY_NTFY_TOKEN`; Key Vault in production). The docs said to pass them, but they were ignored, and settings added by hand were removed by the next deploy.
-- A URL whose host isn't a valid international name (`https://münchen-.example/`) no longer fails the attack graph, action requests, GIF checks or webhook subscriptions with a server error. The URL can be blocked like any other.
+- A URL whose host isn't a valid international name (`https://xn--münchen.example/`) no longer fails the attack graph, action requests, GIF checks or webhook subscriptions with a server error. The URL can be blocked like any other.
 - The deployment wizard no longer suggests a release that doesn't exist (`v2.1.0`) or one without packages (v1.0.0), and preflight downloads and verifies the release, so a bad one is refused before the app registration and groups are created.
 - Full-stack review, December 2026 (migration `026_general_run_steps.sql`, additive):
   - **Ingest:** one incident the board can't store (hundreds of entities, a NUL in evidence) no longer stops every later one. It is recorded, retried with backoff and shown on Setup; message payloads carry a capped entity list while `incidents.data` keeps everything. Each poll overlaps the last by five minutes, so late or same-timestamp incidents aren't skipped.

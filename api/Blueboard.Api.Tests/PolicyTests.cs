@@ -133,13 +133,15 @@ public class PolicyTests
         Assert.Equal(expected, Eval("block_indicator", new { indicator_type = type, value, title = "test block" },
             policy: new Policy { ProtectedIndicators = [entry] }).Outcome);
 
-    /// <summary>Uri accepts these hosts but Uri.IdnHost throws, so evidence could make every check of it fail.</summary>
+    /// <summary>
+    /// Uri accepts these hosts but Uri.IdnHost throws, with or without the API's InvariantGlobalization, so evidence could
+    /// make every check of it fail. Which hosts throw depends on the platform's ICU, so that isn't asserted here.
+    /// </summary>
     [Theory]
-    [InlineData("https://m\u00fcnchen-.example/a", Outcome.NeedsApproval)]
+    [InlineData("https://xn--m\u00fcnchen.example/a", Outcome.NeedsApproval)]
     [InlineData("https://xn--m\u00fcnchen.login.contoso.com/a", Outcome.Reject)]
     public void A_url_with_a_malformed_international_host_is_checked_not_an_error(string url, Outcome expected)
     {
-        Assert.Throws<UriFormatException>(() => new Uri(url).IdnHost);
         Assert.Equal(expected, Eval("block_indicator", new { indicator_type = "url", value = url, title = "test block" },
             policy: new Policy { ProtectedIndicators = ["contoso.com"] }).Outcome);
         Assert.False(Blueboard.Api.Board.Gifs.IsAllowedUrl(url));
