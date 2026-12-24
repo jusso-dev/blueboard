@@ -96,6 +96,55 @@ public class PolicyTests
         Assert.Equal(expected, Eval("block_indicator", new { indicator_type = type, value, title = "test block" },
             policy: new Policy { ProtectedIndicators = ["contoso.com"] }).Outcome);
 
+    [Theory]
+    [InlineData("203.0.113.0/24", "ip", "203.0.113.0", Outcome.Reject)]
+    [InlineData("203.0.113.0/24", "ip", "203.0.113.77", Outcome.Reject)]
+    [InlineData("203.0.113.0/24", "ip", "203.0.113.255", Outcome.Reject)]
+    [InlineData("203.0.113.0/24", "ip", "203.0.112.255", Outcome.NeedsApproval)]
+    [InlineData("203.0.113.0/24", "ip", "203.0.114.0", Outcome.NeedsApproval)]
+    [InlineData("203.0.113.77/24", "ip", "203.0.113.1", Outcome.Reject)] // host bits are masked off
+    [InlineData("198.51.100.64/27", "ip", "198.51.100.95", Outcome.Reject)] // prefix not on a byte boundary
+    [InlineData("198.51.100.64/27", "ip", "198.51.100.96", Outcome.NeedsApproval)]
+    [InlineData("203.0.113.9/32", "ip", "203.0.113.9", Outcome.Reject)]
+    [InlineData("203.0.113.9/32", "ip", "203.0.113.8", Outcome.NeedsApproval)]
+    [InlineData("203.0.113.0/24", "url", "https://203.0.113.77/login", Outcome.Reject)]
+    [InlineData("203.0.113.0/24", "ip", "::ffff:203.0.113.77", Outcome.Reject)]
+    [InlineData("::ffff:203.0.113.0/120", "ip", "203.0.113.77", Outcome.Reject)]
+    [InlineData("2001:DB8::/32", "ip", "2001:0db8:1:2:3:4:5:6", Outcome.Reject)]
+    [InlineData("2001:db8::/32", "url", "https://[2001:db8:9::1]/x", Outcome.Reject)]
+    [InlineData("2001:db8::/32", "ip", "2001:db9::1", Outcome.NeedsApproval)]
+    [InlineData("203.0.113.0/24", "ip", "2001:db8::1", Outcome.NeedsApproval)]
+    [InlineData("203.0.113.0/24", "domain", "evil.example.net", Outcome.NeedsApproval)]
+    [InlineData("*.contoso.com", "domain", "login.contoso.com", Outcome.Reject)]
+    [InlineData("*.contoso.com", "domain", "contoso.com", Outcome.Reject)]
+    [InlineData("*.contoso.com", "domain", "notcontoso.com", Outcome.NeedsApproval)]
+    public void Protected_ranges_and_wildcards_cover_everything_they_name(string entry, string type, string value, Outcome expected) =>
+        Assert.Equal(expected, Eval("block_indicator", new { indicator_type = type, value, title = "test block" },
+            policy: new Policy { ProtectedIndicators = [entry] }).Outcome);
+
+    [Theory]
+    [InlineData("10/8")] // .NET reads "10" as 0.0.0.10
+    [InlineData("10.0/16")]
+    [InlineData("10.0.0.0/33")]
+    [InlineData("010.0.0.0/8")]
+    [InlineData("2001:db8::/129")]
+    public void A_mistyped_protected_range_is_refused_rather_than_protecting_nothing(string entry) =>
+        Assert.Contains($"protected_indicators: {entry} is not a valid address range",
+            Assert.Throws<PolicyException>(() => Policy.Parse(JsonSerializer.Serialize(new { protected_indicators = new[] { entry } }))).Message);
+
+    [Theory]
+    [InlineData("10.0.0.0/8")]
+    [InlineData("2001:db8::/32")]
+    [InlineData("contoso.com/24")]
+    [InlineData("contoso.com/portal")]
+    [InlineData("https://login.microsoftonline.com/")]
+    public void Valid_protected_entries_still_load(string entry) =>
+        Assert.Equal([entry], Policy.Parse(JsonSerializer.Serialize(new { protected_indicators = new[] { entry } })).ProtectedIndicators);
+
+    [Fact]
+    public void A_range_covering_every_address_is_warned_about() =>
+        Assert.Contains(PolicyReport.WarningsFor(new Policy { ProtectedIndicators = ["0.0.0.0/0"] }), w => w.Contains("covers every address"));
+
     [Fact]
     public void Disabled_kinds_are_rejected() =>
         Assert.Equal(Outcome.Reject, Eval("reset_password", new { user = "j.doe@contoso.com" }, policy: new Policy { Disabled = ["reset_password"] }).Outcome);

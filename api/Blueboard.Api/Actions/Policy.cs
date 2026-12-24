@@ -1,4 +1,7 @@
 using Blueboard.Contracts;
+using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
@@ -125,6 +128,9 @@ public sealed record Policy
             errors.Add($"expiry_hours_by_kind: unknown action kind {k}");
         foreach (var (k, h) in ExpiryHoursByKind.Append(new("default", ExpiryHours)))
             if (h is not (> 0 and <= 720)) errors.Add($"expiry hours for {k} must be more than 0 and at most 720");
+        // A mistyped range would otherwise protect next to nothing without anyone noticing.
+        foreach (var e in ProtectedIndicators.Where(PolicyEngine.IsMalformedRange))
+            errors.Add($"protected_indicators: {e} is not a valid address range (write it like 203.0.113.0/24 or 2001:db8::/32)");
         errors.AddRange(Limits.Validate());
         errors.AddRange(Automation.Validate(this));
         return errors;
@@ -408,7 +414,7 @@ public static class PolicyEngine
     /// A value matches when it, or the host it names, equals a protected entry or is a subdomain of one. URLs are
     /// reduced to their host (so https://login.microsoftonline.com/x matches microsoftonline.com), IP addresses are
     /// canonicalised (so uncompressed IPv6 and IPv4-mapped IPv6 cannot bypass a protected IP), and a trailing dot
-    /// is ignored.
+    /// is ignored. An entry that is a CIDR range protects every address in it, and *.contoso.com means contoso.com.
     /// </summary>
     internal static bool MatchesProtectedIndicator(string value, IReadOnlySet<string> protectedLower)
     {
@@ -418,8 +424,15 @@ public static class PolicyEngine
         var canonicalValueIp = CanonicalIp(v);
         var host = HostOf(v);
         var canonicalHostIp = host is null ? null : CanonicalIp(host);
-        foreach (var entry in protectedLower)
+        var address = (canonicalValueIp ?? canonicalHostIp) is { } text ? IPAddress.Parse(text) : null;
+        foreach (var raw in protectedLower)
         {
+            if (RangeOf(raw) is { } range)
+            {
+                if (address is not null && range.Contains(address)) return true;
+                continue;
+            }
+            var entry = raw.StartsWith("*.", StringComparison.Ordinal) ? raw[2..] : raw;
             var entryIp = CanonicalIp(entry);
             if (entryIp is not null && (entryIp == canonicalValueIp || entryIp == canonicalHostIp)) return true;
             var eh = entry.Contains("://") || entry.Contains('/') ? HostOf(entry) : entry.Trim('[', ']');
@@ -431,17 +444,47 @@ public static class PolicyEngine
         return false;
     }
 
+    /// <summary>
+    /// The address range an entry names (203.0.113.0/24, 2001:db8::/32), or null when it isn't one. Host bits are masked
+    /// off, so 203.0.113.7/24 is the whole /24, and an IPv4-mapped range is read as its IPv4 form. IPv4 must be written
+    /// in full: .NET reads "10" as 0.0.0.10, so 10/8 would silently mean 0.0.0.0/8.
+    /// </summary>
+    internal static IPNetwork? RangeOf(string entry)
+    {
+        var slash = entry.IndexOf('/');
+        if (slash <= 0) return null;
+        var left = entry[..slash].Trim().Trim('[', ']');
+        if (!IPAddress.TryParse(left, out var ip) || (ip.AddressFamily == AddressFamily.InterNetwork && ip.ToString() != left)) return null;
+        if (!int.TryParse(entry[(slash + 1)..].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var bits)) return null;
+        if (ip.IsIPv4MappedToIPv6) (ip, bits) = (ip.MapToIPv4(), bits - 96);
+        var bytes = ip.GetAddressBytes();
+        if (bits < 0 || bits > bytes.Length * 8) return null;
+        for (var i = 0; i < bytes.Length; i++)
+            bytes[i] &= (byte)(0xFF << (8 - Math.Clamp(bits - i * 8, 0, 8)));
+        return new IPNetwork(new IPAddress(bytes), bits);
+    }
+
+    /// <summary>Written like a range (an address or just digits and dots, then /number) but not one: 10/8, 10.0.0.0/33.</summary>
+    internal static bool IsMalformedRange(string entry)
+    {
+        var e = Norm(entry);
+        var slash = e.IndexOf('/');
+        if (slash <= 0 || slash == e.Length - 1 || !e[(slash + 1)..].All(char.IsAsciiDigit)) return false;
+        var left = e[..slash].Trim('[', ']');
+        return (left.All(c => char.IsAsciiDigit(c) || c == '.') || IPAddress.TryParse(left, out _)) && RangeOf(e) is null;
+    }
+
     private static string? CanonicalIp(string raw)
     {
         var stripped = raw.Trim().Trim('[', ']');
-        if (!System.Net.IPAddress.TryParse(stripped, out var ip)) return null;
+        if (!IPAddress.TryParse(stripped, out var ip)) return null;
         if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
         return ip.ToString();
     }
 
     private static string? HostOf(string v)
     {
-        var withScheme = v.Contains("://") ? v : (v.Contains(':') && System.Net.IPAddress.TryParse(v.Trim('[', ']'), out _) ? $"http://[{v.Trim('[', ']')}]" : "http://" + v);
+        var withScheme = v.Contains("://") ? v : (v.Contains(':') && IPAddress.TryParse(v.Trim('[', ']'), out _) ? $"http://[{v.Trim('[', ']')}]" : "http://" + v);
         if (!Uri.TryCreate(withScheme, UriKind.Absolute, out var u) || u.Host.Length == 0) return null;
         return u.IdnHost.Trim('[', ']').ToLowerInvariant().TrimEnd('.');
     }
