@@ -48,7 +48,7 @@ Before you rely on blueboard in production:
 - **It needs someone technical to set up and look after it.** Setup can be guided with `./infra/wizard.sh` or `./infra/up.sh`, but a Microsoft Entra administrator must review and grant permissions, and your SOC must populate `policy.json` protected lists and enforce Conditional Access.
 - **There's no formal commercial support or certification.** It's open-source software (MIT licence) you run in your own subscription; see the [Trust Center](assurance/TRUST-CENTER.md) for assurance evidence and known limitations.
 - **Automated retention is opt-in.** By default records are kept indefinitely until you set `RETENTION_DAYS` (minimum 30 days) to purge resolved incidents, threads and finished actions on a daily schedule; `audit_log` is always retained append-only.
-- **Running costs.** Expect a modest monthly Azure bill for App Service, Azure Functions (Flex Consumption) and PostgreSQL; see [Quickstart § Costs](QUICKSTART-AZURE.md#costs).
+- **Running costs.** At list prices, an idle board is about A$107 a month on the `mvp` profile and A$858 on `production`, before traffic, logs and your agents' model usage. [Quickstart § Costs](QUICKSTART-AZURE.md#costs) has the breakdown and what changes it.
 
 ## Who it's for
 

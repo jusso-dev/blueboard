@@ -80,6 +80,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **An idle board costs less to run.** Flex Consumption bills every timer run as at least a second of a 2 GB instance, and the agent wake-up timer ran every 2 seconds even with webhooks off, about A$140 a month at list price. It and the notification timer now run once a minute until webhooks or notifications are configured. With webhooks on, delivery runs every 5 seconds instead of 2 (`AGENT_WAKEUP_SECONDS`). Two new app settings, `AGENT_WAKEUP_SCHEDULE` and `NOTIFY_SCHEDULE`, hold the schedules: `infra/main.bicep` sets them, so redeploy with `deploy.sh` rather than replacing only the package. Setup reports a timer that can't start. The quickstart now lists prices.
+- Release deploys (`BB_RELEASE`) stop when build provenance can't be verified, instead of continuing on checksums alone. The check is pinned to the release workflow and the exact tag. New releases carry their provenance, so it needs the GitHub CLI but no sign-in. `BB_RELEASE_SKIP_ATTESTATION=1` accepts checksums only.
 - Opening a ServiceNow or Jira ticket for an incident is serialised per incident and system (an advisory lock held across the check, the external create and the link insert). A double click, a retry or the connector-sync timer racing a person used to create two external tickets and link only one; the losing caller now waits and gets "already has a ticket" without creating anything. A link that still can't be written is audited as `connector.ticket_orphaned`.
 - Attaching a playbook to an incident by hand (REST `incidents/{id}/playbook`, `playbooks/{id}/run`, MCP `attach_playbook`, ticket inbound) now writes a `playbook.attached` audit row naming who attached which playbook, like the other ways a playbook starts.
 - The setup check "Approver notifications" is now "Notifications" and covers the new events.
@@ -100,6 +102,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- The deployment wizard no longer suggests a release that doesn't exist (`v2.1.0`) or one without packages (v1.0.0), and preflight checks that a release has everything the deploy needs.
 - Full-stack review, December 2026 (migration `026_general_run_steps.sql`, additive):
   - **Ingest:** one incident the board can't store (hundreds of entities, a NUL in evidence) no longer stops every later one. It is recorded, retried with backoff and shown on Setup; message payloads carry a capped entity list while `incidents.data` keeps everything. Each poll overlaps the last by five minutes, so late or same-timestamp incidents aren't skipped.
   - **Approvals:** `unblock_indicator`, `create_detection_rule` and `disable_detection_rule` can be approved when they are in `confirm_target`. Whoever requested an action can't decide its revert. Decisions finish and are audited even if the approver disconnects. An approved action stranded past its expiry expires instead of running. The open list no longer hides requests beyond 100.
@@ -117,6 +120,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- `protected_indicators` accepts address ranges (`203.0.113.0/24`, `2001:db8::/32`) and `*.contoso.com`. Before, a range protected only its first address and a wildcard protected nothing, with no warning. **A mistyped range (`10/8`, `10.0.0.0/33`) now stops start-up**: run `blueboard policy-check` before upgrading.
+- GIF attachments name Tenor only for `tenor.com` and its subdomains (API, web and iOS), and the request path in the API's error log can't contain line breaks (CodeQL).
 - YamlDotNet 18.1.2 (GHSA-r5w3-c3gf-w53h: a crafted YAML document could crash the process).
 - Every timer run of a recurring schedule now checks its creator first. A schedule an agent made before agents were refused, or one whose creator was removed, disabled or lost `Board.Hunt` and `Board.Admin`, records an error instead of posting as the board. People can still run it with Run now.
 - Action requests: an identical open request is reused only if its automatic undo (`revert_after_minutes`) matches and its approval period hasn't passed, so a retry can't silently drop a requested undo or return a request that can no longer be approved.

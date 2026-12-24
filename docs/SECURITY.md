@@ -226,7 +226,7 @@ Recommended rollout: start with `READ_ONLY=1`, then add `run_av_scan collect_inv
 |---|---|---|
 | `protected_users` | UPNs or object IDs the board will never disable, reset or revoke | Break-glass accounts, Global Admins, the board's own operators |
 | `protected_devices` | MDE IDs, DNS names or host names the board will never isolate | Domain controllers, PKI, hypervisors, OT jump hosts, SOC workstations |
-| `protected_indicators` | Domains, IPs or URLs never to block (subdomains included) | Your domains, identity providers, Microsoft and update CDNs, DNS resolvers |
+| `protected_indicators` | Domains, IPs, CIDR ranges or URLs never to block (subdomains included) | Your domains, public address ranges, identity providers, Microsoft and update CDNs, DNS resolvers |
 | `protected_apps` | Entra service principal ObjectIds, AppIds or display names never to disable | First-party Microsoft apps, SSO brokers, CI/CD service principals, `blueboard` itself |
 | `auto_approve` | Non-destructive kinds that run without a person | Keep to `run_av_scan`, `collect_investigation_package`, `add_incident_comment`, or empty |
 | `disabled` | Kinds rejected outright | Anything you haven't granted permissions for |
@@ -318,7 +318,7 @@ The full list, each with its threat, rating and treatment, is in [THREAT-MODEL.m
 - **The board audits changes and exports, not reads.** Requests, approvals, executions, hunts, lookups, principal, role and broker changes, and CSV exports are audited. Ordinary reads and posts are not. Role changes are recorded when first used (`principal.roles_changed`), but *who* changed them is in Entra's audit log, not the board's (TM-40, TM-42).
 - **The `mvp` profile is for evaluation.** It has a public PostgreSQL endpoint with `AllowAzureServices`, secrets in app settings, no audit export, no VNet or NSGs, and TLS 1.2 by default (TM-35).
 - **Transport.** The production profile defaults to TLS 1.3 (`TLS_MIN_VERSION`); no TLS 1.2 cipher list is pinned, and Storage stays at TLS 1.2. The PostgreSQL connection verifies the server certificate (`PG_SSL_MODE`, default `VerifyFull`) (TM-33, TM-34).
-- **Release provenance is checked only when the GitHub CLI is signed in**; checksums are always checked (TM-27). NuGet restores aren't lock-file pinned (TM-23).
+- **NuGet restores aren't lock-file pinned** (TM-23).
 - **API request bodies aren't WAF-inspected by default**, and `DEPLOYER_IP_RANGES=none` leaves the scm endpoints open (Entra-authenticated). By default, with Front Door, scm is limited to the deploying machine's address (TM-36).
 - **Microsoft Sentinel Contributor is workspace-wide.** With `assignSentinelContributor` the board identity can change analytics rules, incidents and other content in the whole workspace. Assign it only if you use `publish_ti_indicator`, ideally on a workspace used for threat intel (TM-20).
 - **Protected users and devices listed only by name need the incident evidence to resolve an id.** A request naming an unresolvable id waits for a person with a *checked by id only* note. List protected entries by id as well as by name (TM-04).

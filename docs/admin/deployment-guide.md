@@ -236,6 +236,7 @@ By default blueboard polls Microsoft Graph for incidents on a timer. For sub-5-s
 | `NOTIFY_MAIL_FROM` / `NOTIFY_MAIL_TO` | *(unset)* | Yes | Shared mailbox sender and comma-separated approver recipients (`NOTIFY_MAIL=1`) |
 | `NOTIFY_REMIND_MINUTES` | `15` | Yes | Pending approval reminder interval (max 8 reminders) |
 | `WEBHOOK_ALLOWED_HOSTS` | *(unset)* | Yes | Comma-separated exact HTTPS hostnames for agent wake-up webhooks |
+| `AGENT_WAKEUP_SECONDS` | `5` | Yes | Seconds between webhook deliveries while webhooks are on: 1, 2, 3, 5, 10, 15, 20 or 30. Faster costs more ([Costs](../QUICKSTART-AZURE.md#costs)) |
 | `WEBHOOK_SIGNING_KEY` | *(unset)* | **Never** | Base64 of ≥ 32 random bytes for agent webhook HMAC-SHA256 (`@secure()`) |
 | `TI_*_ENABLED` | `false` | Yes | Enable individual TI sources (`PWNWATCH`, `KEV`, `EPSS`, `NVD`, `OSV`, `SENTINEL`, `EXPOSURE`, `MSTI`) |
 | `NVD_API_KEY` | *(unset)* | **Never** | Optional NVD API key (50 vs 5 req / 30 s) |
