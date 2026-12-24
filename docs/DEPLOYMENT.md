@@ -160,8 +160,9 @@ BROKER_EXECUTE=true POLICY_FILE=policy.json ./infra/deploy.sh
 Set `BB_RELEASE` to deploy a published, attested build instead of building from your checkout. `deploy.sh`, `up.sh` and `preflight.sh` then:
 
 - download `blueboard-api-<tag>.zip`, `blueboard-web-<tag>.zip`, `blueboard-<tag>.sha256` and the self-contained policy-check tool `blueboard-tools-<tag>-<rid>` (`linux-x64` or `osx-arm64`) from `https://github.com/${BB_RELEASE_REPO:-jusso-dev/blueboard}/releases/download/<tag>/`
-- verify every SHA-256 checksum, and the build provenance with `gh attestation verify` when `gh` is installed
-- skip the local .NET and pnpm builds, so only `az`, `jq`, `curl` and `zip` are needed. That means it runs in **Azure Cloud Shell (Bash)**
+- verify every SHA-256 checksum, then the build provenance with `gh attestation verify`: each package must have been built by the repository's `release.yml` from that exact tag. **If provenance can't be checked, the deploy stops**
+- check provenance against the release's own `blueboard-<tag>.provenance.jsonl`, so no GitHub sign-in is needed. For a release without that file, run `gh auth login` first
+- skip the local .NET and pnpm builds, so only `az`, `jq`, `curl`, `zip` and `gh` are needed. That means it runs in **Azure Cloud Shell (Bash)**
 - warn if the checked-out tag differs from `BB_RELEASE` (the Bicep and scripts come from your checkout, so keep them the same)
 
 ```sh
@@ -169,7 +170,7 @@ git clone --branch vX.Y.Z https://github.com/jusso-dev/blueboard && cd blueboard
 BB_ENV=prod BB_RELEASE=vX.Y.Z POLICY_FILE=policy.json ./infra/up.sh
 ```
 
-The policy-check tool ships with releases after v1.0.0. With a release that doesn't include it, `deploy.sh` falls back to `dotnet run` when the .NET SDK is installed, and stops otherwise. Set `BB_RELEASE_REPO=<owner>/<repo>` to deploy from your own fork's releases. To update, re-run with the new tag (checking out the same tag first).
+v1.0.0 has source archives only, so `BB_RELEASE` needs a later release. If your change process accepts a release on its checksums alone, for example from an internal mirror with no route to Sigstore, pass `BB_RELEASE_SKIP_ATTESTATION=1`. It is never remembered. A checksum list comes from the same place as the packages, so it doesn't prove who built them. Set `BB_RELEASE_REPO=<owner>/<repo>` to deploy from your own fork's releases. To update, re-run with the new tag (checking out the same tag first).
 
 ---
 
@@ -383,7 +384,7 @@ DEV_AUTH=true DATABASE_URL=postgres://postgres:devpass@127.0.0.1:55432/blueboard
 | `AADSTS50105` at sign-in | User isn't assigned to the enterprise app (assignment required) | Add them to a blueboard group (`entra-groups.sh`), or `assign-roles.sh <user-or-group> Board.Post` |
 | In a group but still "You don't have access" | The group is nested inside the role-assigned group (not honoured), or the token predates the change | Add the person to the role-assigned group directly; sign out and in again |
 | `AADSTS53003` blocked by Conditional Access | The blueboard CA baseline: not phishing-resistant MFA, or the device isn't compliant (approvers, admins) | Check the sign-in log for the policy; `CA_MFA_STRENGTH=mfa` while passkeys roll out |
-| `BB_RELEASE` download or checksum failure | Wrong tag, missing asset, or altered download | Check the tag exists on the releases page; never bypass the checksum |
+| `BB_RELEASE` download, checksum or provenance failure | Wrong tag, a release without packages (v1.0.0), or an altered download | Check the release lists `blueboard-api-<tag>.zip`; never bypass the checksum |
 | "You don't have access to the board yet" | Signed in, but the token has no `Board.Post` | Assign the role; sign out and back in |
 | `AADSTS50011` redirect mismatch | SPA redirect URI missing (the deployer isn't an app owner) | Re-run `entra-app.sh` with `WEB_HOSTNAME=<web host>` |
 | `AADSTS65001` consent required | Tenant-wide consent for the sign-in scopes wasn't granted | `az ad app permission admin-consent --id <client-id>` (Cloud Application Administrator), or accept the prompt |

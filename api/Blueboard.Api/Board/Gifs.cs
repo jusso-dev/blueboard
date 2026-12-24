@@ -89,8 +89,9 @@ public static class Gifs
         return AllowedHosts.Contains(host);
     }
 
+    /// <summary>tenor.com and its subdomains only: a bare suffix check would also accept eviltenor.com.</summary>
     public static string ProviderOf(string url) =>
-        Uri.TryCreate(url, UriKind.Absolute, out var u) && u.IdnHost.EndsWith("tenor.com", StringComparison.OrdinalIgnoreCase)
+        Uri.TryCreate(url, UriKind.Absolute, out var u) && $".{u.IdnHost.TrimEnd('.')}".EndsWith(".tenor.com", StringComparison.OrdinalIgnoreCase)
             ? "tenor"
             : "giphy";
 

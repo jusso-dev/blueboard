@@ -63,6 +63,7 @@ public sealed class Setup(Db db, Settings settings, Policy policy, MsClient ms, 
         checks.Add(await AuditExportAsync(ct));
         checks.Add(await RetentionAsync(ct));
         checks.Add(await ConnectorsAsync(ct));
+        checks.Add(Jobs(settings));
         return new SetupReport(DateTimeOffset.UtcNow, checks.All(c => c.Status != CheckStatus.Failed), checks);
     }
 
@@ -501,6 +502,19 @@ public sealed class Setup(Db db, Settings settings, Policy policy, MsClient ms, 
             ? new("connectors", name, CheckStatus.Warning, $"{failing.Count} connector(s) failing: {string.Join(", ", failing)}.",
                 "Open Admin → Connectors, run Test, and check the credential (docs/admin/admin-sops.md SOP-15).", lines)
             : new("connectors", name, CheckStatus.Ok, $"{lines.Count} configured.", null, lines);
+    }
+
+    /// <summary>A timer whose schedule setting is missing never starts, and nothing else on the board would say so.</summary>
+    internal static Check Jobs(Settings settings)
+    {
+        const string name = "Background job schedules";
+        var missing = new List<string>();
+        if (settings.AgentWakeupSchedule is null) missing.Add("AGENT_WAKEUP_SCHEDULE (follow-ups and agent webhooks)");
+        if (settings.NotifySchedule is null) missing.Add("NOTIFY_SCHEDULE (notifications)");
+        return missing.Count == 0
+            ? new("jobs", name, CheckStatus.Ok, $"Agent wake-ups: {ScheduleService.Cadence(settings.AgentWakeupSchedule).ToLowerInvariant()}. Notifications: {ScheduleService.Cadence(settings.NotifySchedule).ToLowerInvariant()}.")
+            : new("jobs", name, settings.DevAuth ? CheckStatus.Warning : CheckStatus.Failed, $"Not running, because the app setting is missing: {string.Join(", ", missing)}.",
+                "Redeploy with ./infra/deploy.sh (main.bicep sets both). Running locally: copy them from api/Blueboard.Api/local.settings.example.json.");
     }
 
     internal static Check RetentionCheck(int days, RetentionResult? last, DateTimeOffset now)

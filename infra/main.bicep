@@ -89,6 +89,9 @@ param apnsAuthKey string = ''
 // Agent webhooks (docs/AGENTS.md): off unless both are set. The signing key is a Key Vault reference in production.
 @description('Exact host names agents may subscribe webhooks on, comma separated. Empty: webhooks off.')
 param webhookAllowedHosts string = ''
+@description('Seconds between agent webhook deliveries while webhooks are on. Each run is billed as at least one second of a 2 GB instance: docs/QUICKSTART-AZURE.md § Costs.')
+@allowed([1, 2, 3, 5, 10, 15, 20, 30])
+param agentWakeupSeconds int = 5
 @secure()
 @description('Base64 of at least 32 random bytes; signs webhook deliveries (HMAC-SHA256). Empty: webhooks off.')
 param webhookSigningKey string = ''
@@ -490,7 +493,14 @@ var connectorSettings = {
   TICKET_ON_PLAYBOOK: string(ticketOnPlaybook)
   TICKET_ON_ACTION_APPROVED: string(ticketOnActionApproved)
 }
+// Flex Consumption bills every timer run as at least a second of an instance, idle or not, so the two fast timers run
+// often only when there is something to deliver to. The Functions host needs both settings: a timer without its
+// schedule never starts (Setup page: Background job schedules).
+var webhooksOn = !empty(webhookAllowedHosts) && !empty(webhookSigningKey)
+var notificationsOn = !empty(notifyTeamsWebhookUrl) || !empty(notifyWebhookUrl) || !empty(notifyMailFrom) || !empty(notifyMailTo) || !empty(apnsTeamId)
 var notifySettings = union(notifySecretSettings, {
+  AGENT_WAKEUP_SCHEDULE: webhooksOn ? '*/${agentWakeupSeconds} * * * * *' : '10 */1 * * * *'
+  NOTIFY_SCHEDULE: notificationsOn ? '*/15 * * * * *' : '50 */1 * * * *'
   NOTIFY_ALLOWED_HOSTS: notifyAllowedHosts
   NOTIFY_MAIL_FROM: notifyMailFrom
   NOTIFY_MAIL_TO: notifyMailTo

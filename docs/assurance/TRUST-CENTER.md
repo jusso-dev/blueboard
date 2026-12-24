@@ -177,7 +177,6 @@ These are stated plainly so they can go in your risk register. Each maps to a th
 - **The `mvp` profile is for evaluation only**: public PostgreSQL, secrets in app settings, no audit export, no VNet or NSGs, TLS 1.2 (TM-35).
 - **No TLS 1.2 cipher list is pinned, and Storage stays at TLS 1.2.** The production profile defaults to TLS 1.3 elsewhere (TM-34).
 - **No customer-managed keys** in the templates.
-- **Release provenance is verified only when the GitHub CLI is signed in** (TM-27).
 - **The WAF is optional and doesn't inspect API request bodies by default.** With it on, the scm endpoints are limited to `DEPLOYER_IP_RANGES`. SOC content such as command lines, KQL and URLs trips the OWASP rules. `API_WAF_BODY_CHECK=true` turns body inspection on, but expect to tune it (TM-36).
 - **The production profile hasn't been deployed to a live subscription by the authors.** Run `az deployment group what-if` first. The `mvp` profile has been deployed against a live Defender tenant in read-only, dry-run mode.
 - **Brokered write actions haven't all been exercised end to end against a live tenant.** Test each one in a non-production tenant before setting `BROKER_EXECUTE=true`.

@@ -81,6 +81,8 @@ public sealed record PolicyReport(
         if (p.ProtectedUsers.Length == 0) w.Add("protected_users is empty: list break-glass and Global Admin accounts");
         if (p.ProtectedDevices.Length == 0) w.Add("protected_devices is empty: list domain controllers and other critical servers");
         if (p.ProtectedIndicators.Length == 0) w.Add("protected_indicators is empty: list your own domains and Microsoft update hosts");
+        foreach (var e in p.ProtectedIndicators.Where(e => PolicyEngine.RangeOf(e) is { PrefixLength: 0 }))
+            w.Add($"protected_indicators has {e}, which covers every address: no IP can be blocked");
         if (!p.Disabled.Contains("disable_service_principal") && p.ProtectedApps.Length == 0)
             w.Add("protected_apps is empty: list blueboard's own app registration and critical enterprise apps");
         if (!p.RequireTargetInIncident) w.Add("require_target_in_incident is off: targets outside the incident evidence are not flagged");

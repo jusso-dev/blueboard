@@ -168,6 +168,39 @@ if fetch v9.9.9; then fail "tampered release package accepted"; else pass "tampe
 check "tampered package deleted" bash -c 'ls "$1"/releases/*/v9.9.9/blueboard-v9.9.9.sha256 >/dev/null && ! ls "$1"/releases/*/v9.9.9/blueboard-web-v9.9.9.zip 2>/dev/null' _ "$BB_STATE_DIR"
 if fetch "v1;rm -rf /"; then fail "malformed release tag accepted"; else pass "malformed release tag refused"; fi
 
+# 5b-ii. Build provenance fails closed: no GitHub CLI, no way to check, or a failed check all stop the deploy.
+relp="$WORK/mirrorp/v9.9.6"
+mkdir -p "$relp" "$WORK/ghbin"
+echo api >"$relp/blueboard-api-v9.9.6.zip"
+echo web >"$relp/blueboard-web-v9.9.6.zip"
+(cd "$relp" && (sha256sum blueboard-*.zip 2>/dev/null || shasum -a 256 blueboard-*.zip) >blueboard-v9.9.6.sha256)
+cat >"$WORK/ghbin/gh" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in
+  auth) [[ "${STUB_GH_AUTH:-}" == 1 ]] ;;
+  attestation) echo "$*" >>"$WORK/gh-calls"; [[ "${STUB_GH_VERIFY:-ok}" == ok ]] || { echo "Error: no matching attestation"; exit 1; } ;;
+esac
+EOF
+chmod +x "$WORK/ghbin/gh"
+fetchp() { # [NAME=value...]
+  rm -rf "$BB_STATE_DIR/releases" "$WORK/gh-calls"
+  env PATH="$WORK/ghbin:$PATH" BB_RELEASE_URL="file://$WORK/mirrorp" "$@" bash -c 'source "$REAL_INFRA/lib.sh"
+    if [[ -n "${STUB_NO_GH:-}" ]]; then command() { if [[ "$*" == "-v gh" ]]; then return 1; fi; builtin command "$@"; }; fi
+    release_fetch v9.9.6' >"$WORK/fetch.log" 2>&1
+}
+if fetchp STUB_NO_GH=1; then fail "release accepted without the GitHub CLI"; else pass "release refused without the GitHub CLI"; fi
+if fetchp; then fail "release accepted with no bundle and no sign-in"; else pass "release refused with no bundle and no sign-in"; fi
+check "the refusal says how to go on" grep -q "gh auth login" "$WORK/fetch.log"
+check "signed in, no bundle: provenance checked with GitHub" fetchp STUB_GH_AUTH=1
+check "both packages checked" test "$(grep -c "^attestation verify" "$WORK/gh-calls")" = 2
+echo '{}' >"$relp/blueboard-v9.9.6.provenance.jsonl"
+check "with a bundle, no sign-in is needed" fetchp
+check "provenance pinned to the release workflow and tag" grep -q -- "--signer-workflow jusso-dev/blueboard/.github/workflows/release.yml --source-ref refs/tags/v9.9.6 --bundle " "$WORK/gh-calls"
+if fetchp STUB_GH_VERIFY=bad; then fail "release with bad provenance accepted"; else pass "release with bad provenance refused"; fi
+check "the refusal shows why" grep -q "no matching attestation" "$WORK/fetch.log"
+check "BB_RELEASE_SKIP_ATTESTATION=1 accepts checksums only" fetchp STUB_NO_GH=1 BB_RELEASE_SKIP_ATTESTATION=1
+check "and says so" grep -q "build provenance NOT verified" "$WORK/fetch.log"
+
 # The operator CLI is unpacked fresh from the verified archive on every run: a binary planted in the cache by an
 # earlier run is removed, never executed.
 rel3="$WORK/mirror3/v9.9.8"
@@ -230,6 +263,8 @@ check "deploy with connectors and push" deploy OKTA_ORG_URL=https://contoso.okta
   'SERVICENOW_ASSIGNMENT_GROUP=SOC\Tier 2' JIRA_PROJECT_KEY=SOC JIRA_API_TOKEN=hush-jira TICKET_ON_PLAYBOOK=true APNS_TEAM_ID=TEAM123456 APNS_KEY_ID=KEYID12345 \
   APNS_BUNDLE_ID=com.contoso.bb APNS_AUTH_KEY=hush-apns SENTINEL_WORKSPACE_RESOURCE_ID=/subscriptions/s/ws
 check "SENTINEL_WORKSPACE_RESOURCE_ID reaches the template" passed_param sentinelWorkspaceResourceId=/subscriptions/s/ws
+check "webhook delivery interval has a default" passed_param agentWakeupSeconds=5
+if deploy AGENT_WAKEUP_SECONDS=7; then fail "an uneven AGENT_WAKEUP_SECONDS should be refused"; else pass "an uneven AGENT_WAKEUP_SECONDS is refused"; fi
 check "no secret value in state" bash -c 'test -f "$1" && ! grep -q hush "$1"' _ "$depstate"
 if deploy BB_YES=1; then fail "a remembered connector without its secret should be refused"; else pass "a remembered connector without its secret is refused"; fi
 check "the refusal names the secret to pass" grep -q "SERVICENOW_CLIENT_SECRET isn't" "$dep/log"
@@ -251,6 +286,9 @@ check "the empty value reaches the template" passed_param serviceNowInstanceUrl=
 if [[ -f "$REAL_INFRA/../policy.json" ]]; then policy_answer=1; else policy_answer=$'4\npolicy.example.json'; fi
 printf 'wiztest\n\n2\n2\n%s\nn\nn\n\n\n' "$policy_answer" | "$REAL_INFRA/wizard.sh" >"$WORK/wizard.log" 2>&1 || true
 check "wizard passes the default resource group" grep -q "RESOURCE_GROUP=rg-blueboard-wiztest" "$WORK/wizard.log"
+printf 'wiztest\n\n2\n1\nlatest\nv1.2.3\n%s\nn\nn\n\n3\n' "$policy_answer" | "$REAL_INFRA/wizard.sh" >"$WORK/wizard2.log" 2>&1 || true
+check "wizard asks again for something that isn't a release tag" grep -q "Must be a release tag" "$WORK/wizard2.log"
+check "wizard passes the release tag given" grep -q "BB_RELEASE=v1.2.3" "$WORK/wizard2.log"
 check "wizard's preflight runs to its verdict" grep -qE "preflight (passed|found problems)" "$WORK/wizard.log"
 
 # 6. Australia only.

@@ -54,7 +54,7 @@ gh attestation verify "blueboard-tools-$tag-linux-x64.tar.gz" --repo jusso-dev/b
 jq '.packages | length' "blueboard-$tag.spdx.json"
 ```
 
-`BB_RELEASE=vX.Y.Z ./infra/up.sh` checks the checksums on every deploy, and runs `gh attestation verify` as well when `gh` is installed. See [DEPLOYMENT.md § Deploy a release from Azure Cloud Shell](../DEPLOYMENT.md#deploy-a-release-from-azure-cloud-shell).
+`BB_RELEASE=vX.Y.Z ./infra/up.sh` checks the checksums and the build provenance on every deploy, and stops if either can't be checked. To verify without signing in to GitHub, add `--bundle "blueboard-$tag.provenance.jsonl"` to the `gh attestation verify` commands above. See [DEPLOYMENT.md § Deploy a release from Azure Cloud Shell](../DEPLOYMENT.md#deploy-a-release-from-azure-cloud-shell).
 
 Keep the SBOM with your release records and scan it with your own tooling (for example Microsoft Defender for Cloud, Dependency-Track or Grype).
 

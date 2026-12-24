@@ -49,6 +49,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf 
 ENV FUNCTIONS_WORKER_RUNTIME=dotnet-isolated \
     FUNCTIONS_CORE_TOOLS_TELEMETRY_OPTOUT=1 \
     DOTNET_CLI_TELEMETRY_OPTOUT=1
+# Timer schedules the Functions host needs (Jobs/Timers.cs). Often: a container isn't billed per run.
+ENV AGENT_WAKEUP_SCHEDULE="*/2 * * * * *" \
+    NOTIFY_SCHEDULE="*/15 * * * * *"
 COPY --from=coretools /opt/func /opt/func
 COPY --from=build /out/api /home/site/wwwroot
 # The operator CLI (migrate, seed-dev): docker compose -f docker-compose.demo.yml exec api blueboard migrate

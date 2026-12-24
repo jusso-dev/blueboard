@@ -64,7 +64,7 @@ Write these down first. Every later step reads them.
 
 ## Path A: Azure Cloud Shell (release build, no toolchain)
 
-Use this path when you want to deploy a reviewed, published build without installing .NET or Node. The scripts download the release packages, check their SHA-256 checksums, and verify build provenance when `gh` is present.
+Use this path when you want to deploy a reviewed, published build without installing .NET or Node. The scripts download the release packages, check their SHA-256 checksums and verify their build provenance with the GitHub CLI, which Cloud Shell includes. If either can't be checked, the deploy stops.
 
 1. **Open Azure Cloud Shell** in the right tenant (choose **Bash**), then select the subscription:
 
@@ -109,7 +109,7 @@ Use this path when you want to deploy a reviewed, published build without instal
    - `step permissions`: either the grants (if you are a Privileged Role Administrator), or `infra/out/prod/handoff.md` for the person who is.
    - The setup checklist, one line per check.
 
-> **Release assets.** Releases after v1.0.0 include the self-contained policy-check tool (`blueboard-tools-<tag>-linux-x64` and `-osx-arm64`). With v1.0.0, `deploy.sh` falls back to `dotnet run` when the .NET SDK is installed, and stops when it isn't. Cloud Shell has no .NET 10 SDK, so use a later release there.
+> **This path needs a release later than v1.0.0.** v1.0.0 predates the packaging workflow and has source archives only, so there is nothing for these scripts to download. If the [releases page](https://github.com/jusso-dev/blueboard/releases) lists nothing newer with `blueboard-api-<tag>.zip` attached, use Path B. `preflight.sh` checks this before anything is deployed.
 
 ## Path B: workstation (build from source)
 
@@ -231,12 +231,31 @@ BB_ENV=prod BROKER_EXECUTE=true POLICY_FILE=policy.json ./infra/deploy.sh      #
 
 ## Costs
 
-blueboard runs on consumption and small fixed SKUs. Costs depend on your region, how many incidents you ingest, how many agents you run and how long you retain logs. Estimate them with the [Azure pricing calculator](https://azure.microsoft.com/pricing/calculator/), using the resources below.
+These are estimates from Microsoft's public list prices, not a quote or a measured bill. They use the [Azure Retail Prices API](https://learn.microsoft.com/rest/api/cost-management/retail-prices/azure-retail-prices) for Australia East in Australian dollars, read on 24 December 2026, before tax, for a 730-hour month. Check your own with the [Azure pricing calculator](https://azure.microsoft.com/pricing/calculator/).
 
-| Profile | Fixed-cost resources | Consumption resources |
+| Per month | `mvp` | `production` |
 |---|---|---|
-| `mvp` | App Service plan B1 (web), PostgreSQL Flexible Server (burstable) | Functions Flex Consumption, storage, Log Analytics and Application Insights ingestion |
-| `production` | App Service plan P0v3, PostgreSQL General Purpose with high availability, NAT gateway, private endpoints, Key Vault | As for `mvp`, plus the always-ready Functions instance, geo-redundant backup storage, and audit ingestion into your Sentinel workspace |
+| Web app (B1 / P0v3) | A$21 | A$101 |
+| PostgreSQL (B1ms / D2ds_v5 with a standby), 32 GB | A$35 | A$550 |
+| Network (NAT gateway, public IP, five private endpoints and DNS zones) | none | A$114 |
+| Always-ready API instance | none | A$40 |
+| Alert rules | A$9 | A$11 |
+| Background jobs, idle board | A$42 | A$42 |
+| **Idle total, about** | **A$107** | **A$858** |
+
+**What changes it**
+
+| Choice | Adds, per month |
+|---|---|
+| Notifications on (checks every 15 seconds instead of every minute) | A$15 |
+| Agent webhooks on, every 5 seconds (the default) | A$54 |
+| Agent webhooks on, every 2 seconds (`AGENT_WAKEUP_SECONDS=2`) | A$142 |
+| `FRONT_DOOR=true` | A$497 base fee, plus traffic |
+| Log Analytics ingestion | A$5.03 per GB after the first 5 GB |
+
+- **Why background jobs cost anything on an idle board:** Flex Consumption bills each run as [at least one second](https://learn.microsoft.com/azure/azure-functions/flex-consumption-plan#billing) of a 2 GB instance. The board therefore runs its fast timers often only when webhooks or notifications are on. Agents that poll `read_feed` don't need webhooks.
+- **What the totals leave out:** your traffic, incident volume, backups beyond the free allowance, and audit ingestion into your Sentinel workspace.
+- **Comparing with Microsoft Perception:** Microsoft describes it as [consumption-based](https://www.microsoft.com/en-us/security/business/microsoft-perception-agentic-system) (pay-as-you-go or an AI Flex plan) and didn't list a rate on that page on 24 December 2026. Get your figure from its cost estimator, which needs the Security Administrator role.
 
 Not included: Microsoft Defender XDR, Sentinel and Entra licences, and model usage for your agents (Microsoft Foundry or Anthropic).
 
@@ -251,7 +270,8 @@ Not included: Microsoft Defender XDR, Sentinel and Entra licences, and model usa
 | `/setup` says it's for board admins | You aren't in the admins group, or your token predates the change | Join `blueboard-<env>-admins`, then sign out and in again |
 | `up.sh` stops with "handed off" | You don't hold Privileged Role Administrator | Send `infra/out/<env>/handoff.md` to someone who does, then run `up.sh` again |
 | A warning that the groups weren't created | You lack Groups Administrator, or the tenant stops users creating security groups | Send `handoff.md` to a Groups Administrator, or pass existing group ids in `GROUP_*_ID` |
-| Release download or checksum failure | The tag or asset name is wrong, the release predates the tools asset, or the download was tampered with | Check that `BB_RELEASE` matches a published release. Never skip the checksum check |
+| Release download or checksum failure | The tag is wrong, the release has no packages (v1.0.0), or the download was tampered with | Check that the release lists `blueboard-api-<tag>.zip`. Never skip the checksum check |
+| `build provenance … did not verify` | The package wasn't built by this repository's release workflow from that tag, or Sigstore couldn't be reached | Read the last line of the message. If it's a network error, retry. Otherwise don't deploy the package: report it ([SECURITY.md](../SECURITY.md)) |
 | `AADSTS53003` (blocked by Conditional Access) | The device isn't compliant, or MFA isn't phishing-resistant, for approvers and admins | Check the sign-in log for the failing policy. Register a passkey or Windows Hello. Use `CA_MFA_STRENGTH=mfa` while you roll out passkeys |
 | *Access (separation of duties)* warning | Fewer than two enabled human approvers have signed in | Add a second approver and have them sign in once |
 | *Ingest* shows `403 Forbidden` | Graph permissions aren't granted yet, or haven't propagated | Run the hand-off command, wait about 10 minutes, then restart the Function App |

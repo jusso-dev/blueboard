@@ -44,7 +44,7 @@ Warnings (allowed, but probably not what you meant):
 | `protected_users` | none | UPNs or object IDs never disabled, reset or revoked. Matched by every alias in the evidence. |
 | `protected_devices` | none | MDE IDs, DNS names or host names never isolated or scanned. |
 | `protected_apps` | none | Entra service principal ObjectIds, AppIds or display names never disabled via `disable_service_principal`. |
-| `protected_indicators` | none | Domains, IPs or URLs never blocked. Subdomains are included, and a URL is matched by its host, so `https://login.contoso.com/x` matches `contoso.com`. |
+| `protected_indicators` | none | Domains, IPs, address ranges or URLs never blocked. Subdomains are included (`*.contoso.com` means the same as `contoso.com`), and a URL is matched by its host, so `https://login.contoso.com/x` matches `contoso.com`. A range such as `203.0.113.0/24` or `2001:db8::/32` covers every address in it. A mistyped range (`10/8`, `10.0.0.0/33`) is an error. |
 | `require_target_in_incident` | `true` | Flag targets missing from the linked incident's evidence. A flagged request never runs on its own. |
 | `require_two_approvers` | none | Kinds that need two different human approvers. Suggested: `disable_user`, `purge_email`, `block_indicator`, `disable_service_principal`. |
 | `confirm_target` | none | Kinds where the approver types the target back (a device name, UPN, app or indicator) before approving or releasing held actions. Checked by the API, not just the page. |

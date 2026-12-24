@@ -561,8 +561,8 @@ public sealed class ScheduleService(
             ("run-schedules", "Recurring SOC schedules", "Every 1 minute", "Evaluates enabled user-configured schedules on this page and dispatches due runs.", true, null),
             ("recover-actions", "Action recovery, expiry & auto-reverts", "Every 1 minute", "Recovers interrupted broker writes, expires undecided approvals and files due automatic reverts.", true, null),
             ("unlock-playbook-steps", "Playbook progressive step unlock", "Every 1 minute", "Unlocks checklist steps whose prerequisite steps are marked done across incidents and runs.", true, null),
-            ("agent-wakeups", "Agent webhooks & follow-ups", "Every 2 seconds", "Fires due one-shot follow-up reminders and delivers signed webhook events to subscribed agents.", true, "WEBHOOK_ALLOWED_HOSTS"),
-            ("notify-approvers", "Notifications dispatch", "Every 15 seconds", "Delivers Teams, email, webhook and ntfy notices for approvals, mentions and findings.", settings.NotifyTeamsWebhookUrl is not null || settings.NotifyWebhookUrl is not null || settings.NotifyMailFrom is not null || settings.NotifyNtfyUrl is not null, "NOTIFY_*"),
+            ("agent-wakeups", "Agent webhooks & follow-ups", Cadence(settings.AgentWakeupSchedule), "Fires due one-shot follow-up reminders and delivers signed webhook events to subscribed agents.", true, "WEBHOOK_ALLOWED_HOSTS"),
+            ("notify-approvers", "Notifications dispatch", Cadence(settings.NotifySchedule), "Delivers Teams, email, webhook and ntfy notices for approvals, mentions and findings.", settings.NotifyTeamsWebhookUrl is not null || settings.NotifyWebhookUrl is not null || settings.NotifyMailFrom is not null || settings.NotifyNtfyUrl is not null, "NOTIFY_*"),
             ("connector-sync", "Okta / ServiceNow / Jira connector sync", "Every 1 minute", "Enriches new incidents from Okta, syncs board events to tickets and purges expired inbound nonces.", settings.Connectors.Okta.Enabled || settings.Connectors.ServiceNow.Enabled || settings.Connectors.Jira.Enabled, "OKTA_ORG_URL / SERVICENOW_* / JIRA_*"),
             ("export-audit", "Sentinel audit export (BlueboardAudit_CL)", "Every 1 minute", "Streams append-only audit_log rows to Microsoft Sentinel via Azure Monitor Logs Ingestion.", settings.AuditDceEndpoint is not null && settings.AuditDcrId is not null, "AUDIT_DCE_ENDPOINT"),
             ("agent-observability", "Agent budgets, risk scores & trace retention", "Every 10 minutes", "Refreshes daily/monthly agent budgets, recomputes 0–100 risk scores and purges expired tool traces.", true, null),
@@ -580,6 +580,15 @@ public sealed class ScheduleService(
     }
 
     // ── Validation & mapping helpers ─────────────────────────────────────────────────────────────
+
+    /// <summary>A timer's cron setting in words, for the two shapes infra/main.bicep writes; anything else is shown as written.</summary>
+    internal static string Cadence(string? cron) => cron?.Split(' ', StringSplitOptions.RemoveEmptyEntries) switch
+    {
+        null or [] => "Not scheduled (setting missing)",
+        [['*', '/', .. var n], "*", "*", "*", "*", "*"] when int.TryParse(n, out var secs) => secs == 1 ? "Every second" : $"Every {secs} seconds",
+        [var s, "*/1", "*", "*", "*", "*"] when int.TryParse(s, out _) => "Every 1 minute",
+        _ => cron,
+    };
 
     /// <summary>
     /// People with Board.Hunt or Board.Admin. Never an agent: a schedule posts as the board itself and keeps running on

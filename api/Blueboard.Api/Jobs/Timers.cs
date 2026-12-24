@@ -80,11 +80,12 @@ public sealed class Timers(Db db, Ingest ingest, Broker broker, WebhookService h
     }
 
     /// <summary>
-    /// Scheduled follow-ups and webhook delivery, every 2 seconds so a mention reaches a subscribed agent within 5.
-    /// An idle tick is one indexed query; on Flex Consumption that is billed per execution, a few cents a day.
+    /// Scheduled follow-ups and webhook delivery. Flex Consumption bills every run as at least a second of a 2 GB
+    /// instance, idle or not, so the schedule is an app setting: infra/main.bicep sets it to every 5 seconds when
+    /// webhooks are on (agentWakeupSeconds) and once a minute when only follow-ups, which are due to the minute, need it.
     /// </summary>
     [Function("agent-wakeups")]
-    public async Task AgentWakeups([TimerTrigger("*/2 * * * * *")] TimerInfo timer, CancellationToken ct)
+    public async Task AgentWakeups([TimerTrigger("%AGENT_WAKEUP_SCHEDULE%")] TimerInfo timer, CancellationToken ct)
     {
         await WithLock(WebhookLockKey, async () =>
         {
@@ -93,9 +94,13 @@ public sealed class Timers(Db db, Ingest ingest, Broker broker, WebhookService h
         }, ct);
     }
 
-    /// <summary>Notifications (approvals and board messages): every 15 seconds, so a new request or question is announced within 30. The function name is kept for existing alerts.</summary>
+    /// <summary>
+    /// Notifications (approvals and board messages). infra/main.bicep schedules it every 15 seconds when a channel is
+    /// configured, so a new request or question is announced within 30, and once a minute when there is nothing to send
+    /// to. The function name is kept for existing alerts.
+    /// </summary>
     [Function("notify-approvers")]
-    public async Task NotifyApprovers([TimerTrigger("*/15 * * * * *")] TimerInfo timer, CancellationToken ct)
+    public async Task NotifyApprovers([TimerTrigger("%NOTIFY_SCHEDULE%")] TimerInfo timer, CancellationToken ct)
     {
         if (notifier.Sinks().Count == 0) return;
         await WithLock(NotifyLockKey, async () =>

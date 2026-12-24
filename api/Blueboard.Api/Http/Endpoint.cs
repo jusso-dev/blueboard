@@ -72,7 +72,8 @@ public sealed class Endpoint(Authenticator auth, ILogger<Endpoint> log, McpObser
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            log.LogError(ex, "unhandled error in {Path}", req.Path);
+            // The caller chooses the path: escaped, and no line breaks, so it can't write its own log lines.
+            log.LogError(ex, "unhandled error in {Path}", req.Path.ToUriComponent().ReplaceLineEndings(""));
             (status, error) = ("error", "internal error");
             response = Error(500, "internal error");
         }

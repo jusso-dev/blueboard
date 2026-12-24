@@ -67,7 +67,9 @@ What the wizard handles for you:
 
 ## Option 3: Azure Cloud Shell — zero local toolchain
 
-Deploy a published, SHA-256 checksummed and Sigstore-attested release straight from **Azure Cloud Shell (Bash)** without installing .NET or Node:
+Deploy a published, SHA-256 checksummed and Sigstore-attested release straight from **Azure Cloud Shell (Bash)** without installing .NET or Node.
+
+> This needs a release later than v1.0.0, which has source archives only. If the [releases page](https://github.com/jusso-dev/blueboard/releases) has nothing newer with packages attached, use Option 4.
 
 ```bash
 # 1. Pin your target tenant & subscription

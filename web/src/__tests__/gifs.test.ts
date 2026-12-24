@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CURATED_GIFS, extractGif, isAllowedGifUrl, parseGifCommand, safeHref, searchLocalGifs } from "../lib/gifs";
+import { CURATED_GIFS, extractGif, gifProviderOf, isAllowedGifUrl, parseGifCommand, safeHref, searchLocalGifs } from "../lib/gifs";
 
 describe("GIF helpers and URL guards", () => {
   it("allows only exact HTTPS GIPHY/Tenor CDN URLs", () => {
@@ -36,6 +36,14 @@ describe("GIF helpers and URL guards", () => {
     expect(valid?.provider).toBe("giphy");
     expect(valid?.title).toBe("Fine");
     expect(extractGif({ gif: { url: "https://evil.example/pixel.gif", title: "Bad" } })).toBeNull();
+  });
+
+  it("reads the provider from the whole domain, not a suffix", () => {
+    expect(gifProviderOf("https://media.tenor.com/xyz/tenor.gif")).toBe("tenor");
+    expect(gifProviderOf("https://TENOR.com./x.gif")).toBe("tenor");
+    expect(gifProviderOf("https://eviltenor.com/x.gif")).toBe("giphy");
+    expect(gifProviderOf("https://tenor.com.evil.example/x.gif")).toBe("giphy");
+    expect(gifProviderOf("not a url")).toBe("giphy");
   });
 
   it("searches curated reaction GIFs and keeps every curated URL allowlisted", () => {
