@@ -224,6 +224,14 @@ if preflightr STUB_GH_VERIFY=bad; then fail "preflight passed with bad provenanc
 check "and says why" grep -q "no matching attestation" "$WORK/preflight.log"
 check "preflight passes again" preflightr
 check "preflight leaves a deploy's unpacked tool alone" test -f "$unpacked/in-use"
+# A download cut off part-way is never reused.
+rm -rf "$BB_STATE_DIR/releases"
+mkdir -p "$WORK/cutbin"
+printf '#!/usr/bin/env bash\nwhile [[ $# -gt 0 ]]; do [[ "$1" == -o ]] && echo partial >"$2"; shift; done\nexit 18\n' >"$WORK/cutbin/curl"
+chmod +x "$WORK/cutbin/curl"
+if preflightr PATH="$WORK/cutbin:$WORK/ghbin:$PATH"; then fail "a cut-off download was accepted"; else pass "a cut-off download is refused"; fi
+check "no partial file is kept" bash -c '! find "$1" -type f | grep -q .' _ "$BB_STATE_DIR/releases"
+check "the next run downloads it again" preflightr
 
 # The operator CLI is unpacked fresh from the verified archive on every run: a binary planted in the cache by an
 # earlier run is removed, never executed.
