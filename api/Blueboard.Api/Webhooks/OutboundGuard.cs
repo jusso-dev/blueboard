@@ -22,7 +22,7 @@ public static class OutboundGuard
         if (u.UserInfo.Length > 0) throw new BoardException("webhook url must not contain credentials");
         if (u.Fragment.Length > 0) throw new BoardException("webhook url must not contain a fragment");
         if (!u.IsDefaultPort && u.Port != 8443) throw new BoardException("webhook url must use port 443 (or 8443)");
-        var host = u.IdnHost.ToLowerInvariant().TrimEnd('.');
+        var host = u.AsciiHost().ToLowerInvariant().TrimEnd('.');
         if (IPAddress.TryParse(host.Trim('[', ']'), out _)) throw new BoardException("webhook url must use a host name, not an IP address");
         if (allowedHosts.Count == 0) throw BoardException.Forbidden("webhooks are not enabled on this board (no allowed hosts)");
         if (!allowedHosts.Contains(host)) throw BoardException.Forbidden($"webhook host {host} is not on the board's allowlist; ask a board admin to add it");

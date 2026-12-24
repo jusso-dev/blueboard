@@ -436,6 +436,7 @@ public static class PolicyEngine
                 continue;
             }
             if (EntryHost(raw) is not { } eh) continue;
+            if (v == eh) return true;
             var ehIp = CanonicalIp(eh);
             if (ehIp is not null && (ehIp == canonicalValueIp || ehIp == canonicalHostIp)) return true;
             if (host is not null && (host == eh || host.EndsWith('.' + eh))) return true;
@@ -464,14 +465,15 @@ public static class PolicyEngine
     }
 
     /// <summary>
-    /// The host a protected entry names: the entry itself, or the host of a URL, host:port or [IPv6]:port. A leading *.
-    /// is dropped, because subdomains are always covered. Null when it names none. Only entries with a colon or slash
-    /// are parsed, so a file hash or a mailbox is still compared as written.
+    /// The host a protected entry names, in the same form <see cref="HostOf"/> gives a value's: from a domain, a URL,
+    /// host:port or [IPv6]:port. A leading *., dot or @ is dropped, because subdomains are always covered. A mailbox or
+    /// a file hash is compared as written. Null when it names none.
     /// </summary>
     private static string? EntryHost(string raw)
     {
-        var e = raw.StartsWith("*.", StringComparison.Ordinal) ? raw[2..] : raw.Replace("://*.", "://");
-        return e.AsSpan().ContainsAny(':', '/') ? HostOf(e) : e.Trim('[', ']');
+        var e = raw.StartsWith("*.", StringComparison.Ordinal) ? raw[2..] : raw.Replace("://*.", "://").TrimStart('.', '@');
+        var bare = !e.AsSpan().ContainsAny(':', '/');
+        return bare && e.Contains('@') ? e : HostOf(e) ?? (bare ? e : null);
     }
 
     /// <summary>
@@ -492,12 +494,15 @@ public static class PolicyEngine
 
     /// <summary>
     /// True when <see cref="MatchesProtectedIndicator"/> could never match this entry. It reads entries the same way the
-    /// matcher does, so the two can't disagree. A * anywhere but the front is never expanded.
+    /// matcher does, so the two can't disagree. A * anywhere but the front, or any other character a host, mailbox or
+    /// hash can't have, is a typo.
     /// </summary>
     internal static bool ProtectsNothing(string entry)
     {
         var e = Norm(entry);
-        return RangeOf(e) is null && (EntryHost(e) is not { Length: > 0 } host || host.Contains('*'));
+        if (RangeOf(e) is not null) return false;
+        if (EntryHost(e) is not { Length: > 0 } host || host.StartsWith('.') || host.Contains("..")) return true;
+        return CanonicalIp(host) is null && !host.All(c => char.IsLetterOrDigit(c) || c is '.' or '-' or '_' or '@');
     }
 
     private static string? CanonicalIp(string raw)
@@ -512,7 +517,7 @@ public static class PolicyEngine
     {
         var withScheme = v.Contains("://") ? v : (v.Contains(':') && IPAddress.TryParse(v.Trim('[', ']'), out _) ? $"http://[{v.Trim('[', ']')}]" : "http://" + v);
         if (!Uri.TryCreate(withScheme, UriKind.Absolute, out var u) || u.Host.Length == 0) return null;
-        return u.IdnHost.Trim('[', ']').ToLowerInvariant().TrimEnd('.');
+        return u.AsciiHost().Trim('[', ']').ToLowerInvariant().TrimEnd('.');
     }
 
     /// <summary>
