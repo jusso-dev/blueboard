@@ -108,10 +108,11 @@ enum Gifs {
         return allowedHosts.contains(host)
     }
 
+    /// tenor.com and its subdomains only: a bare suffix check would also accept eviltenor.com.
     static func providerOf(_ url: String) -> String {
         guard let host = URLComponents(string: url)?.host?.lowercased() else { return "giphy" }
         let trimmed = host.hasSuffix(".") ? String(host.dropLast()) : host
-        return trimmed.hasSuffix("tenor.com") ? "tenor" : "giphy"
+        return trimmed == "tenor.com" || trimmed.hasSuffix(".tenor.com") ? "tenor" : "giphy"
     }
 
     /// Detects Slack-style `/giphy <query>` or `/gif <query>` commands in the composer.

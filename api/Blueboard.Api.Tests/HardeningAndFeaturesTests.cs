@@ -162,6 +162,14 @@ public class HardeningAndFeaturesTests
     [InlineData("https://media.giphy.com/media/abc/giphy.gif)")]
     public void Disallowed_gif_urls_are_rejected(string url) => Assert.False(Gifs.IsAllowedUrl(url));
 
+    [Theory]
+    [InlineData("https://media.tenor.com/xyz/tenor.gif", "tenor")]
+    [InlineData("https://TENOR.com./x.gif", "tenor")]
+    [InlineData("https://eviltenor.com/x.gif", "giphy")]
+    [InlineData("https://tenor.com.evil.example/x.gif", "giphy")]
+    [InlineData("not a url", "giphy")]
+    public void Gif_provider_is_read_from_the_whole_domain(string url, string provider) => Assert.Equal(provider, Gifs.ProviderOf(url));
+
     [Fact]
     public void Payloads_validate_gif_attachments_strictly()
     {

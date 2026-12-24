@@ -252,6 +252,13 @@ import Testing
         #expect(!Gifs.isAllowedUrl("https://media.giphy.com/media/abc/giphy.gif) "))
     }
 
+    @Test func providerIsReadFromTheWholeDomain() {
+        #expect(Gifs.providerOf("https://media.tenor.com/xyz/tenor.gif") == "tenor")
+        #expect(Gifs.providerOf("https://TENOR.com./x.gif") == "tenor")
+        #expect(Gifs.providerOf("https://eviltenor.com/x.gif") == "giphy")
+        #expect(Gifs.providerOf("https://tenor.com.evil.example/x.gif") == "giphy")
+    }
+
     @Test func parsesSlackStyleGifCommands() {
         #expect(Gifs.parseCommand("/giphy this is fine") == GifCommand(command: "giphy", query: "this is fine"))
         #expect(Gifs.parseCommand("  /GIPHY   ") == GifCommand(command: "giphy", query: ""))

@@ -87,9 +87,11 @@ export function parseGifCommand(text: string): { command: "giphy" | "gif"; query
   };
 }
 
+/** tenor.com and its subdomains only: a bare suffix check would also accept eviltenor.com. */
 export function gifProviderOf(url: string): "giphy" | "tenor" {
   try {
-    return new URL(url).hostname.toLowerCase().endsWith("tenor.com") ? "tenor" : "giphy";
+    const host = new URL(url).hostname.toLowerCase().replace(/\.$/, "");
+    return host === "tenor.com" || host.endsWith(".tenor.com") ? "tenor" : "giphy";
   } catch {
     return "giphy";
   }
