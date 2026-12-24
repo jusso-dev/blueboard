@@ -201,6 +201,19 @@ check "the refusal shows why" grep -q "no matching attestation" "$WORK/fetch.log
 check "BB_RELEASE_SKIP_ATTESTATION=1 accepts checksums only" fetchp STUB_NO_GH=1 BB_RELEASE_SKIP_ATTESTATION=1
 check "and says so" grep -q "build provenance NOT verified" "$WORK/fetch.log"
 
+# Preflight does the same check, so up.sh stops before the app registration and groups are created.
+preflightp() { # [NAME=value...]
+  rm -rf "$BB_STATE_DIR/releases"
+  env PATH="$WORK/ghbin:$PATH" BB_ENV=uptest RESOURCE_GROUP=rg-test BB_RELEASE=v9.9.6 BB_RELEASE_URL="file://$WORK/mirrorp" "$@" \
+    "$REAL_INFRA/preflight.sh" >"$WORK/preflight.log" 2>&1 || true
+}
+preflightp
+check "preflight verifies the release" grep -q "release v9.9.6 is downloaded and verified" "$WORK/preflight.log"
+preflightp STUB_GH_VERIFY=bad
+check "preflight refuses bad provenance" grep -q "release v9.9.6 can't be deployed" "$WORK/preflight.log"
+check "and says why" grep -q "no matching attestation" "$WORK/preflight.log"
+check "and ends in failure" grep -q "preflight found problems" "$WORK/preflight.log"
+
 # The operator CLI is unpacked fresh from the verified archive on every run: a binary planted in the cache by an
 # earlier run is removed, never executed.
 rel3="$WORK/mirror3/v9.9.8"
