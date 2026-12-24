@@ -102,7 +102,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- The deployment wizard no longer suggests a release that doesn't exist (`v2.1.0`) or one without packages (v1.0.0), and preflight checks that a release has everything the deploy needs.
+- The deployment wizard no longer suggests a release that doesn't exist (`v2.1.0`) or one without packages (v1.0.0), and preflight downloads and verifies the release, so a bad one is refused before the app registration and groups are created.
 - Full-stack review, December 2026 (migration `026_general_run_steps.sql`, additive):
   - **Ingest:** one incident the board can't store (hundreds of entities, a NUL in evidence) no longer stops every later one. It is recorded, retried with backoff and shown on Setup; message payloads carry a capped entity list while `incidents.data` keeps everything. Each poll overlaps the last by five minutes, so late or same-timestamp incidents aren't skipped.
   - **Approvals:** `unblock_indicator`, `create_detection_rule` and `disable_detection_rule` can be approved when they are in `confirm_target`. Whoever requested an action can't decide its revert. Decisions finish and are audited even if the approver disconnects. An approved action stranded past its expiry expires instead of running. The open list no longer hides requests beyond 100.
@@ -120,7 +120,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
-- `protected_indicators` accepts address ranges (`203.0.113.0/24`, `2001:db8::/32`) and `*.contoso.com`. Before, a range protected only its first address and a wildcard protected nothing, with no warning. **A mistyped range (`10/8`, `10.0.0.0/33`) now stops start-up**: run `blueboard policy-check` before upgrading.
+- Documentation site build: `domutils` 4.1.2, which fixes six denial-of-service advisories (first: GHSA-67qx-9g9r-35qr). A small adapter in `website/shims/domutils` keeps `cheerio` working until it supports version 4. The product never used the package.
+- `protected_indicators` accepts address ranges (`203.0.113.0/24`, `2001:db8::/32`) and `*.contoso.com`. Before, a range protected only its first address and a wildcard protected nothing, with no warning. Entries with a port (`contoso.com:443`) now match too. **An entry that could never match (`10/8`, `2001:db8/32`, `login.*.com`) now stops start-up**: run `blueboard policy-check` before upgrading.
 - GIF attachments name Tenor only for `tenor.com` and its subdomains (API, web and iOS), and the request path in the API's error log can't contain line breaks (CodeQL).
 - YamlDotNet 18.1.2 (GHSA-r5w3-c3gf-w53h: a crafted YAML document could crash the process).
 - Every timer run of a recurring schedule now checks its creator first. A schedule an agent made before agents were refused, or one whose creator was removed, disabled or lost `Board.Hunt` and `Board.Admin`, records an error instead of posting as the board. People can still run it with Run now.

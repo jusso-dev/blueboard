@@ -30,6 +30,7 @@
     "@easyops-cn/docusaurus-search-local": "0.55.3",
     "@mdx-js/react": "3.1.1",
     "clsx": "2.1.1",
+    "domutils": "file:./shims/domutils",
     "prism-react-renderer": "2.4.1",
     "react": "19.3.1",
     "react-dom": "19.3.1"
@@ -42,6 +43,7 @@
   },
   "overrides": {
     "css-what": "8.1.0",
+    "domutils": "$domutils",
     "parse5": "8.1.1",
     "serialize-javascript": "7.1.4",
     "tinypool": "2.2.0",
