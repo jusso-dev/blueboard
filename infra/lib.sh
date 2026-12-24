@@ -159,8 +159,8 @@ run_setup_checks() { # <api-host> <audience>
 
 # ── Release packages (BB_RELEASE=vX.Y.Z) ──────────────────────────────────────────────────────────
 # Deploying a published release instead of building from source: no .NET SDK, Node or pnpm, so it runs in Azure
-# Cloud Shell. Every file is checked against the release's SHA-256 list; with the GitHub CLI signed in, the build
-# provenance attestation is verified too.
+# Cloud Shell. Every file is checked against the release's SHA-256 list and its build provenance attestation, and the
+# deploy stops if either can't be checked.
 release_rid() {
   case "$(uname -s)-$(uname -m)" in
     Linux-x86_64) echo linux-x64 ;;
@@ -171,15 +171,50 @@ release_rid() {
   esac
 }
 
+# Where a tag's files come from. BB_RELEASE_URL is a mirror of the release assets (an internal artefact store),
+# <url>/<tag>/<file>.
+release_base() { # <tag>
+  if [[ -n "${BB_RELEASE_URL:-}" ]]; then
+    echo "${BB_RELEASE_URL%/}/$1"
+  else
+    echo "https://github.com/${BB_RELEASE_REPO:-jusso-dev/blueboard}/releases/download/$1"
+  fi
+}
+
+# Checks that this repository's release workflow built every package, from this very tag (so a mirror can't serve an
+# older, genuinely signed build as a newer one). A checksum list comes from the same place as the packages, so on its
+# own it only proves the download is complete. With the release's provenance bundle no GitHub sign-in is needed.
+release_verify_provenance() { # <dir> <tag>
+  local dir="$1" tag="$2" repo="${BB_RELEASE_REPO:-jusso-dev/blueboard}" f out bundle
+  if [[ "${BB_RELEASE_SKIP_ATTESTATION:-}" == "1" ]]; then
+    warn "release $tag: build provenance NOT verified (BB_RELEASE_SKIP_ATTESTATION=1), checksums only"
+    return 0
+  fi
+  command -v gh >/dev/null 2>&1 ||
+    die "verifying release $tag needs the GitHub CLI (https://cli.github.com). To accept checksums only, set BB_RELEASE_SKIP_ATTESTATION=1"
+  bundle="$dir/blueboard-$tag.provenance.jsonl"
+  local args=(--repo "$repo" --signer-workflow "$repo/.github/workflows/release.yml" --source-ref "refs/tags/$tag")
+  if [[ -s "$bundle" ]]; then
+    args+=(--bundle "$bundle")
+  elif ! gh auth status >/dev/null 2>&1; then
+    die "release $tag has no provenance bundle, so verifying it needs a GitHub sign-in: run gh auth login, then re-run. To accept checksums only, set BB_RELEASE_SKIP_ATTESTATION=1"
+  fi
+  # Every file that will be deployed or run, the operator CLI included, before anything is extracted.
+  for f in "$dir"/blueboard-api-*.zip "$dir"/blueboard-web-*.zip "$dir"/blueboard-tools-*.tar.gz; do
+    [[ -f "$f" ]] || continue
+    out="$(gh attestation verify "$f" "${args[@]}" 2>&1)" ||
+      die "build provenance for $(basename "$f") did not verify, nothing was deployed: $(tail -n 3 <<<"$out")"
+  done
+  log "release $tag: checksums and build provenance verified" >&2
+}
+
 # Downloads (once) and verifies the release's packages into infra/out/releases/<source>/<tag>; prints that folder.
 # <source> is a hash of where the packages come from (repository or mirror URL), so the same tag from a fork or a
 # mirror never reuses another source's cached files.
 release_fetch() { # <tag>
-  local tag="$1" repo="${BB_RELEASE_REPO:-jusso-dev/blueboard}" dir base f want have tools source
+  local tag="$1" dir base f want have tools source
   [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || die "BB_RELEASE must be a release tag like v1.2.0"
-  # BB_RELEASE_URL: a mirror of the release assets (an internal artefact store), <url>/<tag>/<file>.
-  base="${BB_RELEASE_URL:+${BB_RELEASE_URL%/}/$tag}"
-  base="${base:-https://github.com/$repo/releases/download/$tag}"
+  base="$(release_base "$tag")"
   source="$( (printf '%s' "$base" | sha256sum 2>/dev/null || printf '%s' "$base" | shasum -a 256) | cut -c1-12)"
   dir="$BB_STATE_DIR/releases/$source/$tag"
   mkdir -p "$dir"
@@ -189,6 +224,9 @@ release_fetch() { # <tag>
   done
   # The policy-check tool ships from releases after v1.0.0. Optional: without it, deploy.sh uses dotnet if present.
   [[ -s "$dir/$tools" ]] || curl -fsSL --retry 3 -o "$dir/$tools" "$base/$tools" 2>/dev/null || rm -f "$dir/$tools"
+  # So does the provenance bundle. Without it, the check below asks GitHub, which needs a sign-in.
+  f="blueboard-$tag.provenance.jsonl"
+  [[ -s "$dir/$f" ]] || curl -fsSL --retry 3 -o "$dir/$f" "$base/$f" 2>/dev/null || rm -f "$dir/$f"
   for f in "$dir"/blueboard-*.zip "$dir"/blueboard-tools-*.tar.gz; do
     [[ -f "$f" ]] || continue
     want="$(awk -v n="$(basename "$f")" '$2 == n || $2 == "*"n {print $1}' "$dir/blueboard-$tag.sha256")"
@@ -196,17 +234,7 @@ release_fetch() { # <tag>
     have="$( (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f") | awk '{print $1}')"
     [[ "$want" == "$have" ]] || { rm -f "$f"; die "checksum mismatch for $(basename "$f"): deleted, re-run to download again"; }
   done
-  if [[ "${BB_RELEASE_SKIP_ATTESTATION:-}" != "1" ]] && command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
-    # Every file that will be deployed or run, the operator CLI included, before anything is extracted.
-    for f in "$dir"/blueboard-api-*.zip "$dir"/blueboard-web-*.zip "$dir"/blueboard-tools-*.tar.gz; do
-      [[ -f "$f" ]] || continue
-      gh attestation verify "$f" --repo "$repo" >/dev/null 2>&1 ||
-        die "build provenance for $(basename "$f") did not verify (gh attestation verify $f --repo $repo)"
-    done
-    log "release $tag: checksums and build provenance verified" >&2
-  else
-    log "release $tag: checksums verified (sign in to the GitHub CLI to verify build provenance too)" >&2
-  fi
+  release_verify_provenance "$dir" "$tag"
   # Unpacked fresh from the archive verified above on every run, never reused: a binary left by an earlier run is
   # removed, and without a verified archive there is no tool (deploy.sh then falls back to the .NET SDK).
   rm -rf "$dir/tools"

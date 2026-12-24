@@ -57,14 +57,27 @@ esac
 
 # 4. Release vs source
 echo ""
+# The newest tag in this checkout, if it has any: never a made-up one. A tag can exist without packages (v1.0.0).
+default_tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)"
+release_base="${BB_RELEASE_URL:-https://github.com/${BB_RELEASE_REPO:-jusso-dev/blueboard}/releases/download}"
+src_default="1"
+if [[ -z "$default_tag" ]] || ! curl -fsSIL --max-time 10 -o /dev/null "${release_base%/}/$default_tag/blueboard-$default_tag.sha256" 2>/dev/null; then
+  src_default="2"
+fi
 echo "4) How should application packages be sourced?"
 echo "   [1] Verified GitHub Release (recommended in Azure Cloud Shell — no .NET or Node needed)"
 echo "   [2] Build locally from this git checkout (requires .NET 10 SDK + Node 22 + pnpm)"
-src_choice="$(prompt_default "   Source" "1")"
+if [[ "$src_default" == "2" ]]; then
+  echo "   No packages found for ${default_tag:-this checkout}: choose [1] only if you know a release that has them."
+fi
+src_choice="$(prompt_default "   Source" "$src_default")"
 bb_release=""
 if [[ "$src_choice" == "1" ]]; then
-  default_tag="$(git describe --tags --abbrev=0 2>/dev/null || echo "v2.1.0")"
-  bb_release="$(prompt_default "   Release tag (e.g. v2.1.0)" "$default_tag")"
+  while true; do
+    bb_release="$(prompt_default "   Release tag, from github.com/jusso-dev/blueboard/releases" "$default_tag")"
+    [[ "$bb_release" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] && break
+    echo "   Must be a release tag like vX.Y.Z."
+  done
 fi
 
 # 5. Policy file

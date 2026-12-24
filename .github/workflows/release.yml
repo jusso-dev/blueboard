@@ -95,7 +95,8 @@ jobs:
       - name: Checksums
         run: sha256sum blueboard-*.zip blueboard-*.json blueboard-tools-*.tar.gz "blueboard-${GITHUB_REF_NAME}-evidence.md" > "blueboard-${GITHUB_REF_NAME}.sha256"
 
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      - id: provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             blueboard-*.zip
@@ -108,8 +109,11 @@ jobs:
       - name: Publish the release (or add assets to an existing one)
         env:
           GH_TOKEN: ${{ github.token }}
+          PROVENANCE: ${{ steps.provenance.outputs.bundle-path }}
         run: |
-          assets=(blueboard-*.zip blueboard-*.json blueboard-*.sha256 blueboard-tools-*.tar.gz "blueboard-${GITHUB_REF_NAME}-evidence.md")
+          # The signed provenance itself, so deploys can verify it without signing in to GitHub (infra/lib.sh).
+          jq -c . "$PROVENANCE" > "blueboard-${GITHUB_REF_NAME}.provenance.jsonl"
+          assets=(blueboard-*.zip blueboard-*.json blueboard-*.sha256 blueboard-*.provenance.jsonl blueboard-tools-*.tar.gz "blueboard-${GITHUB_REF_NAME}-evidence.md")
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
           else
