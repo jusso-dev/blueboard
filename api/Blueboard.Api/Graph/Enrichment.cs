@@ -385,9 +385,9 @@ public sealed partial class Enrichment(Db db, Audit audit, BoardService board, M
             {
                 var raw = value.Trim();
                 if (!Uri.TryCreate(raw.Contains("://") ? raw : $"https://{raw}", UriKind.Absolute, out var u)
-                    || u.Scheme is not ("http" or "https") || string.IsNullOrEmpty(u.IdnHost))
+                    || u.Scheme is not ("http" or "https") || string.IsNullOrEmpty(u.AsciiHost()))
                     throw new BoardException("invalid url");
-                var host = u.IdnHost.ToLowerInvariant().TrimEnd('.');
+                var host = u.AsciiHost().ToLowerInvariant().TrimEnd('.');
                 return new { domain = host, stats = await Try(MsApi.Defender, $"/api/domains/{Uri.EscapeDataString(host)}/stats?lookBackHours=720") };
             }
             case "service_principal":

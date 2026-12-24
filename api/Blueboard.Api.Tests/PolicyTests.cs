@@ -118,9 +118,36 @@ public class PolicyTests
     [InlineData("*.contoso.com", "domain", "login.contoso.com", Outcome.Reject)]
     [InlineData("*.contoso.com", "domain", "contoso.com", Outcome.Reject)]
     [InlineData("*.contoso.com", "domain", "notcontoso.com", Outcome.NeedsApproval)]
+    [InlineData("https://*.contoso.com/", "domain", "login.contoso.com", Outcome.Reject)]
+    [InlineData("contoso.com:443", "domain", "login.contoso.com", Outcome.Reject)]
+    [InlineData(".contoso.com", "domain", "login.contoso.com", Outcome.Reject)]
+    [InlineData(".contoso.com", "domain", "contoso.com", Outcome.Reject)]
+    [InlineData("@contoso.com", "domain", "contoso.com", Outcome.Reject)]
+    [InlineData("m\u00fcnchen.example", "domain", "www.xn--mnchen-3ya.example", Outcome.Reject)]
+    [InlineData("203.0.113.9:8443", "ip", "203.0.113.9", Outcome.Reject)]
+    [InlineData("[2001:db8::1]:443", "ip", "2001:db8::1", Outcome.Reject)]
+    [InlineData("[2001:db8::1]", "ip", "2001:db8::1", Outcome.Reject)]
+    [InlineData("[2001:db8::]/32", "ip", "2001:db8::1", Outcome.Reject)]
+    [InlineData("2001:db8::1", "ip", "2001:db8::2", Outcome.NeedsApproval)]
     public void Protected_ranges_and_wildcards_cover_everything_they_name(string entry, string type, string value, Outcome expected) =>
         Assert.Equal(expected, Eval("block_indicator", new { indicator_type = type, value, title = "test block" },
             policy: new Policy { ProtectedIndicators = [entry] }).Outcome);
+
+    /// <summary>
+    /// Uri accepts these hosts but Uri.IdnHost throws, with or without the API's InvariantGlobalization, so evidence could
+    /// make every check of it fail. Which hosts throw depends on the platform's ICU, so that isn't asserted here.
+    /// </summary>
+    [Theory]
+    [InlineData("https://xn--m\u00fcnchen.example/a", Outcome.NeedsApproval)]
+    [InlineData("https://xn--m\u00fcnchen.login.contoso.com/a", Outcome.Reject)]
+    public void A_url_with_a_malformed_international_host_is_checked_not_an_error(string url, Outcome expected)
+    {
+        Assert.Equal(expected, Eval("block_indicator", new { indicator_type = "url", value = url, title = "test block" },
+            policy: new Policy { ProtectedIndicators = ["contoso.com"] }).Outcome);
+        Assert.False(Blueboard.Api.Board.Gifs.IsAllowedUrl(url));
+        Assert.Equal("giphy", Blueboard.Api.Board.Gifs.ProviderOf(url));
+        Assert.Contains("allowlist", Assert.Throws<BoardException>(() => Blueboard.Api.Webhooks.OutboundGuard.CheckUrl(url, ["agents.contoso.com"])).Message);
+    }
 
     [Theory]
     [InlineData("10/8")] // .NET reads "10" as 0.0.0.10
@@ -128,11 +155,40 @@ public class PolicyTests
     [InlineData("10.0.0.0/33")]
     [InlineData("010.0.0.0/8")]
     [InlineData("2001:db8::/129")]
+    [InlineData("2001:db8/32")] // no ::, so not an address
+    [InlineData("2001:0/16")]
+    [InlineData("fd00:1234/32")] // could be host:port/path, but read that way it would protect nothing useful
+    [InlineData("[2001:db8]/32")]
     public void A_mistyped_protected_range_is_refused_rather_than_protecting_nothing(string entry) =>
         Assert.Contains($"protected_indicators: {entry} is not a valid address range",
             Assert.Throws<PolicyException>(() => Policy.Parse(JsonSerializer.Serialize(new { protected_indicators = new[] { entry } }))).Message);
 
     [Theory]
+    [InlineData("2001:db8")]
+    [InlineData("2001:db8:::1")]
+    [InlineData("login.*.com")]
+    [InlineData("*contoso.com")]
+    [InlineData("contoso.com]")]
+    [InlineData("contoso..com")]
+    [InlineData("contoso com")]
+    [InlineData("https://")]
+    public void An_entry_that_could_never_match_is_refused(string entry) =>
+        Assert.Contains($"protected_indicators: {entry} is not a domain, address, range or URL",
+            Assert.Throws<PolicyException>(() => Policy.Parse(JsonSerializer.Serialize(new { protected_indicators = new[] { entry } }))).Message);
+
+    [Fact]
+    public void A_protected_file_hash_is_matched_as_written()
+    {
+        var sha = new string('a', 64);
+        var p = Policy.Parse(JsonSerializer.Serialize(new { protected_indicators = new[] { sha.ToUpperInvariant() } }));
+        Assert.Equal(Outcome.Reject, Eval("block_indicator", new { indicator_type = "sha256", value = sha, title = "test block" }, policy: p).Outcome);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("ceo@contoso.com")]
+    [InlineData("contoso.com:443")]
+    [InlineData("https://*.contoso.com/")]
     [InlineData("10.0.0.0/8")]
     [InlineData("2001:db8::/32")]
     [InlineData("contoso.com/24")]

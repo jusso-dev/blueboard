@@ -128,9 +128,12 @@ public sealed record Policy
             errors.Add($"expiry_hours_by_kind: unknown action kind {k}");
         foreach (var (k, h) in ExpiryHoursByKind.Append(new("default", ExpiryHours)))
             if (h is not (> 0 and <= 720)) errors.Add($"expiry hours for {k} must be more than 0 and at most 720");
-        // A mistyped range would otherwise protect next to nothing without anyone noticing.
-        foreach (var e in ProtectedIndicators.Where(PolicyEngine.IsMalformedRange))
-            errors.Add($"protected_indicators: {e} is not a valid address range (write it like 203.0.113.0/24 or 2001:db8::/32)");
+        // A mistyped entry would otherwise protect little or nothing without anyone noticing.
+        foreach (var e in ProtectedIndicators.Where(e => !string.IsNullOrWhiteSpace(e)))
+            if (PolicyEngine.IsMalformedRange(e))
+                errors.Add($"protected_indicators: {e} is not a valid address range (write it like 203.0.113.0/24 or 2001:db8::/32; for a host with a port and path, write the whole URL)");
+            else if (PolicyEngine.ProtectsNothing(e))
+                errors.Add($"protected_indicators: {e} is not a domain, address, range or URL, so it would protect nothing (for a domain and its subdomains write contoso.com)");
         errors.AddRange(Limits.Validate());
         errors.AddRange(Automation.Validate(this));
         return errors;
@@ -432,11 +435,8 @@ public static class PolicyEngine
                 if (address is not null && range.Contains(address)) return true;
                 continue;
             }
-            var entry = raw.StartsWith("*.", StringComparison.Ordinal) ? raw[2..] : raw;
-            var entryIp = CanonicalIp(entry);
-            if (entryIp is not null && (entryIp == canonicalValueIp || entryIp == canonicalHostIp)) return true;
-            var eh = entry.Contains("://") || entry.Contains('/') ? HostOf(entry) : entry.Trim('[', ']');
-            if (eh is null) continue;
+            if (EntryHost(raw) is not { } eh) continue;
+            if (v == eh) return true;
             var ehIp = CanonicalIp(eh);
             if (ehIp is not null && (ehIp == canonicalValueIp || ehIp == canonicalHostIp)) return true;
             if (host is not null && (host == eh || host.EndsWith('.' + eh))) return true;
@@ -464,14 +464,45 @@ public static class PolicyEngine
         return new IPNetwork(new IPAddress(bytes), bits);
     }
 
-    /// <summary>Written like a range (an address or just digits and dots, then /number) but not one: 10/8, 10.0.0.0/33.</summary>
+    /// <summary>
+    /// The host a protected entry names, in the same form <see cref="HostOf"/> gives a value's: from a domain, a URL,
+    /// host:port or [IPv6]:port. A leading *., dot or @ is dropped, because subdomains are always covered. A mailbox or
+    /// a file hash is compared as written. Null when it names none.
+    /// </summary>
+    private static string? EntryHost(string raw)
+    {
+        var e = raw.StartsWith("*.", StringComparison.Ordinal) ? raw[2..] : raw.Replace("://*.", "://").TrimStart('.', '@');
+        var bare = !e.AsSpan().ContainsAny(':', '/');
+        return bare && e.Contains('@') ? e : HostOf(e) ?? (bare ? e : null);
+    }
+
+    /// <summary>
+    /// Written like a range but not one: an address, or only digits and dots, or only hex digits and colons, then /number.
+    /// Catches 10/8, 10.0.0.0/33 and 2001:db8/32 (which needs ::).
+    /// </summary>
     internal static bool IsMalformedRange(string entry)
     {
         var e = Norm(entry);
         var slash = e.IndexOf('/');
         if (slash <= 0 || slash == e.Length - 1 || !e[(slash + 1)..].All(char.IsAsciiDigit)) return false;
         var left = e[..slash].Trim('[', ']');
-        return (left.All(c => char.IsAsciiDigit(c) || c == '.') || IPAddress.TryParse(left, out _)) && RangeOf(e) is null;
+        var addressLike = left.All(c => char.IsAsciiDigit(c) || c == '.')
+            || (left.Contains(':') && left.All(c => char.IsAsciiHexDigit(c) || c == ':'))
+            || IPAddress.TryParse(left, out _);
+        return addressLike && RangeOf(e) is null;
+    }
+
+    /// <summary>
+    /// True when <see cref="MatchesProtectedIndicator"/> could never match this entry. It reads entries the same way the
+    /// matcher does, so the two can't disagree. A * anywhere but the front, or any other character a host, mailbox or
+    /// hash can't have, is a typo.
+    /// </summary>
+    internal static bool ProtectsNothing(string entry)
+    {
+        var e = Norm(entry);
+        if (RangeOf(e) is not null) return false;
+        if (EntryHost(e) is not { Length: > 0 } host || host.StartsWith('.') || host.Contains("..")) return true;
+        return CanonicalIp(host) is null && !host.All(c => char.IsLetterOrDigit(c) || c is '.' or '-' or '_' or '@');
     }
 
     private static string? CanonicalIp(string raw)
@@ -486,7 +517,7 @@ public static class PolicyEngine
     {
         var withScheme = v.Contains("://") ? v : (v.Contains(':') && IPAddress.TryParse(v.Trim('[', ']'), out _) ? $"http://[{v.Trim('[', ']')}]" : "http://" + v);
         if (!Uri.TryCreate(withScheme, UriKind.Absolute, out var u) || u.Host.Length == 0) return null;
-        return u.IdnHost.Trim('[', ']').ToLowerInvariant().TrimEnd('.');
+        return u.AsciiHost().Trim('[', ']').ToLowerInvariant().TrimEnd('.');
     }
 
     /// <summary>

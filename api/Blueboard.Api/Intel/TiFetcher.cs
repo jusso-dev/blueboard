@@ -100,7 +100,7 @@ public sealed class TiFetcher
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var u) || u.Scheme != Uri.UriSchemeHttps)
             throw new TiFetchException($"{policy.SourceId}: refusing non-https URL");
-        var host = u.IdnHost.TrimEnd('.');
+        var host = u.AsciiHost().TrimEnd('.');
         if (!u.IsDefaultPort || !policy.Hosts.Contains(host, StringComparer.OrdinalIgnoreCase))
             throw new TiFetchException($"{policy.SourceId}: host {host} is not on this source's allowlist");
         if (u.UserInfo.Length > 0) throw new TiFetchException($"{policy.SourceId}: refusing URL with credentials");

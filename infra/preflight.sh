@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Read-only checks before a deployment. Changes nothing.
+# Read-only checks before a deployment. Changes nothing in Azure or Entra. With BB_RELEASE it downloads and verifies the
+# release into infra/out/releases.
 #
 #   BB_ENV=prod RESOURCE_GROUP=rg-blueboard ./infra/preflight.sh     # LOCATION defaults to australiaeast
 #
@@ -32,28 +33,20 @@ log "Tools"
 if az bicep version >/dev/null 2>&1; then ok "bicep"; else bad "az bicep install"; fi
 if [[ -n "${BB_RELEASE:-}" ]]; then
   ok "BB_RELEASE=$BB_RELEASE: deploys the release's packages, so the .NET SDK and pnpm aren't needed"
-  release_url="$(release_base "$BB_RELEASE")"
-  if curl -fsSIL -o /dev/null "$release_url/blueboard-$BB_RELEASE.sha256"; then
-    ok "release $BB_RELEASE is published"
+  # The real download and checks, not just whether the files exist: up.sh creates the app registration and groups
+  # before deploy.sh gets to them. The verified files are kept for deploy.sh, which checks them again.
+  if release_dir="$(release_fetch "$BB_RELEASE" verify-only)"; then
+    ok "release $BB_RELEASE is downloaded and verified"
     # deploy.sh checks policy.json with the release's own tool, or the .NET SDK for a release without one.
-    if curl -fsSIL -o /dev/null "$release_url/blueboard-tools-$BB_RELEASE-$(release_rid).tar.gz" 2>/dev/null; then
+    if [[ -s "$release_dir/blueboard-tools-$BB_RELEASE-$(release_rid).tar.gz" ]]; then
       ok "policy-check tool for $(release_rid)"
     elif dotnet --list-sdks 2>/dev/null | grep -q "^10\."; then
       ok "policy check runs with the .NET 10 SDK (the release has no tool for $(release_rid))"
     else
       bad "release $BB_RELEASE has no policy-check tool for $(release_rid): use a later release, or install the .NET 10 SDK"
     fi
-    if [[ "${BB_RELEASE_SKIP_ATTESTATION:-}" == "1" ]]; then
-      note "BB_RELEASE_SKIP_ATTESTATION=1: build provenance won't be verified"
-    elif ! command -v gh >/dev/null 2>&1; then
-      bad "install the GitHub CLI (https://cli.github.com): the release's build provenance is verified with it"
-    elif curl -fsSIL -o /dev/null "$release_url/blueboard-$BB_RELEASE.provenance.jsonl" 2>/dev/null || gh auth status >/dev/null 2>&1; then
-      ok "build provenance can be verified"
-    else
-      bad "release $BB_RELEASE has no provenance bundle, so sign in to verify it: gh auth login"
-    fi
   else
-    bad "release $BB_RELEASE not found at $release_url"
+    bad "release $BB_RELEASE can't be deployed (reason above)"
   fi
 else
   if dotnet --list-sdks 2>/dev/null | grep -q "^10\."; then ok ".NET 10 SDK"; else bad "install the .NET 10 SDK (or deploy a release: BB_RELEASE=vX.Y.Z)"; fi

@@ -66,7 +66,13 @@ param notifyWebhookUrl string = ''
 @secure()
 @description('HMAC-SHA256 key for X-Blueboard-Signature (at least 32 characters). Required with notifyWebhookUrl.')
 param notifyWebhookSecret string = ''
-@description('Exact host names the Teams and webhook URLs may use, comma separated (https only).')
+@secure()
+@description('ntfy server URL plus one topic, for example https://ntfy.example.com/blueboard. Empty: no ntfy pushes.')
+param notifyNtfyUrl string = ''
+@secure()
+@description('ntfy access token (tk_...). Set it whenever the server denies anonymous access.')
+param notifyNtfyToken string = ''
+@description('Exact host names the Teams, webhook and ntfy URLs may use, comma separated (https only).')
 param notifyAllowedHosts string = ''
 @description('Shared mailbox approver email is sent from (needs Mail.Send: NOTIFY_MAIL=1 ./infra/grant-permissions.sh). Empty: no email.')
 param notifyMailFrom string = ''
@@ -447,11 +453,15 @@ var notifySecretSettings = isProd
       NOTIFY_TEAMS_WEBHOOK_URL: empty(notifyTeamsWebhookUrl) ? '' : '@Microsoft.KeyVault(VaultName=${vaultName};SecretName=notify-teams-webhook-url)'
       NOTIFY_WEBHOOK_URL: empty(notifyWebhookUrl) ? '' : '@Microsoft.KeyVault(VaultName=${vaultName};SecretName=notify-webhook-url)'
       NOTIFY_WEBHOOK_SECRET: empty(notifyWebhookSecret) ? '' : '@Microsoft.KeyVault(VaultName=${vaultName};SecretName=notify-webhook-secret)'
+      NOTIFY_NTFY_URL: empty(notifyNtfyUrl) ? '' : '@Microsoft.KeyVault(VaultName=${vaultName};SecretName=notify-ntfy-url)'
+      NOTIFY_NTFY_TOKEN: empty(notifyNtfyToken) ? '' : '@Microsoft.KeyVault(VaultName=${vaultName};SecretName=notify-ntfy-token)'
     }
   : {
       NOTIFY_TEAMS_WEBHOOK_URL: notifyTeamsWebhookUrl
       NOTIFY_WEBHOOK_URL: notifyWebhookUrl
       NOTIFY_WEBHOOK_SECRET: notifyWebhookSecret
+      NOTIFY_NTFY_URL: notifyNtfyUrl
+      NOTIFY_NTFY_TOKEN: notifyNtfyToken
     }
 // Threat intel (docs/THREAT_INTEL.md). The NVD key is not a Microsoft credential, but it is still kept out of
 // deployment history (secure param) and, in production, in Key Vault.
@@ -497,7 +507,7 @@ var connectorSettings = {
 // often only when there is something to deliver to. The Functions host needs both settings: a timer without its
 // schedule never starts (Setup page: Background job schedules).
 var webhooksOn = !empty(webhookAllowedHosts) && !empty(webhookSigningKey)
-var notificationsOn = !empty(notifyTeamsWebhookUrl) || !empty(notifyWebhookUrl) || !empty(notifyMailFrom) || !empty(notifyMailTo) || !empty(apnsTeamId)
+var notificationsOn = !empty(notifyTeamsWebhookUrl) || !empty(notifyWebhookUrl) || !empty(notifyMailFrom) || !empty(notifyMailTo) || !empty(notifyNtfyUrl) || !empty(apnsTeamId)
 var notifySettings = union(notifySecretSettings, {
   AGENT_WAKEUP_SCHEDULE: webhooksOn ? '*/${agentWakeupSeconds} * * * * *' : '10 */1 * * * *'
   NOTIFY_SCHEDULE: notificationsOn ? '*/15 * * * * *' : '50 */1 * * * *'
@@ -685,6 +695,18 @@ resource kvTeamsSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if (isPr
   parent: kv
   name: 'notify-teams-webhook-url'
   properties: { value: notifyTeamsWebhookUrl }
+}
+
+resource kvNtfyUrl 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if (isProd && !empty(notifyNtfyUrl)) {
+  parent: kv
+  name: 'notify-ntfy-url'
+  properties: { value: notifyNtfyUrl }
+}
+
+resource kvNtfyToken 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if (isProd && !empty(notifyNtfyToken)) {
+  parent: kv
+  name: 'notify-ntfy-token'
+  properties: { value: notifyNtfyToken }
 }
 
 resource kvWebhookSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if (isProd && !empty(notifyWebhookUrl)) {

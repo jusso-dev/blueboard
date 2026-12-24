@@ -27,7 +27,8 @@
 #   BB_YES=1                skip confirmation prompts (CI)
 #   Approver notifications (docs/OPERATIONS.md), all optional. URLs and the HMAC key are passed as secure
 #   parameters, never written to state or printed:
-#   NOTIFY_TEAMS_WEBHOOK_URL, NOTIFY_WEBHOOK_URL, NOTIFY_WEBHOOK_SECRET, NOTIFY_ALLOWED_HOSTS,
+#   NOTIFY_TEAMS_WEBHOOK_URL, NOTIFY_WEBHOOK_URL, NOTIFY_WEBHOOK_SECRET, NOTIFY_NTFY_URL, NOTIFY_NTFY_TOKEN,
+#   NOTIFY_ALLOWED_HOSTS,
 #   NOTIFY_MAIL_FROM, NOTIFY_MAIL_TO, NOTIFY_REMIND_MINUTES (default 15), BOARD_WEB_URL (custom domain)
 #   iOS push (docs/OPERATIONS.md § iOS push), off unless all four are set: APNS_TEAM_ID, APNS_KEY_ID, APNS_BUNDLE_ID,
 #   APNS_AUTH_KEY (the .p8 contents; a secure parameter, never written to state or printed) or APNS_AUTH_KEY_FILE
@@ -195,6 +196,7 @@ fi
 secure_label() {
   case "$1" in
     NOTIFY_TEAMS_WEBHOOK_URL) echo teams ;; NOTIFY_WEBHOOK_URL) echo webhook ;; NOTIFY_WEBHOOK_SECRET) echo hmac ;;
+    NOTIFY_NTFY_URL) echo ntfy ;; NOTIFY_NTFY_TOKEN) echo ntfyauth ;;
     NVD_API_KEY) echo nvd ;; WEBHOOK_SIGNING_KEY) echo signing ;;
     OKTA_API_TOKEN) echo okta ;; SERVICENOW_CLIENT_SECRET) echo snow ;; SERVICENOW_WEBHOOK_SECRET) echo snowhook ;;
     JIRA_API_TOKEN) echo jira ;; JIRA_WEBHOOK_SECRET) echo jirahook ;; APNS_AUTH_KEY) echo apns ;;
@@ -217,7 +219,7 @@ need_secret() { # <url setting> <secret setting>
 need_secret SERVICENOW_INSTANCE_URL SERVICENOW_CLIENT_SECRET
 need_secret JIRA_BASE_URL JIRA_API_TOKEN
 passed=""
-for v in NOTIFY_TEAMS_WEBHOOK_URL NOTIFY_WEBHOOK_URL NOTIFY_WEBHOOK_SECRET NVD_API_KEY WEBHOOK_SIGNING_KEY \
+for v in NOTIFY_TEAMS_WEBHOOK_URL NOTIFY_WEBHOOK_URL NOTIFY_WEBHOOK_SECRET NOTIFY_NTFY_URL NOTIFY_NTFY_TOKEN NVD_API_KEY WEBHOOK_SIGNING_KEY \
   OKTA_API_TOKEN SERVICENOW_CLIENT_SECRET SERVICENOW_WEBHOOK_SECRET JIRA_API_TOKEN JIRA_WEBHOOK_SECRET APNS_AUTH_KEY; do
   if [[ -n "${!v:-}" ]]; then
     passed="$passed $(secure_label "$v")"
@@ -256,14 +258,15 @@ params="$(mktemp)"
 trap 'rm -f "$params"' EXIT
 chmod 600 "$params"
 BB_S_TEAMS="${NOTIFY_TEAMS_WEBHOOK_URL:-}" BB_S_HOOK="${NOTIFY_WEBHOOK_URL:-}" BB_S_HMAC="${NOTIFY_WEBHOOK_SECRET:-}" \
-BB_S_NVD="${NVD_API_KEY:-}" BB_S_SIGNING="${WEBHOOK_SIGNING_KEY:-}" \
+BB_S_NTFY="${NOTIFY_NTFY_URL:-}" BB_S_NTFYAUTH="${NOTIFY_NTFY_TOKEN:-}" BB_S_NVD="${NVD_API_KEY:-}" BB_S_SIGNING="${WEBHOOK_SIGNING_KEY:-}" \
 BB_S_OKTA="${OKTA_API_TOKEN:-}" BB_S_SNOW="${SERVICENOW_CLIENT_SECRET:-}" BB_S_SNOWHOOK="${SERVICENOW_WEBHOOK_SECRET:-}" \
 BB_S_JIRA="${JIRA_API_TOKEN:-}" BB_S_JIRAHOOK="${JIRA_WEBHOOK_SECRET:-}" BB_S_APNS="${APNS_AUTH_KEY:-}" \
 jq -n --rawfile policy "$POLICY_FILE" \
   --argjson cors "$CORS_JSON" --argjson alerts "$ALERT_JSON" --argjson countries "$COUNTRIES_JSON" --argjson deployers "$DEPLOYER_JSON" \
   '{"$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#", contentVersion: "1.0.0.0",
     parameters: {policyJson: {value: $policy}, notifyTeamsWebhookUrl: {value: env.BB_S_TEAMS}, notifyWebhookUrl: {value: env.BB_S_HOOK},
-                 notifyWebhookSecret: {value: env.BB_S_HMAC}, nvdApiKey: {value: env.BB_S_NVD}, webhookSigningKey: {value: env.BB_S_SIGNING},
+                 notifyWebhookSecret: {value: env.BB_S_HMAC}, notifyNtfyUrl: {value: env.BB_S_NTFY}, notifyNtfyToken: {value: env.BB_S_NTFYAUTH},
+                 nvdApiKey: {value: env.BB_S_NVD}, webhookSigningKey: {value: env.BB_S_SIGNING},
                  oktaApiToken: {value: env.BB_S_OKTA}, serviceNowClientSecret: {value: env.BB_S_SNOW}, serviceNowWebhookSecret: {value: env.BB_S_SNOWHOOK},
                  jiraApiToken: {value: env.BB_S_JIRA}, jiraWebhookSecret: {value: env.BB_S_JIRAHOOK}, apnsAuthKey: {value: env.BB_S_APNS},
                  extraCorsOrigins: {value: $cors}, alertEmails: {value: $alerts}, allowedCountries: {value: $countries}, deployerIpRanges: {value: $deployers}}}' >"$params"

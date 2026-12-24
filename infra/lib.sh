@@ -202,16 +202,30 @@ release_verify_provenance() { # <dir> <tag>
   # Every file that will be deployed or run, the operator CLI included, before anything is extracted.
   for f in "$dir"/blueboard-api-*.zip "$dir"/blueboard-web-*.zip "$dir"/blueboard-tools-*.tar.gz; do
     [[ -f "$f" ]] || continue
-    out="$(gh attestation verify "$f" "${args[@]}" 2>&1)" ||
+    out="$(gh attestation verify "$f" "${args[@]}" 2>&1)" || {
+      rm -f "$bundle" # fetched again on a retry, in case it was the problem
       die "build provenance for $(basename "$f") did not verify, nothing was deployed: $(tail -n 3 <<<"$out")"
+    }
   done
   log "release $tag: checksums and build provenance verified" >&2
+}
+
+# Downloads a file unless it's already there. It gets its name only once complete, so a download that was cut off is
+# fetched again on the next run instead of being reused.
+release_download() { # <url> <file>
+  [[ -s "$2" ]] && return 0
+  if curl -fsSL --retry 3 -o "$2.part" "$1" && [[ -s "$2.part" ]]; then
+    mv "$2.part" "$2"
+  else
+    rm -f "$2.part"
+    return 1
+  fi
 }
 
 # Downloads (once) and verifies the release's packages into infra/out/releases/<source>/<tag>; prints that folder.
 # <source> is a hash of where the packages come from (repository or mirror URL), so the same tag from a fork or a
 # mirror never reuses another source's cached files.
-release_fetch() { # <tag>
+release_fetch() { # <tag> [verify-only: leave the unpacked tool alone, a deploy may be using it]
   local tag="$1" dir base f want have tools source
   [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || die "BB_RELEASE must be a release tag like v1.2.0"
   base="$(release_base "$tag")"
@@ -220,13 +234,13 @@ release_fetch() { # <tag>
   mkdir -p "$dir"
   tools="blueboard-tools-$tag-$(release_rid).tar.gz"
   for f in "blueboard-$tag.sha256" "blueboard-api-$tag.zip" "blueboard-web-$tag.zip"; do
-    [[ -s "$dir/$f" ]] || curl -fsSL --retry 3 -o "$dir/$f" "$base/$f" || die "couldn't download $base/$f (is $tag published?)"
+    release_download "$base/$f" "$dir/$f" || die "couldn't download $base/$f (is $tag published?)"
   done
   # The policy-check tool ships from releases after v1.0.0. Optional: without it, deploy.sh uses dotnet if present.
-  [[ -s "$dir/$tools" ]] || curl -fsSL --retry 3 -o "$dir/$tools" "$base/$tools" 2>/dev/null || rm -f "$dir/$tools"
+  release_download "$base/$tools" "$dir/$tools" 2>/dev/null || true
   # So does the provenance bundle. Without it, the check below asks GitHub, which needs a sign-in.
   f="blueboard-$tag.provenance.jsonl"
-  [[ -s "$dir/$f" ]] || curl -fsSL --retry 3 -o "$dir/$f" "$base/$f" 2>/dev/null || rm -f "$dir/$f"
+  release_download "$base/$f" "$dir/$f" 2>/dev/null || true
   for f in "$dir"/blueboard-*.zip "$dir"/blueboard-tools-*.tar.gz; do
     [[ -f "$f" ]] || continue
     want="$(awk -v n="$(basename "$f")" '$2 == n || $2 == "*"n {print $1}' "$dir/blueboard-$tag.sha256")"
@@ -235,6 +249,10 @@ release_fetch() { # <tag>
     [[ "$want" == "$have" ]] || { rm -f "$f"; die "checksum mismatch for $(basename "$f"): deleted, re-run to download again"; }
   done
   release_verify_provenance "$dir" "$tag"
+  if [[ "${2:-}" == verify-only ]]; then
+    echo "$dir"
+    return 0
+  fi
   # Unpacked fresh from the archive verified above on every run, never reused: a binary left by an earlier run is
   # removed, and without a verified archive there is no tool (deploy.sh then falls back to the .NET SDK).
   rm -rf "$dir/tools"

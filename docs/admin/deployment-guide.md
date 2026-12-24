@@ -232,6 +232,7 @@ By default blueboard polls Microsoft Graph for incidents on a timer. For sub-5-s
 | `PURVIEW_CONTENT_GUARD` | `off` | Environment | `off \| audit \| block` — optional Microsoft Purview `processContent` DLP check on outbound board posts (`PURVIEW_GUARD=1` in `grant-permissions.sh`); deterministic PEM/JWT/token leak blocking always runs |
 | `NOTIFY_TEAMS_WEBHOOK_URL` | *(unset)* | **Never** | Teams Workflows / incoming webhook URL (`@secure()`) |
 | `NOTIFY_WEBHOOK_URL` / `NOTIFY_WEBHOOK_SECRET` | *(unset)* | **Never** | Generic HTTPS webhook & ≥ 32-char HMAC secret (`@secure()`) |
+| `NOTIFY_NTFY_URL` / `NOTIFY_NTFY_TOKEN` | *(unset)* | **Never** | ntfy server URL plus topic, and optional access token (`@secure()`) |
 | `NOTIFY_ALLOWED_HOSTS` | *(unset)* | Yes | Comma-separated exact HTTPS hostnames for notification webhooks |
 | `NOTIFY_MAIL_FROM` / `NOTIFY_MAIL_TO` | *(unset)* | Yes | Shared mailbox sender and comma-separated approver recipients (`NOTIFY_MAIL=1`) |
 | `NOTIFY_REMIND_MINUTES` | `15` | Yes | Pending approval reminder interval (max 8 reminders) |

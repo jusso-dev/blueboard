@@ -85,13 +85,13 @@ public static class Gifs
         if (!Uri.TryCreate(raw, UriKind.Absolute, out var u)) return false;
         if (u.Scheme != Uri.UriSchemeHttps || !u.IsDefaultPort) return false;
         if (!string.IsNullOrEmpty(u.UserInfo) || !string.IsNullOrEmpty(u.Fragment)) return false;
-        var host = u.IdnHost.TrimEnd('.');
+        var host = u.AsciiHost().TrimEnd('.');
         return AllowedHosts.Contains(host);
     }
 
     /// <summary>tenor.com and its subdomains only: a bare suffix check would also accept eviltenor.com.</summary>
     public static string ProviderOf(string url) =>
-        Uri.TryCreate(url, UriKind.Absolute, out var u) && $".{u.IdnHost.TrimEnd('.')}".EndsWith(".tenor.com", StringComparison.OrdinalIgnoreCase)
+        Uri.TryCreate(url, UriKind.Absolute, out var u) && $".{u.AsciiHost().TrimEnd('.')}".EndsWith(".tenor.com", StringComparison.OrdinalIgnoreCase)
             ? "tenor"
             : "giphy";
 

@@ -109,7 +109,7 @@ Use this path when you want to deploy a reviewed, published build without instal
    - `step permissions`: either the grants (if you are a Privileged Role Administrator), or `infra/out/prod/handoff.md` for the person who is.
    - The setup checklist, one line per check.
 
-> **This path needs a release later than v1.0.0.** v1.0.0 predates the packaging workflow and has source archives only, so there is nothing for these scripts to download. If the [releases page](https://github.com/jusso-dev/blueboard/releases) lists nothing newer with `blueboard-api-<tag>.zip` attached, use Path B. `preflight.sh` checks this before anything is deployed.
+> **This path needs a release later than v1.0.0.** v1.0.0 predates the packaging workflow and has source archives only, so there is nothing for these scripts to download. If the [releases page](https://github.com/jusso-dev/blueboard/releases) lists nothing newer with `blueboard-api-<tag>.zip` attached, use Path B. `preflight.sh` downloads and verifies the release before anything is created in Azure or Entra.
 
 ## Path B: workstation (build from source)
 
