@@ -129,6 +129,44 @@ public class OpsTests
         Assert.Equal(Catalog.All.Keys.Order(), Permissions.WriteFor.Keys.Concat(Permissions.AzureRoleFor.Keys).Concat(Permissions.ConnectorScopeFor.Keys).Order());
     }
 
+    /// <summary>
+    /// The Functions host reads %NAME% schedules itself and never starts a timer whose setting is missing, with nothing
+    /// on the board to show for it. So everything that hosts the API must set each one.
+    /// </summary>
+    [Fact]
+    public void Every_timer_schedule_setting_is_set_wherever_the_api_is_hosted()
+    {
+        var names = typeof(Blueboard.Api.Jobs.Timers).Assembly.GetTypes().SelectMany(t => t.GetMethods()).SelectMany(m => m.GetParameters())
+            .SelectMany(p => p.GetCustomAttributes(typeof(Microsoft.Azure.Functions.Worker.TimerTriggerAttribute), false))
+            .Select(a => ((Microsoft.Azure.Functions.Worker.TimerTriggerAttribute)a).Schedule)
+            .Where(s => s.StartsWith('%')).Select(s => s.Trim('%')).ToList();
+        Assert.Equal(["AGENT_WAKEUP_SCHEDULE", "NOTIFY_SCHEDULE"], names.Order());
+        foreach (var file in new[] { "infra/main.bicep", "dev/api.Dockerfile", "api/Blueboard.Api/local.settings.example.json" })
+        {
+            var text = File.ReadAllText(Path.Combine(RepoRoot(), file));
+            foreach (var n in names) Assert.True(text.Contains(n), $"{file} doesn't set {n}");
+        }
+    }
+
+    [Theory]
+    [InlineData("*/5 * * * * *", "Every 5 seconds")]
+    [InlineData("*/1 * * * * *", "Every second")]
+    [InlineData("10 */1 * * * *", "Every 1 minute")]
+    [InlineData("0 0 16 * * *", "0 0 16 * * *")]
+    [InlineData(null, "Not scheduled (setting missing)")]
+    public void Timer_cadence_is_shown_as_deployed(string? cron, string words) => Assert.Equal(words, ScheduleService.Cadence(cron));
+
+    [Fact]
+    public void Setup_reports_a_timer_that_cannot_start()
+    {
+        var s = Settings.FromEnvironment(k => k == "NOTIFY_SCHEDULE" ? "50 */1 * * * *" : null);
+        var bad = Setup.Jobs(s);
+        Assert.Equal(CheckStatus.Failed, bad.Status);
+        Assert.Contains("AGENT_WAKEUP_SCHEDULE", bad.Detail);
+        Assert.DoesNotContain("NOTIFY_SCHEDULE", bad.Detail);
+        Assert.Equal(CheckStatus.Ok, Setup.Jobs(s with { AgentWakeupSchedule = "*/5 * * * * *" }).Status);
+    }
+
     internal static string RepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

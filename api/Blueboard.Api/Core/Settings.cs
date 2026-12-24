@@ -106,6 +106,12 @@ public sealed record Settings
 
     /// <summary>Hosts agents may register webhook URLs on (exact match, https only). Empty: webhooks are off.</summary>
     public string[] WebhookAllowedHosts { get; init; } = [];
+    /// <summary>
+    /// Cron of the agent-wakeups and notify-approvers timers (Jobs/Timers.cs). The Functions host reads these app
+    /// settings itself, and a timer whose setting is missing never starts; the board reads them to say so on /setup.
+    /// </summary>
+    public string? AgentWakeupSchedule { get; init; }
+    public string? NotifySchedule { get; init; }
     /// <summary>Master key that per-subscription signing secrets are derived from (base64, 32+ bytes). Never logged.</summary>
     public string? WebhookSigningKey { get; init; }
 
@@ -160,6 +166,8 @@ public sealed record Settings
                 .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                 .Select(h => h.ToLowerInvariant()).ToArray(),
             WebhookSigningKey = Env("WEBHOOK_SIGNING_KEY"),
+            AgentWakeupSchedule = Env("AGENT_WAKEUP_SCHEDULE"),
+            NotifySchedule = Env("NOTIFY_SCHEDULE"),
             PolicySource = Env("BLUEBOARD_POLICY_FILE") is { } f ? $"file {f}"
                 : Env("BLUEBOARD_POLICY_JSON") is not null ? "app setting BLUEBOARD_POLICY_JSON" : null,
             WebBaseUrl = Env("BOARD_WEB_URL")?.TrimEnd('/'),

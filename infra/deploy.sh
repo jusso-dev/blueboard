@@ -17,10 +17,12 @@
 #   SENTINEL_WORKSPACE_ID=… resource id of the Sentinel workspace for publish_ti_indicator
 #                           (SENTINEL_WORKSPACE_RESOURCE_ID works too)
 #   ASSIGN_SENTINEL_CONTRIBUTOR=false   give the board Microsoft Sentinel Contributor on that workspace
-#   BB_RELEASE=vX.Y.Z       deploy that GitHub release's packages (checksums verified; build provenance too when the
-#                           GitHub CLI is signed in) instead of building from source. Needs only az, jq, curl and zip,
-#                           so it runs in Azure Cloud Shell. Check out the same tag so main.bicep matches.
+#   BB_RELEASE=vX.Y.Z       deploy that GitHub release's packages instead of building from source. Checksums and build
+#                           provenance are verified, and the deploy stops if either can't be. Needs only az, jq, curl,
+#                           zip and gh, so it runs in Azure Cloud Shell. Check out the same tag so main.bicep matches.
 #                           BB_RELEASE_REPO=owner/repo for a fork
+#   BB_RELEASE_SKIP_ATTESTATION=1   accept a release on its checksums alone (say why in your change ticket). Never
+#                           remembered: pass it on every run
 #   BB_ALLOW_DIRTY=1        deploy from a working tree with uncommitted changes
 #   BB_YES=1                skip confirmation prompts (CI)
 #   Approver notifications (docs/OPERATIONS.md), all optional. URLs and the HMAC key are passed as secure
@@ -59,6 +61,8 @@
 #   Agent webhooks (docs/AGENTS.md), off unless both are set:
 #   WEBHOOK_ALLOWED_HOSTS   exact host names agents may subscribe, comma separated
 #   WEBHOOK_SIGNING_KEY     base64 of 32+ random bytes (secure parameter; Key Vault in production)
+#   AGENT_WAKEUP_SECONDS=5  how often webhooks are delivered: 1, 2, 3, 5, 10, 15, 20 or 30. Faster costs more
+#                           (docs/QUICKSTART-AZURE.md § Costs)
 #
 # The non-secret settings above are remembered in infra/out/<env>/state.json, so a bare re-run deploys the same
 # configuration (set one empty, e.g. NOTIFY_MAIL_TO=, to clear it). Not remembered: BROKER_EXECUTE (dry run unless
@@ -108,6 +112,8 @@ fi
 if ! [[ "$INACTIVE_DISABLE_DAYS" =~ ^(0|[1-9][0-9]{0,8})$ ]] || { [[ "$INACTIVE_DISABLE_DAYS" -ne 0 ]] && [[ "$INACTIVE_DISABLE_DAYS" -lt 30 ]]; }; then
   die "INACTIVE_DISABLE_DAYS must be 0 (off) or at least 30"
 fi
+AGENT_WAKEUP_SECONDS="${AGENT_WAKEUP_SECONDS:-5}"
+case "$AGENT_WAKEUP_SECONDS" in 1 | 2 | 3 | 5 | 10 | 15 | 20 | 30) ;; *) die "AGENT_WAKEUP_SECONDS must be 1, 2, 3, 5, 10, 15, 20 or 30" ;; esac
 FRONT_DOOR="${FRONT_DOOR:-false}"
 case "$FRONT_DOOR" in true | false) ;; *) die "FRONT_DOOR must be true or false" ;; esac
 WAF_MODE="${WAF_MODE:-Prevention}"
@@ -272,7 +278,7 @@ out="$(az deployment group create -g "$RESOURCE_GROUP" -n "blueboard-main" -f in
   notifyAllowedHosts="${NOTIFY_ALLOWED_HOSTS:-}" notifyMailFrom="${NOTIFY_MAIL_FROM:-}" notifyMailTo="${NOTIFY_MAIL_TO:-}" \
   notifyRemindMinutes="${NOTIFY_REMIND_MINUTES:-15}" webBaseUrl="${BOARD_WEB_URL:-}" \
   apnsTeamId="${APNS_TEAM_ID:-}" apnsKeyId="${APNS_KEY_ID:-}" apnsBundleId="${APNS_BUNDLE_ID:-}" \
-  webhookAllowedHosts="${WEBHOOK_ALLOWED_HOSTS:-}" \
+  webhookAllowedHosts="${WEBHOOK_ALLOWED_HOSTS:-}" agentWakeupSeconds="$AGENT_WAKEUP_SECONDS" \
   oktaOrgUrl="${OKTA_ORG_URL:-}" oktaCustomDomain="${OKTA_CUSTOM_DOMAIN:-}" oktaAuthMode="${OKTA_AUTH_MODE:-private_key_jwt}" \
   oktaClientId="${OKTA_CLIENT_ID:-}" oktaSigningKeyUrl="${OKTA_SIGNING_KEY_URL:-}" oktaJwkKid="${OKTA_JWK_KID:-}" \
   serviceNowInstanceUrl="${SERVICENOW_INSTANCE_URL:-}" serviceNowClientId="${SERVICENOW_CLIENT_ID:-}" \
@@ -301,7 +307,7 @@ for v in LOCATION WEB_SKU PREFIX INGEST_ENABLED POLICY_FILE SENTINEL_WORKSPACE_I
   NOTIFY_ALLOWED_HOSTS NOTIFY_MAIL_FROM NOTIFY_MAIL_TO NOTIFY_REMIND_MINUTES BOARD_WEB_URL EXTRA_CORS_ORIGINS \
   ALERT_EMAILS DB_RUNTIME_ROLE RETENTION_DAYS FRONT_DOOR WAF_MODE API_WAF_BODY_CHECK ALLOWED_COUNTRIES \
   TLS_MIN_VERSION PG_AUDIT_LOG SESSION_IDLE_MINUTES INACTIVE_DISABLE_DAYS \
-  WEBHOOK_ALLOWED_HOSTS TI_PWNWATCH_ENABLED TI_KEV_ENABLED TI_EPSS_ENABLED TI_NVD_ENABLED TI_OSV_ENABLED \
+  WEBHOOK_ALLOWED_HOSTS AGENT_WAKEUP_SECONDS TI_PWNWATCH_ENABLED TI_KEV_ENABLED TI_EPSS_ENABLED TI_NVD_ENABLED TI_OSV_ENABLED \
   TI_SENTINEL_ENABLED TI_EXPOSURE_ENABLED TI_MSTI_ENABLED \
   APNS_TEAM_ID APNS_KEY_ID APNS_BUNDLE_ID \
   OKTA_ORG_URL OKTA_CUSTOM_DOMAIN OKTA_AUTH_MODE OKTA_CLIENT_ID OKTA_SIGNING_KEY_URL OKTA_JWK_KID \

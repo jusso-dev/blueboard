@@ -7,6 +7,8 @@
     "DEV_AUTH": "true",
     "INGEST_ENABLED": "false",
     "BROKER_EXECUTE": "false",
+    "AGENT_WAKEUP_SCHEDULE": "*/2 * * * * *",
+    "NOTIFY_SCHEDULE": "*/15 * * * * *",
     "BLUEBOARD_POLICY_FILE": "../../policy.example.json",
     "OKTA_ORG_URL": "",
     "OKTA_AUTH_MODE": "private_key_jwt",
